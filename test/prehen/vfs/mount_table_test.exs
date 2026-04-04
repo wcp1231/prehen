@@ -132,6 +132,34 @@ defmodule Prehen.VFS.MountTableTest do
     assert {:error, :invalid_mount} = MountTable.build(profile, %{})
   end
 
+  test "build rejects malformed non-map mount entries" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [123]
+    }
+
+    assert {:error, :invalid_mount} = MountTable.build(profile, %{})
+  end
+
+  test "build rejects malformed mount field values without crashing" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{
+          id: %{bad: 1},
+          type: "local",
+          source: "/tmp/repo",
+          target: "/mounts/repo",
+          access: "read_write"
+        }
+      ]
+    }
+
+    assert {:error, :invalid_mount} = MountTable.build(profile, %{})
+  end
+
   test "build rejects inline mounts without an explicit id" do
     profile = %{
       id: "coder",

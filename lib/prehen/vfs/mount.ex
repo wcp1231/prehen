@@ -17,7 +17,9 @@ defmodule Prehen.VFS.Mount do
         }
 
   @spec from_entry(map(), map() | nil) :: {:ok, t()} | {:error, term()}
-  def from_entry(entry, global_mounts \\ %{}) when is_map(entry) and is_map(global_mounts) do
+  def from_entry(entry, global_mounts \\ %{})
+
+  def from_entry(entry, global_mounts) when is_map(entry) and is_map(global_mounts) do
     case mount_ref(entry) do
       nil ->
         case normalize_mount(entry) do
@@ -42,6 +44,8 @@ defmodule Prehen.VFS.Mount do
         end
     end
   end
+
+  def from_entry(_entry, _global_mounts), do: {:error, :invalid_mount}
 
   @spec workspace(String.t(), String.t()) :: t()
   def workspace(profile_id, workspace_dir) do
@@ -126,7 +130,7 @@ defmodule Prehen.VFS.Mount do
     Map.get(allowed, String.trim(value))
   end
 
-  defp parse_enum(value, allowed), do: value |> to_string() |> parse_enum(allowed)
+  defp parse_enum(_value, _allowed), do: nil
 
   defp normalize_string(nil), do: nil
   defp normalize_string(value) when is_binary(value) do
@@ -137,5 +141,5 @@ defmodule Prehen.VFS.Mount do
   end
 
   defp normalize_string(value) when is_atom(value), do: to_string(value)
-  defp normalize_string(value), do: to_string(value)
+  defp normalize_string(_value), do: nil
 end
