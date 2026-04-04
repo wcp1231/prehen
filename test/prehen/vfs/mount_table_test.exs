@@ -68,4 +68,38 @@ defmodule Prehen.VFS.MountTableTest do
 
     assert {:error, :invalid_path} = MountTable.resolve_path(table, "../secret")
   end
+
+  test "build rejects profile mounts that target reserved canonical roots" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{
+          id: "workspace_override",
+          type: "local",
+          source: "/tmp/workspace_override",
+          target: "/workspace",
+          access: "read_write"
+        }
+      ]
+    }
+
+    assert {:error, :invalid_mount_target} = MountTable.build(profile, %{})
+
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{
+          id: "tmp_override",
+          type: "local",
+          source: "/tmp/tmp_override",
+          target: "/tmp",
+          access: "read_write"
+        }
+      ]
+    }
+
+    assert {:error, :invalid_mount_target} = MountTable.build(profile, %{})
+  end
 end

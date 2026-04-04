@@ -76,7 +76,14 @@ defmodule Prehen.VFS.MountTable do
     Enum.reduce_while(profile_mounts(profile), {:ok, %{}}, fn mount, {:ok, acc} ->
       case Mount.from_entry(mount, global_mounts) do
         {:ok, %Mount{target: target} = resolved_mount} when is_binary(target) and target != "" ->
-          {:cont, {:ok, Map.put(acc, target, resolved_mount)}}
+          if valid_profile_target?(target) do
+            {:cont, {:ok, Map.put(acc, target, resolved_mount)}}
+          else
+            {:halt, {:error, :invalid_mount_target}}
+          end
+
+        {:ok, %Mount{target: _target}} ->
+          {:halt, {:error, :invalid_mount_target}}
 
         {:ok, %Mount{}} ->
           {:halt, {:error, :invalid_mount}}
@@ -90,6 +97,12 @@ defmodule Prehen.VFS.MountTable do
       {:error, _reason} = error -> error
     end
   end
+
+  defp valid_profile_target?(target) when is_binary(target) do
+    String.starts_with?(target, "/mounts/") and target != "/mounts/"
+  end
+
+  defp valid_profile_target?(_target), do: false
 
   defp profile_mounts(%{mounts: mounts}) when is_list(mounts), do: mounts
   defp profile_mounts(%{metadata: %{mounts: mounts}}) when is_list(mounts), do: mounts

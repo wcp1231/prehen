@@ -223,6 +223,52 @@ defmodule Prehen.ConfigTest do
            }
   end
 
+  test "resolve_session_config does not prebuild mount table before workspace exists" do
+    config =
+      Config.load(
+        user_config: %{
+          profiles: [
+            %{
+              id: "coder",
+              label: "Coder",
+              runtime: "pi",
+              default_provider: "github-copilot",
+              default_model: "gpt-5.4-mini",
+              mounts: [
+                %{
+                  id: "notes",
+                  type: "local",
+                  source: "/tmp/notes",
+                  target: "/mounts/notes",
+                  access: "read_write"
+                }
+              ]
+            }
+          ],
+          mounts: %{},
+          providers: %{},
+          channels: %{}
+        },
+        agent_implementations: [
+          %{
+            name: "pi_coding_agent",
+            command: "pi-coding-agent",
+            args: ["serve"],
+            env: %{},
+            wrapper: Prehen.Agents.Wrappers.PiCodingAgent
+          }
+        ]
+      )
+
+    assert %SessionConfig{
+             profile_name: "coder",
+             mount_table: nil,
+             cwd: nil,
+             home: nil,
+             tmp_dir: nil
+           } = Config.resolve_session_config!(config, agent: "coder")
+  end
+
   test "falls back to empty user config when config.yaml cannot be loaded" do
     root =
       Path.join(System.tmp_dir!(), "prehen_config_missing_#{System.unique_integer([:positive])}")
@@ -335,5 +381,6 @@ defmodule Prehen.ConfigTest do
     assert config.agent_profiles == []
     assert [%Implementation{name: "pi_coding_agent"}] = config.agent_implementations
     assert log =~ "Failed to load Prehen user config"
+    assert length(Regex.scan(~r/Failed to load Prehen user config/, log)) == 1
   end
 end

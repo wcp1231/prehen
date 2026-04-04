@@ -7,7 +7,6 @@ defmodule Prehen.Config do
   alias Prehen.Agents.Profile
   alias Prehen.Agents.SessionConfig
   alias Prehen.UserConfig
-  alias Prehen.VFS.MountTable
 
   @default_timeout_ms 15_000
   @default_pi_coding_agent_command "pi-coding-agent"
@@ -31,7 +30,7 @@ defmodule Prehen.Config do
       timeout_ms: int_config(overrides, :timeout_ms, "PREHEN_TIMEOUT_MS", @default_timeout_ms),
       trace_json: bool_config(overrides, :trace_json, "PREHEN_TRACE_JSON", false),
       mounts: Map.get(user_config, :mounts, %{}),
-      agent_profiles: agent_profiles_config(overrides),
+      agent_profiles: agent_profiles_config(overrides, user_config),
       agent_implementations: agent_implementations_config(overrides)
     }
   end
@@ -42,12 +41,6 @@ defmodule Prehen.Config do
     implementation =
       resolve_implementation!(Map.get(config, :agent_implementations, []), profile.implementation)
 
-    mount_table =
-      case MountTable.build(profile, Map.get(config, :mounts, %{})) do
-        {:ok, table} -> table
-        {:error, _reason} -> MountTable.empty()
-      end
-
     %SessionConfig{
       profile_name: profile.name,
       provider:
@@ -57,10 +50,10 @@ defmodule Prehen.Config do
         normalize_optional_string(Keyword.get(opts, :prompt_profile)) || profile.prompt_profile,
       workspace_policy: profile.workspace_policy,
       implementation: implementation,
-      mount_table: mount_table,
-      cwd: mount_table.cwd,
-      home: mount_table.home,
-      tmp_dir: mount_table.tmp_dir
+      mount_table: nil,
+      cwd: nil,
+      home: nil,
+      tmp_dir: nil
     }
   end
 
@@ -134,14 +127,12 @@ defmodule Prehen.Config do
     end
   end
 
-  defp agent_profiles_config(overrides) do
+  defp agent_profiles_config(overrides, user_config) do
     if Keyword.has_key?(overrides, :agent_profiles) do
       overrides
       |> Keyword.fetch!(:agent_profiles)
       |> normalize_agent_profiles()
     else
-      user_config = load_user_config(overrides)
-
       user_config
       |> Map.get(:profiles, [])
       |> bridge_user_profiles()
