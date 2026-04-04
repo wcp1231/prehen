@@ -128,9 +128,10 @@ defmodule Prehen.VFS.MountTable do
 
   defp validate_workspace_dir(_workspace_dir), do: {:error, :invalid_workspace_dir}
 
-  defp valid_mount?(%Mount{type: type, source: source, access: access})
-       when not is_nil(type) and not is_nil(source) and not is_nil(access),
-       do: true
+  defp valid_mount?(%Mount{type: :local, source: source, access: access})
+       when is_binary(source) and access in [:read_only, :read_write] do
+    Elixir.Path.type(source) == :absolute
+  end
 
   defp valid_mount?(%Mount{}), do: false
 

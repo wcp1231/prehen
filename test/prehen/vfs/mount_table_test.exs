@@ -124,6 +124,75 @@ defmodule Prehen.VFS.MountTableTest do
     assert {:error, :invalid_mount} = MountTable.build(profile, %{})
   end
 
+  test "build rejects inline mounts without an explicit id" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{
+          type: "local",
+          source: "/tmp/repo",
+          target: "/mounts/repo",
+          access: "read_write"
+        }
+      ]
+    }
+
+    assert {:error, :invalid_mount} = MountTable.build(profile, %{})
+  end
+
+  test "build rejects inline local mounts with relative source paths" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{
+          id: "repo",
+          type: "local",
+          source: "tmp/repo",
+          target: "/mounts/repo",
+          access: "read_write"
+        }
+      ]
+    }
+
+    assert {:error, :invalid_mount} = MountTable.build(profile, %{})
+  end
+
+  test "build rejects inline mounts with unsupported type or access values" do
+    invalid_type_profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{
+          id: "repo",
+          type: "bogus",
+          source: "/tmp/repo",
+          target: "/mounts/repo",
+          access: "read_write"
+        }
+      ]
+    }
+
+    assert {:error, :invalid_mount} = MountTable.build(invalid_type_profile, %{})
+
+    invalid_access_profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{
+          id: "repo",
+          type: "local",
+          source: "/tmp/repo",
+          target: "/mounts/repo",
+          access: "bogus"
+        }
+      ]
+    }
+
+    assert {:error, :invalid_mount} = MountTable.build(invalid_access_profile, %{})
+  end
+
   test "build keeps referenced global mounts immutable except for target" do
     profile = %{
       id: "coder",

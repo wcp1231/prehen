@@ -1,6 +1,9 @@
 defmodule Prehen.VFS.Mount do
   @moduledoc false
 
+  @valid_types %{"local" => :local}
+  @valid_access %{"read_only" => :read_only, "read_write" => :read_write}
+
   defstruct [:id, :type, :target, :source, :access]
 
   @type t :: %__MODULE__{
@@ -15,7 +18,10 @@ defmodule Prehen.VFS.Mount do
   def from_entry(entry, global_mounts \\ %{}) when is_map(entry) and is_map(global_mounts) do
     case mount_ref(entry) do
       nil ->
-        {:ok, normalize_mount(entry)}
+        case normalize_mount(entry) do
+          %__MODULE__{id: nil} -> {:error, :invalid_mount}
+          mount -> {:ok, mount}
+        end
 
       ref ->
         case Map.get(global_mounts, ref) do
@@ -79,27 +85,26 @@ defmodule Prehen.VFS.Mount do
   defp mount_type(mount) do
     mount
     |> mount_attr(:type)
-    |> normalize_atom()
+    |> parse_enum(@valid_types)
   end
 
   defp mount_access(mount) do
     mount
     |> mount_attr(:access)
-    |> normalize_atom()
+    |> parse_enum(@valid_access)
   end
 
-  defp normalize_atom(nil), do: nil
-  defp normalize_atom(value) when is_atom(value), do: value
-  defp normalize_atom(value) when is_binary(value) do
-    value
-    |> String.trim()
-    |> case do
-      "" -> nil
-      trimmed -> String.to_atom(trimmed)
-    end
+  defp parse_enum(nil, _allowed), do: nil
+
+  defp parse_enum(value, allowed) when is_atom(value) do
+    if value in Map.values(allowed), do: value, else: nil
   end
 
-  defp normalize_atom(value), do: value |> to_string() |> normalize_atom()
+  defp parse_enum(value, allowed) when is_binary(value) do
+    Map.get(allowed, String.trim(value))
+  end
+
+  defp parse_enum(value, allowed), do: value |> to_string() |> parse_enum(allowed)
 
   defp normalize_string(nil), do: nil
   defp normalize_string(value) when is_binary(value) do
