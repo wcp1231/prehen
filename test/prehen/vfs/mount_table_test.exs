@@ -30,5 +30,42 @@ defmodule Prehen.VFS.MountTableTest do
     assert Map.has_key?(table.mounts, "/mounts/repo_main")
     assert Map.has_key?(table.mounts, "/mounts/notes")
     assert table.home == "/home/user"
+
+    assert {:ok, _workspace_mount, ""} = MountTable.resolve_path(table, "/workspace")
+
+    assert {:ok, workspace_mount, "lib/prehen.ex"} =
+             MountTable.resolve_path(table, "/workspace/lib/prehen.ex")
+    assert workspace_mount.target == "/workspace"
+
+    assert {:ok, tmp_mount, "run.log"} = MountTable.resolve_path(table, "/tmp/run.log")
+    assert tmp_mount.target == "/tmp"
+
+    assert {:ok, notes_mount, ""} = MountTable.resolve_path(table, "/mounts/notes")
+    assert notes_mount.target == "/mounts/notes"
+  end
+
+  test "resolve_path prefers the most specific mounted target" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{id: "repo", type: "local", source: "/tmp/repo", target: "/mounts/repo", access: "read_write"},
+        %{id: "repo_docs", type: "local", source: "/tmp/repo/docs", target: "/mounts/repo/docs", access: "read_only"}
+      ]
+    }
+
+    assert {:ok, table} = MountTable.build(profile, %{})
+
+    assert {:ok, docs_mount, "README.md"} =
+             MountTable.resolve_path(table, "/mounts/repo/docs/README.md")
+
+    assert docs_mount.target == "/mounts/repo/docs"
+  end
+
+  test "resolve_path rejects invalid traversal" do
+    profile = %{id: "coder", workspace_dir: "/tmp/prehen/profiles/coder", mounts: []}
+    assert {:ok, table} = MountTable.build(profile, %{})
+
+    assert {:error, :invalid_path} = MountTable.resolve_path(table, "../secret")
   end
 end

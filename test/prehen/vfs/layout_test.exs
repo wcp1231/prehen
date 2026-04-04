@@ -10,5 +10,10 @@ defmodule Prehen.VFS.LayoutTest do
     assert layout.home == "/home/user"
     assert layout.tmp_dir == "/tmp"
     assert layout.aliases["/home/user"] == "/workspace"
+    assert map_size(layout.aliases) == 1
+  end
+
+  test "layout is independent of the profile name" do
+    assert Layout.build("coder") == Layout.build("reviewer")
   end
 end

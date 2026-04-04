@@ -3,6 +3,8 @@ defmodule Prehen.VFS.MountTable do
 
   alias Prehen.Agents.Profile
   alias Prehen.VFS.Layout
+  alias Prehen.VFS.Mount
+  alias Prehen.VFS.Path
 
   defstruct [:cwd, :home, :tmp_dir, :mounts, :layout]
 
@@ -45,55 +47,47 @@ defmodule Prehen.VFS.MountTable do
 
   def build(_profile, _global_mounts), do: {:error, :invalid_mount_table}
 
+  @spec resolve_path(t(), String.t()) :: {:ok, Mount.t(), String.t()} | {:error, term()}
+  def resolve_path(%__MODULE__{} = table, input_path) when is_binary(input_path) do
+    with {:ok, path} <- Path.resolve(input_path, table.cwd),
+         {:ok, mount} <- find_mount(table, path) do
+      {:ok, mount, mount_suffix(mount.target, path)}
+    end
+  end
+
+  def resolve_path(_table, _input_path), do: {:error, :invalid_path}
+
   defp resolve_mounts(profile, global_mounts, layout) do
     workspace_dir = profile_workspace_dir(profile) || layout.cwd
 
-    profile_mounts =
-      profile_mounts(profile)
-      |> Enum.reduce(%{}, fn mount, acc ->
-        case resolve_mount(mount, global_mounts) do
-          {:ok, resolved_mount} ->
-            mount_target = Map.get(resolved_mount, :target)
-            Map.put(acc, mount_target, resolved_mount)
+    with {:ok, profile_mounts} <- resolve_profile_mounts(profile, global_mounts) do
+      profile_id = Profile.id(profile) || "default"
 
-          {:error, _reason} ->
-            acc
-        end
-      end)
-
-    mounts =
-      %{
-        layout.cwd => %{
-          type: "workspace",
-          source: workspace_dir,
-          target: layout.cwd,
-          access: "read_write"
-        },
-        layout.tmp_dir => %{
-          type: "tmp",
-          source: System.tmp_dir!(),
-          target: layout.tmp_dir,
-          access: "read_write"
-        }
-      }
-      |> Map.merge(profile_mounts)
-
-    {:ok, mounts}
+      {:ok,
+       %{
+         layout.cwd => Mount.workspace(profile_id, workspace_dir),
+         layout.tmp_dir => Mount.tmp(profile_id)
+       }
+       |> Map.merge(profile_mounts)}
+    end
   end
 
-  defp resolve_mount(%{} = mount, global_mounts) do
-    case mount_ref(mount) do
-      nil ->
-        {:ok, normalize_mount(mount)}
+  defp resolve_profile_mounts(profile, global_mounts) do
+    Enum.reduce_while(profile_mounts(profile), {:ok, %{}}, fn mount, {:ok, acc} ->
+      case Mount.from_entry(mount, global_mounts) do
+        {:ok, %Mount{target: target} = resolved_mount} when is_binary(target) and target != "" ->
+          {:cont, {:ok, Map.put(acc, target, resolved_mount)}}
 
-      ref ->
-        case Map.get(global_mounts, ref) do
-          nil ->
-            {:error, {:missing_mount_ref, ref}}
+        {:ok, %Mount{}} ->
+          {:halt, {:error, :invalid_mount}}
 
-          referenced ->
-            {:ok, normalize_mount(Map.merge(referenced, mount))}
-        end
+        {:error, _reason} = error ->
+          {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, mounts} -> {:ok, mounts}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -111,34 +105,18 @@ defmodule Prehen.VFS.MountTable do
 
   defp profile_workspace_dir(_profile), do: nil
 
-  defp mount_ref(%{ref: ref}) when is_binary(ref), do: ref
-  defp mount_ref(%{"ref" => ref}) when is_binary(ref), do: ref
-  defp mount_ref(_mount), do: nil
-
-  defp normalize_mount(mount) when is_map(mount) do
-    [
-      {:id, mount_attr(mount, :id)},
-      {:ref, mount_attr(mount, :ref)},
-      {:type, mount_attr(mount, :type)},
-      {:source, mount_attr(mount, :source)},
-      {:target, mount_attr(mount, :target)},
-      {:access, mount_attr(mount, :access)}
-    ]
-    |> Enum.reduce(%{}, fn
-      {_key, nil}, acc -> acc
-      {key, value}, acc -> Map.put(acc, key, value)
+  defp find_mount(%__MODULE__{mounts: mounts}, path) do
+    mounts
+    |> Enum.sort_by(fn {target, _mount} -> String.length(target) end, :desc)
+    |> Enum.find_value({:error, :not_found}, fn {target, mount} ->
+      if path == target or String.starts_with?(path, target <> "/") do
+        {:ok, mount}
+      end
     end)
   end
 
-  defp mount_attr(mount, key) do
-    case Map.fetch(mount, key) do
-      {:ok, value} -> normalize_string(value)
-      :error -> normalize_string(Map.get(mount, Atom.to_string(key)))
-    end
+  defp mount_suffix(target, path) do
+    suffix = String.replace_prefix(path, target, "")
+    String.trim_leading(suffix, "/")
   end
-
-  defp normalize_string(nil), do: nil
-  defp normalize_string(value) when is_binary(value), do: value
-  defp normalize_string(value) when is_atom(value), do: to_string(value)
-  defp normalize_string(value), do: to_string(value)
 end
