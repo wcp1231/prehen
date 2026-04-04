@@ -1,6 +1,8 @@
 defmodule Prehen.VFS.Mount do
   @moduledoc false
 
+  alias Prehen.VFS.Path, as: VFSPath
+
   @valid_types %{"local" => :local}
   @valid_access %{"read_only" => :read_only, "read_write" => :read_write}
 
@@ -28,7 +30,7 @@ defmodule Prehen.VFS.Mount do
           nil -> {:error, {:missing_mount_ref, ref}}
           referenced when is_map(referenced) ->
             referenced_mount = normalize_mount(referenced)
-            {:ok, %{referenced_mount | target: mount_attr(entry, :target)}}
+            {:ok, %{referenced_mount | target: mount_target(entry)}}
 
           _other ->
             {:error, :invalid_mount}
@@ -66,7 +68,7 @@ defmodule Prehen.VFS.Mount do
     %__MODULE__{
       id: mount_attr(mount, :id),
       type: mount_type(mount),
-      target: mount_attr(mount, :target),
+      target: mount_target(mount),
       source: mount_attr(mount, :source),
       access: mount_access(mount)
     }
@@ -92,6 +94,21 @@ defmodule Prehen.VFS.Mount do
     mount
     |> mount_attr(:access)
     |> parse_enum(@valid_access)
+  end
+
+  defp mount_target(mount) do
+    case mount_attr(mount, :target) do
+      nil ->
+        nil
+
+      target when is_binary(target) ->
+        if String.starts_with?(target, "/") do
+          case VFSPath.resolve(target, "/") do
+            {:ok, canonical_target} -> canonical_target
+            {:error, :invalid_path} -> nil
+          end
+        end
+    end
   end
 
   defp parse_enum(nil, _allowed), do: nil

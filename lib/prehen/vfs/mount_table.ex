@@ -106,10 +106,17 @@ defmodule Prehen.VFS.MountTable do
   defp valid_profile_target?(_target), do: false
 
   defp profile_mounts(%{mounts: mounts}) when is_list(mounts), do: mounts
-  defp profile_mounts(%{metadata: %{mounts: mounts}}) when is_list(mounts), do: mounts
   defp profile_mounts(%{"mounts" => mounts}) when is_list(mounts), do: mounts
-  defp profile_mounts(%{"metadata" => %{"mounts" => mounts}}) when is_list(mounts), do: mounts
+  defp profile_mounts(%{metadata: metadata}) when is_map(metadata), do: metadata_mounts(metadata)
+  defp profile_mounts(%{"metadata" => metadata}) when is_map(metadata), do: metadata_mounts(metadata)
   defp profile_mounts(_profile), do: []
+
+  defp metadata_mounts(metadata) when is_map(metadata) do
+    case Map.get(metadata, :mounts, Map.get(metadata, "mounts", [])) do
+      mounts when is_list(mounts) -> mounts
+      _other -> []
+    end
+  end
 
   defp profile_workspace_dir(%{workspace_dir: workspace_dir}),
     do: validate_workspace_dir(workspace_dir)

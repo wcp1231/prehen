@@ -233,4 +233,69 @@ defmodule Prehen.VFS.MountTableTest do
 
     assert {:error, :overlapping_mount_targets} = MountTable.build(profile, %{})
   end
+
+  test "build canonicalizes non-canonical mount targets for storage and resolution" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{
+          id: "repo",
+          type: "local",
+          source: "/tmp/repo",
+          target: "/mounts//repo/",
+          access: "read_write"
+        }
+      ]
+    }
+
+    assert {:ok, table} = MountTable.build(profile, %{})
+    assert Map.has_key?(table.mounts, "/mounts/repo")
+    refute Map.has_key?(table.mounts, "/mounts//repo/")
+
+    mount = table.mounts["/mounts/repo"]
+    assert mount.target == "/mounts/repo"
+
+    assert {:ok, ^mount, "README.md"} = MountTable.resolve_path(table, "/mounts/repo/README.md")
+  end
+
+  test "build rejects overlapping configured mounts after canonicalizing targets" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{id: "repo", type: "local", source: "/tmp/repo", target: "/mounts/repo/", access: "read_write"},
+        %{
+          id: "repo_docs",
+          type: "local",
+          source: "/tmp/repo/docs",
+          target: "/mounts//repo/docs",
+          access: "read_only"
+        }
+      ]
+    }
+
+    assert {:error, :overlapping_mount_targets} = MountTable.build(profile, %{})
+  end
+
+  test "build resolves mounts from mixed-shape metadata" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      metadata: %{
+        "mounts" => [
+          %{
+            id: "repo",
+            type: "local",
+            source: "/tmp/repo",
+            target: "/mounts/repo",
+            access: "read_write"
+          }
+        ]
+      }
+    }
+
+    assert {:ok, table} = MountTable.build(profile, %{})
+    assert Map.has_key?(table.mounts, "/mounts/repo")
+  end
 end
