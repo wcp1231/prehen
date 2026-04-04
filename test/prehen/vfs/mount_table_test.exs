@@ -44,22 +44,21 @@ defmodule Prehen.VFS.MountTableTest do
     assert notes_mount.target == "/mounts/notes"
   end
 
-  test "resolve_path prefers the most specific mounted target" do
+  test "build rejects missing or invalid workspace_dir" do
     profile = %{
       id: "coder",
-      workspace_dir: "/tmp/prehen/profiles/coder",
-      mounts: [
-        %{id: "repo", type: "local", source: "/tmp/repo", target: "/mounts/repo", access: "read_write"},
-        %{id: "repo_docs", type: "local", source: "/tmp/repo/docs", target: "/mounts/repo/docs", access: "read_only"}
-      ]
+      mounts: []
     }
 
-    assert {:ok, table} = MountTable.build(profile, %{})
+    assert {:error, :invalid_workspace_dir} = MountTable.build(profile, %{})
 
-    assert {:ok, docs_mount, "README.md"} =
-             MountTable.resolve_path(table, "/mounts/repo/docs/README.md")
+    profile = %{
+      id: "coder",
+      workspace_dir: "   ",
+      mounts: []
+    }
 
-    assert docs_mount.target == "/mounts/repo/docs"
+    assert {:error, :invalid_workspace_dir} = MountTable.build(profile, %{})
   end
 
   test "resolve_path rejects invalid traversal" do
@@ -101,5 +100,68 @@ defmodule Prehen.VFS.MountTableTest do
     }
 
     assert {:error, :invalid_mount_target} = MountTable.build(profile, %{})
+  end
+
+  test "build rejects profile mounts missing required fields" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{id: "missing_source", type: "local", target: "/mounts/repo", access: "read_write"}
+      ]
+    }
+
+    assert {:error, :invalid_mount} = MountTable.build(profile, %{})
+
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{id: "missing_access", type: "local", source: "/tmp/repo", target: "/mounts/repo"}
+      ]
+    }
+
+    assert {:error, :invalid_mount} = MountTable.build(profile, %{})
+  end
+
+  test "build keeps referenced global mounts immutable except for target" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{
+          ref: "repo_main",
+          target: "/mounts/repo_main",
+          source: "/tmp/override",
+          type: "s3",
+          access: "read_only"
+        }
+      ]
+    }
+
+    global_mounts = %{
+      "repo_main" => %{type: "local", source: "/tmp/repo", access: "read_write"}
+    }
+
+    assert {:ok, table} = MountTable.build(profile, global_mounts)
+    mount = table.mounts["/mounts/repo_main"]
+
+    assert mount.target == "/mounts/repo_main"
+    assert mount.source == "/tmp/repo"
+    assert mount.type == :local
+    assert mount.access == :read_write
+  end
+
+  test "build rejects overlapping configured mounts" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{id: "repo", type: "local", source: "/tmp/repo", target: "/mounts/repo", access: "read_write"},
+        %{id: "repo_docs", type: "local", source: "/tmp/repo/docs", target: "/mounts/repo/docs", access: "read_only"}
+      ]
+    }
+
+    assert {:error, :overlapping_mount_targets} = MountTable.build(profile, %{})
   end
 end

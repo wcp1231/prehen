@@ -20,7 +20,12 @@ defmodule Prehen.VFS.Mount do
       ref ->
         case Map.get(global_mounts, ref) do
           nil -> {:error, {:missing_mount_ref, ref}}
-          referenced -> {:ok, normalize_mount(Map.merge(referenced, entry))}
+          referenced when is_map(referenced) ->
+            referenced_mount = normalize_mount(referenced)
+            {:ok, %{referenced_mount | target: mount_attr(entry, :target)}}
+
+          _other ->
+            {:error, :invalid_mount}
         end
     end
   end

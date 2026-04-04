@@ -58,9 +58,8 @@ defmodule Prehen.VFS.MountTable do
   def resolve_path(_table, _input_path), do: {:error, :invalid_path}
 
   defp resolve_mounts(profile, global_mounts, layout) do
-    workspace_dir = profile_workspace_dir(profile) || layout.cwd
-
-    with {:ok, profile_mounts} <- resolve_profile_mounts(profile, global_mounts) do
+    with {:ok, workspace_dir} <- profile_workspace_dir(profile),
+         {:ok, profile_mounts} <- resolve_profile_mounts(profile, global_mounts) do
       profile_id = Profile.id(profile) || "default"
 
       {:ok,
@@ -75,18 +74,20 @@ defmodule Prehen.VFS.MountTable do
   defp resolve_profile_mounts(profile, global_mounts) do
     Enum.reduce_while(profile_mounts(profile), {:ok, %{}}, fn mount, {:ok, acc} ->
       case Mount.from_entry(mount, global_mounts) do
-        {:ok, %Mount{target: target} = resolved_mount} when is_binary(target) and target != "" ->
-          if valid_profile_target?(target) do
-            {:cont, {:ok, Map.put(acc, target, resolved_mount)}}
-          else
-            {:halt, {:error, :invalid_mount_target}}
+        {:ok, %Mount{target: target} = resolved_mount} ->
+          cond do
+            not valid_profile_target?(target) ->
+              {:halt, {:error, :invalid_mount_target}}
+
+            not valid_mount?(resolved_mount) ->
+              {:halt, {:error, :invalid_mount}}
+
+            overlapping_target?(target, acc) ->
+              {:halt, {:error, :overlapping_mount_targets}}
+
+            true ->
+              {:cont, {:ok, Map.put(acc, target, resolved_mount)}}
           end
-
-        {:ok, %Mount{target: _target}} ->
-          {:halt, {:error, :invalid_mount_target}}
-
-        {:ok, %Mount{}} ->
-          {:halt, {:error, :invalid_mount}}
 
         {:error, _reason} = error ->
           {:halt, error}
@@ -110,13 +111,36 @@ defmodule Prehen.VFS.MountTable do
   defp profile_mounts(%{"metadata" => %{"mounts" => mounts}}) when is_list(mounts), do: mounts
   defp profile_mounts(_profile), do: []
 
-  defp profile_workspace_dir(%{workspace_dir: workspace_dir}) when is_binary(workspace_dir),
-    do: workspace_dir
+  defp profile_workspace_dir(%{workspace_dir: workspace_dir}),
+    do: validate_workspace_dir(workspace_dir)
 
-  defp profile_workspace_dir(%{"workspace_dir" => workspace_dir}) when is_binary(workspace_dir),
-    do: workspace_dir
+  defp profile_workspace_dir(%{"workspace_dir" => workspace_dir}),
+    do: validate_workspace_dir(workspace_dir)
 
-  defp profile_workspace_dir(_profile), do: nil
+  defp profile_workspace_dir(_profile), do: {:error, :invalid_workspace_dir}
+
+  defp validate_workspace_dir(workspace_dir) when is_binary(workspace_dir) do
+    case String.trim(workspace_dir) do
+      "" -> {:error, :invalid_workspace_dir}
+      normalized -> {:ok, normalized}
+    end
+  end
+
+  defp validate_workspace_dir(_workspace_dir), do: {:error, :invalid_workspace_dir}
+
+  defp valid_mount?(%Mount{type: type, source: source, access: access})
+       when not is_nil(type) and not is_nil(source) and not is_nil(access),
+       do: true
+
+  defp valid_mount?(%Mount{}), do: false
+
+  defp overlapping_target?(target, mounts) when is_map(mounts) do
+    Enum.any?(Map.keys(mounts), fn existing_target ->
+      existing_target == target or
+        String.starts_with?(existing_target, target <> "/") or
+        String.starts_with?(target, existing_target <> "/")
+    end)
+  end
 
   defp find_mount(%__MODULE__{mounts: mounts}, path) do
     mounts
