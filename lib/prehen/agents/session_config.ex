@@ -9,6 +9,10 @@ defmodule Prehen.Agents.SessionConfig do
     :prompt_profile,
     :workspace_policy,
     :implementation,
+    :mount_table,
+    :cwd,
+    :home,
+    :tmp_dir,
     :workspace,
     :profile_dir,
     :system_prompt
@@ -21,6 +25,10 @@ defmodule Prehen.Agents.SessionConfig do
           prompt_profile: String.t(),
           workspace_policy: map() | nil,
           implementation: module() | struct() | map() | nil,
+          mount_table: map() | struct() | nil,
+          cwd: String.t() | nil,
+          home: String.t() | nil,
+          tmp_dir: String.t() | nil,
           workspace: String.t() | nil,
           profile_dir: String.t() | nil,
           system_prompt: String.t() | nil

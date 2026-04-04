@@ -7,6 +7,7 @@ defmodule Prehen.Config do
   alias Prehen.Agents.Profile
   alias Prehen.Agents.SessionConfig
   alias Prehen.UserConfig
+  alias Prehen.VFS.MountTable
 
   @default_timeout_ms 15_000
   @default_pi_coding_agent_command "pi-coding-agent"
@@ -14,9 +15,22 @@ defmodule Prehen.Config do
 
   @spec load(keyword()) :: map()
   def load(overrides \\ []) do
+    user_config =
+      cond do
+        Keyword.has_key?(overrides, :user_config) ->
+          load_user_config(overrides)
+
+        Keyword.has_key?(overrides, :agent_profiles) ->
+          UserConfig.empty()
+
+        true ->
+          load_user_config(overrides)
+      end
+
     %{
       timeout_ms: int_config(overrides, :timeout_ms, "PREHEN_TIMEOUT_MS", @default_timeout_ms),
       trace_json: bool_config(overrides, :trace_json, "PREHEN_TRACE_JSON", false),
+      mounts: Map.get(user_config, :mounts, %{}),
       agent_profiles: agent_profiles_config(overrides),
       agent_implementations: agent_implementations_config(overrides)
     }
@@ -28,6 +42,12 @@ defmodule Prehen.Config do
     implementation =
       resolve_implementation!(Map.get(config, :agent_implementations, []), profile.implementation)
 
+    mount_table =
+      case MountTable.build(profile, Map.get(config, :mounts, %{})) do
+        {:ok, table} -> table
+        {:error, _reason} -> MountTable.empty()
+      end
+
     %SessionConfig{
       profile_name: profile.name,
       provider:
@@ -36,7 +56,11 @@ defmodule Prehen.Config do
       prompt_profile:
         normalize_optional_string(Keyword.get(opts, :prompt_profile)) || profile.prompt_profile,
       workspace_policy: profile.workspace_policy,
-      implementation: implementation
+      implementation: implementation,
+      mount_table: mount_table,
+      cwd: mount_table.cwd,
+      home: mount_table.home,
+      tmp_dir: mount_table.tmp_dir
     }
   end
 
@@ -199,7 +223,8 @@ defmodule Prehen.Config do
          default_provider: default_provider,
          default_model: default_model,
          prompt_profile: default_prompt_profile(name),
-         workspace_policy: @default_workspace_policy
+         workspace_policy: @default_workspace_policy,
+         metadata: %{mounts: normalize_mount_metadata(fetch_attr(profile, :mounts))}
        }}
     else
       {:error, reason} -> {:drop, reason}
@@ -425,6 +450,27 @@ defmodule Prehen.Config do
 
   defp normalize_metadata(metadata) when is_map(metadata), do: metadata
   defp normalize_metadata(_metadata), do: %{}
+
+  defp normalize_mount_metadata(mounts) when is_list(mounts) do
+    Enum.map(mounts, &normalize_mount_metadata/1)
+  end
+
+  defp normalize_mount_metadata(mounts) when is_map(mounts) do
+    [
+      {:id, normalize_optional_string(fetch_attr(mounts, :id))},
+      {:ref, normalize_optional_string(fetch_attr(mounts, :ref))},
+      {:type, normalize_optional_string(fetch_attr(mounts, :type))},
+      {:source, normalize_optional_string(fetch_attr(mounts, :source))},
+      {:target, normalize_optional_string(fetch_attr(mounts, :target))},
+      {:access, normalize_optional_string(fetch_attr(mounts, :access))}
+    ]
+    |> Enum.reduce(%{}, fn
+      {_key, nil}, acc -> acc
+      {key, value}, acc -> Map.put(acc, key, value)
+    end)
+  end
+
+  defp normalize_mount_metadata(_mounts), do: []
 
   defp resolve_profile!(profiles, opts) do
     case normalize_optional_string(Keyword.get(opts, :agent) || Keyword.get(opts, :agent_name)) do

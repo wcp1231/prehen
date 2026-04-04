@@ -5,7 +5,7 @@ defmodule Prehen.UserConfig do
 
   @spec empty() :: map()
   def empty do
-    %{profiles: [], providers: %{}, channels: %{}}
+    %{profiles: [], providers: %{}, channels: %{}, mounts: %{}}
   end
 
   @spec load(keyword()) :: {:ok, map()} | {:error, term()}
@@ -25,7 +25,8 @@ defmodule Prehen.UserConfig do
     %{
       profiles: normalize_profiles(fetch_attr(data, :profiles)),
       providers: normalize_named_map(fetch_attr(data, :providers)),
-      channels: normalize_named_map(fetch_attr(data, :channels))
+      channels: normalize_named_map(fetch_attr(data, :channels)),
+      mounts: normalize_mounts(fetch_attr(data, :mounts))
     }
   end
 
@@ -45,7 +46,8 @@ defmodule Prehen.UserConfig do
       runtime: normalize_optional_string(fetch_attr(profile, :runtime)),
       default_provider: normalize_optional_string(fetch_attr(profile, :default_provider)),
       default_model: normalize_optional_string(fetch_attr(profile, :default_model)),
-      enabled: normalize_enabled(fetch_attr(profile, :enabled))
+      enabled: normalize_enabled(fetch_attr(profile, :enabled)),
+      mounts: normalize_mount_list(fetch_attr(profile, :mounts))
     }
   end
 
@@ -57,7 +59,8 @@ defmodule Prehen.UserConfig do
       runtime: nil,
       default_provider: nil,
       default_model: nil,
-      enabled: true
+      enabled: true,
+      mounts: []
     }
   end
 
@@ -68,6 +71,37 @@ defmodule Prehen.UserConfig do
   end
 
   defp normalize_named_map(_values), do: %{}
+
+  defp normalize_mounts(values) when is_map(values) do
+    Map.new(values, fn {key, value} ->
+      {to_string(key), normalize_mount_entry(value)}
+    end)
+  end
+
+  defp normalize_mounts(_values), do: %{}
+
+  defp normalize_mount_list(values) when is_list(values) do
+    Enum.map(values, &normalize_mount_entry/1)
+  end
+
+  defp normalize_mount_list(_values), do: []
+
+  defp normalize_mount_entry(value) when is_map(value) do
+    [
+      {:id, normalize_optional_string(fetch_attr(value, :id))},
+      {:ref, normalize_optional_string(fetch_attr(value, :ref))},
+      {:type, normalize_optional_string(fetch_attr(value, :type))},
+      {:source, normalize_optional_string(fetch_attr(value, :source))},
+      {:target, normalize_optional_string(fetch_attr(value, :target))},
+      {:access, normalize_optional_string(fetch_attr(value, :access))}
+    ]
+    |> Enum.reduce(%{}, fn
+      {_key, nil}, acc -> acc
+      {key, value}, acc -> Map.put(acc, key, value)
+    end)
+  end
+
+  defp normalize_mount_entry(_value), do: %{}
 
   defp stringify_keys(value) when is_map(value) do
     Map.new(value, fn {key, nested_value} ->

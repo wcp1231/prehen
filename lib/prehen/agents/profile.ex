@@ -78,6 +78,12 @@ defmodule Prehen.Agents.Profile do
 
   def description(_profile), do: nil
 
+  def mounts(%__MODULE__{metadata: metadata}) when is_map(metadata) do
+    Map.get(metadata, :mounts, Map.get(metadata, "mounts", []))
+  end
+
+  def mounts(_profile), do: []
+
   def id(%__MODULE__{name: name}), do: normalize_optional_string(name)
 
   def id(profile) when is_map(profile) do

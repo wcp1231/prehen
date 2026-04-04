@@ -166,6 +166,63 @@ defmodule Prehen.ConfigTest do
     refute log =~ ~s(Dropped user profile "disabled")
   end
 
+  test "load bridges global and profile-local mounts from user config" do
+    config =
+      Config.load(
+        user_config: %{
+          profiles: [
+            %{
+              id: "coder",
+              label: "Coder",
+              runtime: "pi",
+              default_provider: "github-copilot",
+              default_model: "gpt-5.4-mini",
+              mounts: [
+                %{ref: "repo_main", target: "/mounts/repo_main"},
+                %{
+                  id: "notes",
+                  type: "local",
+                  source: "/tmp/notes",
+                  target: "/mounts/notes",
+                  access: "read_write"
+                }
+              ]
+            }
+          ],
+          mounts: %{
+            "repo_main" => %{
+              "type" => "local",
+              "source" => "/tmp/repo",
+              "access" => "read_write"
+            }
+          },
+          providers: %{},
+          channels: %{}
+        }
+      )
+
+    [profile] = config.agent_profiles
+
+    assert profile.metadata.mounts == [
+             %{ref: "repo_main", target: "/mounts/repo_main"},
+             %{
+               id: "notes",
+               type: "local",
+               source: "/tmp/notes",
+               target: "/mounts/notes",
+               access: "read_write"
+             }
+           ]
+
+    assert config.mounts == %{
+             "repo_main" => %{
+               type: "local",
+               source: "/tmp/repo",
+               access: "read_write"
+             }
+           }
+  end
+
   test "falls back to empty user config when config.yaml cannot be loaded" do
     root =
       Path.join(System.tmp_dir!(), "prehen_config_missing_#{System.unique_integer([:positive])}")
