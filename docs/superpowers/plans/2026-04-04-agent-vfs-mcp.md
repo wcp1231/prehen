@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add a session-scoped VFS-backed MCP filesystem surface to Prehen so profiles can access `/workspace` plus configured `/mounts/<id>` through `fs.read`, `fs.write`, `fs.edit`, `fs.grep`, `fs.find`, and `fs.ls`.
+**Goal:** Add a session-scoped VFS-backed MCP filesystem surface to Prehen so profiles can access `/workspace`, `/tmp`, and configured `/mounts/<id>` through `fs.read`, `fs.write`, `fs.edit`, `fs.grep`, `fs.find`, and `fs.ls`, while reserving layout metadata needed for a future shell backend.
 
-**Architecture:** Extend the existing profile runtime environment with a frozen session mount table, then route all filesystem MCP calls through a new `Prehen.VFS` boundary instead of touching `File` directly in tool code. Keep the external MCP tool protocol close to `pi` while keeping path normalization, authorization, mount resolution, audit, and future adapter extensibility inside Prehen.
+**Architecture:** Extend the existing profile runtime environment with a frozen session mount table plus stable layout metadata, then route all filesystem MCP calls through a new `Prehen.VFS` boundary instead of touching `File` directly in tool code. Keep the external MCP tool protocol close to `pi` while keeping path normalization, authorization, mount resolution, audit, and future adapter extensibility inside Prehen. Reserve a separate future `Prehen.Exec` / `bash.*` layer for shell execution so the current `fs.*` plan stays focused.
 
 **Tech Stack:** Elixir 1.19, OTP GenServer, Phoenix 1.8, Bandit, ExUnit, local HTTP MCP JSON-RPC, YAML config via `yaml_elixir`, existing `TraceCollector`, filesystem-backed local VFS adapter
 
@@ -15,8 +15,9 @@
 This plan covers one bounded feature set from [2026-04-04-agent-vfs-mcp-design.md](/Users/wenchunpeng/Hack/elixir/prehen/docs/superpowers/specs/2026-04-04-agent-vfs-mcp-design.md):
 
 - config-driven global and profile-local mounts
-- a stable VFS tree with `/workspace` and `/mounts/<id>`
+- a stable VFS tree with `/workspace`, `/tmp`, and `/mounts/<id>`
 - session-time mount-table freezing
+- reserved shell compatibility layout metadata for `/home/user -> /workspace`
 - MCP filesystem tools:
   - `fs.read`
   - `fs.write`
@@ -33,6 +34,7 @@ It does not cover:
 - `fs.hashline_edit`
 - database-backed or document-backed adapters
 - delete, move, rename, mkdir, chmod, or shell execution tools
+- `bash.*`, `Prehen.Exec`, or a `just-bash` backend
 - dynamic mount authorization during a live session
 
 Execution note:
@@ -46,6 +48,8 @@ Execution note:
 
 - `lib/prehen/vfs.ex`
   Public entry point for filesystem operations from MCP tools.
+- `lib/prehen/vfs/layout.ex`
+  Stable session layout metadata for canonical paths and future shell aliases.
 - `lib/prehen/vfs/path.ex`
   Virtual path normalization and relative-path resolution.
 - `lib/prehen/vfs/mount.ex`
@@ -60,6 +64,8 @@ Execution note:
   MCP tool entrypoints for `fs.read/write/edit/grep/find/ls`.
 - `test/prehen/vfs/path_test.exs`
   Path normalization and path-escape rejection coverage.
+- `test/prehen/vfs/layout_test.exs`
+  Canonical layout and future shell compatibility alias coverage.
 - `test/prehen/vfs/mount_table_test.exs`
   Mount resolution, ownership, and access behavior coverage.
 - `test/prehen/vfs/adapters/local_test.exs`
@@ -78,7 +84,7 @@ Execution note:
 - `lib/prehen/agents/profile.ex`
   Carry mount-related metadata needed for session resolution.
 - `lib/prehen/agents/session_config.ex`
-  Add the frozen mount table to session config.
+  Add the frozen mount table plus layout metadata to session config.
 - `lib/prehen/client/surface.ex`
   Resolve session config with VFS mount table and expanded MCP capabilities.
 - `lib/prehen/gateway/session_worker.ex`
@@ -105,13 +111,23 @@ Execution note:
 ### Deliberate decomposition choices
 
 - Keep VFS path logic separate from mount resolution logic. Virtual-path normalization and mount ownership are different responsibilities.
+- Keep canonical Prehen paths separate from any future shell compatibility aliases such as `/home/user`.
 - Keep the adapter behavior tool-oriented. Do not design a fake POSIX API just to support future backends.
+- Reserve shell execution for a future `Prehen.Exec` boundary instead of stretching `fs.*` into a shell surface.
 - Land read-only filesystem operations before write operations so path safety and mount boundaries are proven before mutation code lands.
 - Add MCP tool registration only after the VFS core is stable enough to support end-to-end tests.
+
+### Plan note
+
+This plan intentionally implements only the canonical Prehen VFS contract.
+
+- `/workspace`, `/mounts/<id>`, and `/tmp` are the phase-1 paths that `fs.*` must support.
+- `/home/user`, `/bin`, and `/usr/bin` are future shell-compatibility concerns and should only be represented as layout metadata or deferred tests in this plan.
 
 ## Task 1: Extend User Config and Session Config for Mounts
 
 **Files:**
+- Create: `test/prehen/vfs/layout_test.exs`
 - Create: `test/prehen/vfs/mount_table_test.exs`
 - Modify: `lib/prehen/user_config.ex`
 - Modify: `lib/prehen/config.ex`
@@ -166,7 +182,7 @@ defmodule Prehen.VFS.MountTableTest do
 
   alias Prehen.VFS.MountTable
 
-  test "build injects workspace and resolves referenced mounts" do
+  test "build injects workspace, tmp, and resolves referenced mounts" do
     profile = %{
       id: "coder",
       workspace_dir: "/tmp/prehen/profiles/coder",
@@ -183,8 +199,28 @@ defmodule Prehen.VFS.MountTableTest do
     assert {:ok, table} = MountTable.build(profile, global_mounts)
     assert table.cwd == "/workspace"
     assert Map.has_key?(table.mounts, "/workspace")
+    assert Map.has_key?(table.mounts, "/tmp")
     assert Map.has_key?(table.mounts, "/mounts/repo_main")
     assert Map.has_key?(table.mounts, "/mounts/notes")
+    assert table.home == "/home/user"
+  end
+end
+```
+
+```elixir
+# test/prehen/vfs/layout_test.exs
+defmodule Prehen.VFS.LayoutTest do
+  use ExUnit.Case, async: true
+
+  alias Prehen.VFS.Layout
+
+  test "default session layout keeps canonical paths separate from shell aliases" do
+    layout = Layout.build("coder")
+
+    assert layout.cwd == "/workspace"
+    assert layout.home == "/home/user"
+    assert layout.tmp_dir == "/tmp"
+    assert layout.aliases["/home/user"] == "/workspace"
   end
 end
 ```
@@ -294,7 +330,10 @@ defstruct [
   :workspace,
   :profile_dir,
   :system_prompt,
-  :mount_table
+  :mount_table,
+  :cwd,
+  :home,
+  :tmp_dir
 ]
 ```
 
@@ -322,9 +361,11 @@ git commit -m "feat: add mount config scaffolding"
 ## Task 2: Build VFS Path and Mount-Table Core
 
 **Files:**
+- Create: `lib/prehen/vfs/layout.ex`
 - Create: `lib/prehen/vfs/path.ex`
 - Create: `lib/prehen/vfs/mount.ex`
 - Create: `lib/prehen/vfs/mount_table.ex`
+- Modify: `test/prehen/vfs/layout_test.exs`
 - Modify: `test/prehen/vfs/mount_table_test.exs`
 - Create: `test/prehen/vfs/path_test.exs`
 
@@ -345,6 +386,10 @@ defmodule Prehen.VFS.PathTest do
     assert {:ok, "/mounts/repo/README.md"} = Path.resolve("/mounts/repo/README.md", "/workspace")
   end
 
+  test "keeps tmp paths inside the canonical layout" do
+    assert {:ok, "/tmp/run.log"} = Path.resolve("/tmp/run.log", "/workspace")
+  end
+
   test "rejects path escape" do
     assert {:error, :invalid_path} = Path.resolve("../secret", "/workspace")
   end
@@ -362,6 +407,8 @@ test "resolve_path finds owning mount and mount-relative suffix" do
 
   assert {:ok, mount, "lib/prehen.ex"} = MountTable.resolve_path(table, "/workspace/lib/prehen.ex")
   assert mount.target == "/workspace"
+  assert {:ok, tmp_mount, "run.log"} = MountTable.resolve_path(table, "/tmp/run.log")
+  assert tmp_mount.target == "/tmp"
 end
 ```
 
@@ -411,24 +458,44 @@ end
 ```
 
 ```elixir
+# lib/prehen/vfs/layout.ex
+defmodule Prehen.VFS.Layout do
+  defstruct [:cwd, :home, :tmp_dir, aliases: %{}]
+
+  def build(_profile_id) do
+    %__MODULE__{
+      cwd: "/workspace",
+      home: "/home/user",
+      tmp_dir: "/tmp",
+      aliases: %{"/home/user" => "/workspace"}
+    }
+  end
+end
+```
+
+```elixir
 # lib/prehen/vfs/mount_table.ex
 defmodule Prehen.VFS.MountTable do
+  alias Prehen.VFS.Layout
   alias Prehen.VFS.Mount
   alias Prehen.VFS.Path
   alias Prehen.VFS.Adapters.Local
 
-  defstruct [:cwd, mounts: %{}]
+  defstruct [:cwd, :home, :tmp_dir, mounts: %{}]
 
   def build(profile_env, global_mounts) do
+    layout = Layout.build(profile_env.id)
+
     mounts =
       [
-        Mount.workspace(profile_env.id, profile_env.workspace_dir)
+        Mount.workspace(profile_env.id, profile_env.workspace_dir),
+        Mount.tmp(profile_env.id)
         | Mount.resolve_profile_mounts(profile_env.mounts, global_mounts)
       ]
       |> Enum.map(&{&1.target, &1})
       |> Map.new()
 
-    {:ok, %__MODULE__{cwd: "/workspace", mounts: mounts}}
+    {:ok, %__MODULE__{cwd: layout.cwd, home: layout.home, tmp_dir: layout.tmp_dir, mounts: mounts}}
   end
 
   def resolve_path(%__MODULE__{} = table, input_path) do
@@ -470,6 +537,18 @@ defmodule Prehen.VFS.Mount do
       type: :local,
       target: "/workspace",
       source: workspace_dir,
+      access: :read_write
+    }
+  end
+
+  def tmp(profile_id) do
+    tmp_dir = Path.join(System.tmp_dir!(), "prehen_sessions/#{profile_id}")
+
+    %__MODULE__{
+      id: "tmp:#{profile_id}",
+      type: :local,
+      target: "/tmp",
+      source: tmp_dir,
       access: :read_write
     }
   end
@@ -935,7 +1014,7 @@ end
 ```elixir
 # lib/prehen/prompt_builder.ex
   Use MCP tools for file access instead of assuming direct shell filesystem access.
-  Use `fs.ls` to explore `/workspace` and `/mounts`, `fs.find` and `fs.grep` for discovery,
+  Use `fs.ls` to explore `/workspace`, `/mounts`, and `/tmp`, `fs.find` and `fs.grep` for discovery,
   `fs.edit` for precise edits, and `fs.write` for full-file creation or replacement.
 ```
 
@@ -996,6 +1075,7 @@ test "mcp_context exposes the frozen mount table" do
   {:ok, worker_pid, _session_id} = start_worker_with_mounts()
   assert {:ok, %{context: %{mount_table: mount_table}}} = SessionWorker.mcp_context(worker_pid)
   assert Map.has_key?(mount_table.mounts, "/workspace")
+  assert Map.has_key?(mount_table.mounts, "/tmp")
 end
 ```
 
@@ -1212,6 +1292,7 @@ end
 Prehen exposes a controlled VFS to supported agents:
 
 - `/workspace` is the selected profile directory
+- `/tmp` is a session-scoped temporary directory
 - `/mounts/<id>` are extra configured mounts
 
 The current MCP filesystem tools are:
@@ -1250,7 +1331,7 @@ git commit -m "feat: finish vfs mcp filesystem integration"
 
 - Spec coverage:
   - config-driven mounts: Task 1
-  - stable `/workspace` and `/mounts/<id>` model: Tasks 1 and 2
+  - stable `/workspace`, `/tmp`, and `/mounts/<id>` model: Tasks 1 and 2
   - session mount freezing: Task 6
   - `fs.read/write/edit/grep/find/ls`: Tasks 3, 4, and 5
   - prompt updates: Task 5
@@ -1259,4 +1340,4 @@ git commit -m "feat: finish vfs mcp filesystem integration"
 - Placeholder scan:
   - No `TODO`, `TBD`, or "similar to" shortcuts remain in the task steps.
 - Type consistency:
-  - `MountTable.build/2`, `MountTable.resolve_path/2`, `VFS.read_text/2`, `VFS.write_text/2`, `VFS.edit_text/2`, `FS.read/2`, `FS.write/2`, and `SessionConfig.mount_table` are used consistently across tasks.
+  - `Layout.build/1`, `MountTable.build/2`, `MountTable.resolve_path/2`, `VFS.read_text/2`, `VFS.write_text/2`, `VFS.edit_text/2`, `FS.read/2`, `FS.write/2`, and `SessionConfig.mount_table` are used consistently across tasks.

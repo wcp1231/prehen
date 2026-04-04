@@ -22,6 +22,12 @@ Prehen will introduce a virtual filesystem layer that presents a stable mounted 
 
 - `/workspace/...`
 - `/mounts/<mount_id>/...`
+- `/tmp/...`
+
+Prehen will also reserve a separate shell compatibility layer for future `bash.*` tools:
+
+- `/home/user` as a compatibility alias for `/workspace`
+- `/bin` and `/usr/bin` as shell-runtime-managed command paths
 
 The first implementation will expose MCP tools:
 
@@ -51,9 +57,11 @@ Virtual resources such as databases or document stores are part of the design, b
 - let Prehen control which directories each profile can see
 - support both reusable global mounts and profile-specific mounts
 - make the profile workspace always available as `/workspace`
+- make a session temp area available as `/tmp`
 - freeze the session mount table when a gateway session starts
 - keep tool protocol close to `pi` file tools for easier runtime adoption
 - prepare the architecture for future virtual filesystem adapters
+- reserve a shell compatibility layer for a future `bash.*` MCP surface
 - keep write access limited to explicitly writable local mounts
 - add audit and observability for filesystem tool usage
 
@@ -61,6 +69,7 @@ Virtual resources such as databases or document stores are part of the design, b
 
 - implementing database-backed or document-backed virtual filesystems in this phase
 - exposing arbitrary shell execution through MCP in this phase
+- implementing `bash.*` tools or a shell backend in this phase
 - supporting delete, move, rename, or chmod style file operations in this phase
 - allowing sessions to dynamically request new mounts at runtime
 - implementing a full POSIX or FUSE-compatible filesystem abstraction
@@ -117,6 +126,12 @@ A mount backed by a non-filesystem resource such as:
 
 These mount types are part of the design but are not implemented in phase 1.
 
+### 3.7 Shell Compatibility Layer
+
+A future runtime-facing compatibility layer that makes the session filesystem look more like a Unix shell environment.
+
+This layer is not the primary Prehen VFS contract. It exists so future shell-oriented backends such as `just-bash` can run against the same session resources without changing the platform-visible filesystem model.
+
 ## 4. High-Level Architecture
 
 The extended MCP path becomes:
@@ -129,6 +144,12 @@ The extended MCP path becomes:
 6. The runtime calls `tools/list` and `tools/call` against Prehen MCP.
 7. `fs.*` tools resolve the requested virtual path through `Prehen.VFS`.
 8. `Prehen.VFS` dispatches the operation to the appropriate mount adapter.
+
+Future extension path:
+
+1. Prehen resolves the same frozen session mount table and runtime layout metadata.
+2. A future `Prehen.Exec` boundary exposes `bash.*` tools.
+3. A shell backend such as `just-bash` consumes the same session resources through a shell compatibility layout.
 
 The responsibility split is:
 
@@ -148,6 +169,7 @@ The VFS exposed to agents has a fixed top-level structure:
 ```text
 /workspace/...                 # fixed profile runtime directory
 /mounts/<mount_id>/...         # additional authorized mounts
+/tmp/...                       # session-scoped temporary directory
 ```
 
 The agent must not see raw host filesystem paths as its primary contract.
@@ -200,6 +222,34 @@ Rejected forms:
 - paths escaping via `..`
 - raw host absolute paths outside the VFS contract
 - empty mount targets
+
+### 5.5 `/tmp`
+
+`/tmp` is a Prehen-managed session temporary area.
+
+Phase-1 requirements:
+
+- always exists for every session
+- is writable
+- is scoped to the current gateway session rather than shared globally
+- is part of the stable platform VFS contract
+
+### 5.6 Shell Compatibility Layout
+
+Future shell backends may expose a compatibility layout on top of the same session state:
+
+```text
+/home/user   -> compatibility alias of /workspace
+/bin         -> shell-runtime-managed command path
+/usr/bin     -> shell-runtime-managed command path
+```
+
+Rules:
+
+- `/workspace`, `/mounts/<mount_id>`, and `/tmp` remain the canonical Prehen platform paths
+- `/home/user` is a compatibility alias, not a separately configurable mount
+- `/bin` and `/usr/bin` are not general-purpose VFS mounts in phase 1
+- `fs.*` tools are only required to support the canonical Prehen paths in phase 1
 
 ## 6. Configuration Model
 
@@ -273,6 +323,7 @@ The profile-level `mounts` field is a list. Each entry is either:
 The following rules are required:
 
 - `/workspace` is reserved and cannot be overridden
+- `/tmp` is reserved and cannot be overridden
 - configured targets must live under `/mounts/<mount_id>`
 - `mount_id` must be a safe stable identifier
 - local mount `source` values must be absolute host paths
@@ -280,6 +331,9 @@ The following rules are required:
 - profile-local mounts are visible only to that profile
 - inline profile mount declarations must include an explicit `id`
 - unsupported mount types must not silently degrade into local mounts
+- mount targets must not be `/`
+- mount targets must not contain `.` or `..` path segments
+- configured mounts must not overlap or nest inside each other
 
 ## 7. Session Mount Freezing
 
@@ -451,6 +505,7 @@ However, `fs.read` and `fs.grep` should preserve the option to emit hashline-tag
 Prehen should introduce a VFS subsystem with focused modules:
 
 - `Prehen.VFS`
+- `Prehen.VFS.Layout`
 - `Prehen.VFS.Path`
 - `Prehen.VFS.Mount`
 - `Prehen.VFS.MountTable`
@@ -463,6 +518,12 @@ Prehen should introduce a VFS subsystem with focused modules:
 `Prehen.VFS`
 
 - public entry point for tool-level filesystem operations
+
+`Prehen.VFS.Layout`
+
+- describe the stable session layout metadata
+- define canonical paths and shell compatibility aliases
+- keep platform path semantics separate from shell runtime behavior
 
 `Prehen.VFS.Path`
 
@@ -507,6 +568,8 @@ Recommended behavior surface:
 - `edit_text/2`
 
 This keeps the abstraction aligned with the MCP surface and avoids overbuilding a fake low-level filesystem API.
+
+Future shell backends may need a broader adapter view, but that should sit behind a separate `Prehen.Exec` boundary rather than stretching the phase-1 `fs.*` adapter API into a fake POSIX surface.
 
 ### 9.4 Implemented And Deferred Adapters
 
@@ -566,8 +629,11 @@ Path handling must enforce:
 
 - normalization before resolution
 - rejection of `..` escape semantics
+- longest-prefix mount ownership lookup
 - local adapter realpath validation against mount root
+- default symlink rejection for local mounts unless a future design explicitly opts in
 - parent-directory containment checks for new file creation
+- revalidation around writes where needed to reduce TOCTOU exposure
 
 Tool code must not directly trust raw input paths.
 
@@ -612,12 +678,15 @@ Prompt construction should mention the availability of `fs.*` tools, but should 
 The runtime prompt guidance should stay short and stable:
 
 - use `fs.ls` to explore `/workspace` and `/mounts`
+- use `/tmp` for temporary scratch files when needed
 - use `fs.find` and `fs.grep` for discovery
 - use `fs.edit` for targeted changes
 - use `fs.write` for full-file creation or replacement
 - expect some mounts to be read-only
 
 Detailed resource discovery should happen through the tools themselves.
+
+Prompt guidance should not describe future shell compatibility aliases as if they already exist unless the active runtime actually exposes a `bash.*` surface.
 
 ## 13. Observability And Audit
 
@@ -653,6 +722,8 @@ Unit-test virtual path normalization and rejection behavior:
 - relative path resolution
 - invalid path forms
 - path escape attempts
+- reserved root handling for `/workspace` and `/tmp`
+- future compatibility alias mapping rules once enabled
 
 ### 14.2 Local Adapter Tests
 
@@ -686,6 +757,7 @@ End-to-end smoke should cover:
 - session creation with frozen mount table
 - access to `/workspace`
 - access to configured `/mounts/<id>`
+- access to session `/tmp`
 - successful file mutation in writable local mounts
 - isolation between two sessions or profiles with different mount visibility
 
@@ -696,6 +768,7 @@ End-to-end smoke should cover:
 The first implementation batch should include:
 
 - VFS core modules
+- session layout metadata for `/workspace`, `/mounts/<id>`, and `/tmp`
 - session mount freezing
 - local mount adapter
 - MCP tools:
@@ -718,6 +791,7 @@ Deferred items:
 - runtime-selectable virtual cwd
 - dynamic mount authorization flows
 - delete, move, rename, or shell-style filesystem operations
+- `bash.*` tools, `Prehen.Exec`, and a shell backend such as `just-bash`
 
 ## 16. Final Recommendation
 
@@ -730,3 +804,5 @@ Prehen should implement a session-scoped VFS-backed MCP filesystem surface now, 
 - internal execution fully controlled by Prehen VFS
 
 This design gives Prehen direct control over filesystem access today while leaving a clean path toward future database-backed and document-backed virtual filesystems without rewriting the tool layer later.
+
+It also preserves a clean extension path for a future shell-oriented execution surface by keeping the canonical Prehen VFS contract separate from any Unix-like compatibility layout that a backend such as `just-bash` may need.
