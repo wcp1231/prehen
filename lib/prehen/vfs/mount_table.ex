@@ -100,7 +100,7 @@ defmodule Prehen.VFS.MountTable do
   end
 
   defp valid_profile_target?(target) when is_binary(target) do
-    String.starts_with?(target, "/mounts/") and target != "/mounts/"
+    match?(["mounts", mount_id] when mount_id != "", String.split(target, "/", trim: true))
   end
 
   defp valid_profile_target?(_target), do: false
@@ -129,7 +129,12 @@ defmodule Prehen.VFS.MountTable do
   defp validate_workspace_dir(workspace_dir) when is_binary(workspace_dir) do
     case String.trim(workspace_dir) do
       "" -> {:error, :invalid_workspace_dir}
-      normalized -> {:ok, normalized}
+      normalized ->
+        if Elixir.Path.type(normalized) == :absolute do
+          {:ok, normalized}
+        else
+          {:error, :invalid_workspace_dir}
+        end
     end
   end
 

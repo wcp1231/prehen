@@ -59,6 +59,14 @@ defmodule Prehen.VFS.MountTableTest do
     }
 
     assert {:error, :invalid_workspace_dir} = MountTable.build(profile, %{})
+
+    profile = %{
+      id: "coder",
+      workspace_dir: "tmp/prehen/profiles/coder",
+      mounts: []
+    }
+
+    assert {:error, :invalid_workspace_dir} = MountTable.build(profile, %{})
   end
 
   test "resolve_path rejects invalid traversal" do
@@ -227,11 +235,29 @@ defmodule Prehen.VFS.MountTableTest do
       workspace_dir: "/tmp/prehen/profiles/coder",
       mounts: [
         %{id: "repo", type: "local", source: "/tmp/repo", target: "/mounts/repo", access: "read_write"},
-        %{id: "repo_docs", type: "local", source: "/tmp/repo/docs", target: "/mounts/repo/docs", access: "read_only"}
+        %{id: "repo_copy", type: "local", source: "/tmp/repo-copy", target: "/mounts/repo", access: "read_only"}
       ]
     }
 
     assert {:error, :overlapping_mount_targets} = MountTable.build(profile, %{})
+  end
+
+  test "build rejects configured mount targets deeper than /mounts/<id>" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{
+          id: "repo_docs",
+          type: "local",
+          source: "/tmp/repo/docs",
+          target: "/mounts/repo/docs",
+          access: "read_only"
+        }
+      ]
+    }
+
+    assert {:error, :invalid_mount_target} = MountTable.build(profile, %{})
   end
 
   test "build canonicalizes non-canonical mount targets for storage and resolution" do
@@ -259,6 +285,23 @@ defmodule Prehen.VFS.MountTableTest do
     assert {:ok, ^mount, "README.md"} = MountTable.resolve_path(table, "/mounts/repo/README.md")
   end
 
+  test "build assigns referenced mounts a stable id from the ref when the global attrs omit one" do
+    profile = %{
+      id: "coder",
+      workspace_dir: "/tmp/prehen/profiles/coder",
+      mounts: [
+        %{ref: "repo_main", target: "/mounts/repo_main"}
+      ]
+    }
+
+    global_mounts = %{
+      "repo_main" => %{type: "local", source: "/tmp/repo", access: "read_write"}
+    }
+
+    assert {:ok, table} = MountTable.build(profile, global_mounts)
+    assert table.mounts["/mounts/repo_main"].id == "repo_main"
+  end
+
   test "build rejects overlapping configured mounts after canonicalizing targets" do
     profile = %{
       id: "coder",
@@ -266,10 +309,10 @@ defmodule Prehen.VFS.MountTableTest do
       mounts: [
         %{id: "repo", type: "local", source: "/tmp/repo", target: "/mounts/repo/", access: "read_write"},
         %{
-          id: "repo_docs",
+          id: "repo_copy",
           type: "local",
-          source: "/tmp/repo/docs",
-          target: "/mounts//repo/docs",
+          source: "/tmp/repo-copy",
+          target: "/mounts//repo",
           access: "read_only"
         }
       ]

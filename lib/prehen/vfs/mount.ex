@@ -30,7 +30,12 @@ defmodule Prehen.VFS.Mount do
           nil -> {:error, {:missing_mount_ref, ref}}
           referenced when is_map(referenced) ->
             referenced_mount = normalize_mount(referenced)
-            {:ok, %{referenced_mount | target: mount_target(entry)}}
+            {:ok,
+             %{
+               referenced_mount
+               | id: referenced_mount.id || ref,
+                 target: mount_target(entry)
+             }}
 
           _other ->
             {:error, :invalid_mount}
