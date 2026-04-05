@@ -7,10 +7,22 @@ defmodule Prehen.Agents.Registry do
   alias Prehen.Agents.Implementation
   alias Prehen.Agents.Profile
   alias Prehen.Agents.SessionConfig
+  alias Prehen.Config
   alias Prehen.ProfileEnvironment
   alias Prehen.PromptBuilder
 
-  @default_capabilities %{skills: ["fs.edit", "fs.find", "fs.grep", "fs.ls", "fs.read", "fs.write", "skills.load", "skills.search"]}
+  @default_capabilities %{
+    skills: [
+      "fs.edit",
+      "fs.find",
+      "fs.grep",
+      "fs.ls",
+      "fs.read",
+      "fs.write",
+      "skills.load",
+      "skills.search"
+    ]
+  }
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   def all, do: GenServer.call(__MODULE__, :all)
@@ -89,7 +101,8 @@ defmodule Prehen.Agents.Registry do
     with {:ok, implementation} <- implementation_for_profile(profile, implementations_by_name),
          {:ok, wrapper} <- wrapper_module(implementation),
          :ok <- export_support_check(wrapper),
-         {:ok, session_config} <- support_check_session_config(profile, implementation, prehen_home),
+         {:ok, session_config} <-
+           support_check_session_config(profile, implementation, prehen_home),
          :ok <- wrapper.support_check(session_config) do
       {:ok, profile}
     end
@@ -140,26 +153,34 @@ defmodule Prehen.Agents.Registry do
 
   defp implementation_for_profile(_profile, _implementations_by_name), do: {:error, :not_found}
 
-  defp support_check_session_config(%Profile{} = profile, %Implementation{} = implementation, prehen_home) do
+  defp support_check_session_config(
+         %Profile{} = profile,
+         %Implementation{} = implementation,
+         prehen_home
+       ) do
     with {:ok, profile_environment} <-
            ProfileEnvironment.load(profile, prehen_home: prehen_home),
+         {:ok, %SessionConfig{} = base_session_config} <-
+           Config.resolve_session_config(
+             %{agent_profiles: [profile], agent_implementations: [implementation]},
+             []
+           ),
          system_prompt <-
            PromptBuilder.build(
              profile_environment,
-             %{profile_name: profile.name, provider: profile.default_provider, model: profile.default_model},
+             %{
+               profile_name: profile.name,
+               provider: base_session_config.provider,
+               model: base_session_config.model
+             },
              @default_capabilities
            ) do
       {:ok,
        %SessionConfig{
-         profile_name: profile.name,
-         provider: profile.default_provider,
-         model: profile.default_model,
-         prompt_profile: profile.prompt_profile,
-         workspace_policy: profile.workspace_policy,
-         implementation: implementation,
-         workspace: profile_environment.workspace_dir,
-         profile_dir: profile_environment.profile_dir,
-         system_prompt: system_prompt
+         base_session_config
+         | workspace: profile_environment.workspace_dir,
+           profile_dir: profile_environment.profile_dir,
+           system_prompt: system_prompt
        }}
     end
   end
@@ -169,7 +190,8 @@ defmodule Prehen.Agents.Registry do
   defp wrapper_module(%{wrapper: wrapper}) when is_atom(wrapper), do: {:ok, wrapper}
   defp wrapper_module(_implementation), do: {:error, :missing_wrapper}
 
-  defp normalize_command([command | extra_args], args) when is_binary(command) and command != "" do
+  defp normalize_command([command | extra_args], args)
+       when is_binary(command) and command != "" do
     {:ok, command, Enum.map(extra_args ++ List.wrap(args), &to_string/1)}
   end
 

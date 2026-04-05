@@ -6,6 +6,47 @@ defmodule Prehen.Agents.RegistryTest do
   alias Prehen.Agents.Registry
   alias Prehen.TestSupport.PiAgentFixture
 
+  defmodule CapturingWrapper do
+    use GenServer
+
+    alias Prehen.Agents.Wrapper
+
+    @behaviour Wrapper
+
+    @impl Wrapper
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl Wrapper
+    def open_session(wrapper, attrs), do: GenServer.call(wrapper, {:open_session, attrs})
+
+    @impl Wrapper
+    def send_message(wrapper, attrs), do: GenServer.call(wrapper, {:send_message, attrs})
+
+    @impl Wrapper
+    def send_control(wrapper, attrs), do: GenServer.call(wrapper, {:send_control, attrs})
+
+    @impl Wrapper
+    def recv_event(wrapper, timeout), do: GenServer.call(wrapper, {:recv_event, timeout})
+
+    @impl Wrapper
+    def support_check(session_config) do
+      if pid = Process.get(:registry_test_pid) do
+        send(pid, {:registry_support_check_session_config, session_config})
+      end
+
+      :ok
+    end
+
+    @impl Wrapper
+    def stop(wrapper), do: GenServer.stop(wrapper)
+
+    @impl true
+    def init(opts), do: {:ok, Keyword.get(opts, :session_config)}
+
+    @impl true
+    def handle_call(_message, _from, state), do: {:reply, :ok, state}
+  end
+
   setup do
     original_home = System.get_env("PREHEN_HOME")
 
@@ -64,5 +105,50 @@ defmodule Prehen.Agents.RegistryTest do
     assert state.ordered == [profile]
     assert state.supported_ordered == [profile]
     assert Map.has_key?(state.supported_by_name, "coder")
+  end
+
+  test "support check session config resolves route-backed defaults consistently" do
+    prehen_home =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_registry_route_#{System.unique_integer([:positive])}"
+      )
+
+    System.put_env("PREHEN_HOME", prehen_home)
+    Process.put(:registry_test_pid, self())
+
+    on_exit(fn ->
+      Process.delete(:registry_test_pid)
+      File.rm_rf(prehen_home)
+    end)
+
+    profile = %Prehen.Agents.Profile{
+      name: "coder",
+      label: "Coder",
+      implementation: "coder_impl",
+      default_llm: %{provider: "prehen", model: "coder_default"},
+      default_provider: "prehen",
+      default_model: "coder_default",
+      prompt_profile: "coder_default",
+      workspace_policy: %{mode: "scoped"},
+      wrapper: CapturingWrapper
+    }
+
+    implementation = PiAgentFixture.implementation("coder", %{}, wrapper: CapturingWrapper)
+
+    assert {:ok, state} =
+             Registry.init(
+               profiles: [profile],
+               implementations: [implementation]
+             )
+
+    assert state.supported_ordered == [profile]
+
+    assert_receive {:registry_support_check_session_config,
+                    %Prehen.Agents.SessionConfig{
+                      provider: "prehen",
+                      model: "coder_default",
+                      llm_route: "coder_default"
+                    }}
   end
 end

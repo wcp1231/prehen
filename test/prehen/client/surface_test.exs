@@ -75,6 +75,7 @@ defmodule Prehen.Client.SurfaceTest do
         profile_name: session_config.profile_name,
         provider: session_config.provider,
         model: session_config.model,
+        llm_route: Map.get(session_config, :llm_route),
         workspace:
           Map.get(attrs, :workspace) || Map.get(attrs, "workspace") || session_config.workspace,
         prompt_profile: session_config.prompt_profile,
@@ -461,6 +462,101 @@ defmodule Prehen.Client.SurfaceTest do
     refute Map.has_key?(mount_table.mounts, "/mounts/notes")
 
     assert :ok = Surface.stop_session(session_id)
+  end
+
+  test "create_session resolves route-backed defaults and llm_route consistently", %{
+    prehen_home: prehen_home
+  } do
+    user_config = %{
+      profiles: [
+        %{
+          id: "inspecting",
+          label: "Inspecting From Config",
+          runtime: "pi",
+          default_llm: %{provider: "prehen", model: "coder_default"},
+          prompt_profile: "inspecting_default",
+          mounts: []
+        }
+      ],
+      llm_routes: %{
+        "coder_default" => %{
+          "primary" => %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"}
+        }
+      },
+      providers: %{
+        "github-copilot" => %{
+          "adapter" => "openai_compatible",
+          "base_url" => "https://api.openai.com/v1",
+          "auth_ref" => "github-copilot"
+        }
+      },
+      mounts: %{},
+      channels: %{}
+    }
+
+    assert {:ok, %{session_id: session_id, agent: "inspecting"}} =
+             Surface.create_session(
+               agent: "inspecting",
+               prehen_home: prehen_home,
+               user_config: user_config,
+               test_pid: self()
+             )
+
+    assert_receive {:wrapper_opened,
+                    %{
+                      profile_name: "inspecting",
+                      provider: "prehen",
+                      model: "coder_default",
+                      llm_route: "coder_default",
+                      prompt_profile: "inspecting_default"
+                    }}
+
+    assert :ok = Surface.stop_session(session_id)
+  end
+
+  test "create_session rejects partial llm overrides", %{prehen_home: prehen_home} do
+    user_config = %{
+      profiles: [
+        %{
+          id: "inspecting",
+          label: "Inspecting From Config",
+          runtime: "pi",
+          default_llm: %{provider: "prehen", model: "coder_default"},
+          prompt_profile: "inspecting_default",
+          mounts: []
+        }
+      ],
+      llm_routes: %{
+        "coder_default" => %{
+          "primary" => %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"}
+        }
+      },
+      providers: %{
+        "github-copilot" => %{
+          "adapter" => "openai_compatible",
+          "base_url" => "https://api.openai.com/v1",
+          "auth_ref" => "github-copilot"
+        }
+      },
+      mounts: %{},
+      channels: %{}
+    }
+
+    assert {:error, %{reason: :partial_llm_override}} =
+             Surface.create_session(
+               agent: "inspecting",
+               provider: "openai",
+               prehen_home: prehen_home,
+               user_config: user_config
+             )
+
+    assert {:error, %{reason: :partial_llm_override}} =
+             Surface.create_session(
+               agent: "inspecting",
+               model: "gpt-5.4-mini",
+               prehen_home: prehen_home,
+               user_config: user_config
+             )
   end
 
   test "create_session resolves the fixed profile workspace when workspace is omitted", %{

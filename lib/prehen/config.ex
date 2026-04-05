@@ -6,6 +6,7 @@ defmodule Prehen.Config do
   alias Prehen.Agents.Implementation
   alias Prehen.Agents.Profile
   alias Prehen.Agents.SessionConfig
+  alias Prehen.LLM.Catalog
   alias Prehen.UserConfig
 
   @default_timeout_ms 15_000
@@ -30,42 +31,58 @@ defmodule Prehen.Config do
       timeout_ms: int_config(overrides, :timeout_ms, "PREHEN_TIMEOUT_MS", @default_timeout_ms),
       trace_json: bool_config(overrides, :trace_json, "PREHEN_TRACE_JSON", false),
       mounts: Map.get(user_config, :mounts, %{}),
+      llm_catalog: build_llm_catalog(user_config),
       agent_profiles: agent_profiles_config(overrides, user_config),
       agent_implementations: agent_implementations_config(overrides, user_config)
     }
   end
 
+  @spec resolve_session_config(map(), keyword()) :: {:ok, SessionConfig.t()} | {:error, term()}
+  def resolve_session_config(config, opts \\ []) do
+    llm_catalog_present = Map.has_key?(config, :llm_catalog)
+
+    with {:ok, profile} <- resolve_profile(Map.get(config, :agent_profiles, []), opts),
+         {:ok, implementation} <-
+           resolve_implementation(
+             Map.get(config, :agent_implementations, []),
+             profile.implementation
+           ),
+         {:ok, llm_defaults} <-
+           resolve_llm_defaults(
+             profile,
+             opts,
+             Map.get(config, :llm_catalog),
+             llm_catalog_present
+           ),
+         {:ok, prompt_profile} <- resolve_prompt_profile(profile, opts) do
+      {:ok,
+       %SessionConfig{
+         profile_name: profile.name,
+         provider: llm_defaults.provider,
+         model: llm_defaults.model,
+         llm_route: llm_defaults.llm_route,
+         prompt_profile: prompt_profile,
+         workspace_policy: profile.workspace_policy,
+         implementation: implementation,
+         mount_table: nil,
+         cwd: nil,
+         home: nil,
+         tmp_dir: nil
+       }}
+    end
+  end
+
   def resolve_session_config!(config, opts \\ []) do
-    profile = resolve_profile!(Map.get(config, :agent_profiles, []), opts)
+    case resolve_session_config(config, opts) do
+      {:ok, session_config} ->
+        session_config
 
-    implementation =
-      resolve_implementation!(Map.get(config, :agent_implementations, []), profile.implementation)
+      {:error, {:not_found, key}} ->
+        raise KeyError, key: key, term: Map.get(config, :agent_profiles, [])
 
-    default_llm = profile_default_llm(profile)
-    provider_override = normalize_optional_string(Keyword.get(opts, :provider))
-    model_override = normalize_optional_string(Keyword.get(opts, :model))
-    provider = provider_override || default_llm_provider(default_llm) || profile.default_provider
-    model = model_override || default_llm_model(default_llm) || profile.default_model
-
-    %SessionConfig{
-      profile_name: profile.name,
-      provider: provider,
-      model: model,
-      llm_route:
-        if(provider_override == nil and model_override == nil and provider == "prehen") do
-          model
-        else
-          nil
-        end,
-      prompt_profile:
-        normalize_optional_string(Keyword.get(opts, :prompt_profile)) || profile.prompt_profile,
-      workspace_policy: profile.workspace_policy,
-      implementation: implementation,
-      mount_table: nil,
-      cwd: nil,
-      home: nil,
-      tmp_dir: nil
-    }
+      {:error, reason} ->
+        raise resolve_session_config_error(reason)
+    end
   end
 
   def pi_coding_agent_command do
@@ -242,16 +259,10 @@ defmodule Prehen.Config do
     with :ok <- enabled_profile(profile),
          {:ok, name} <- required_user_string(profile, :id),
          {:ok, label} <- required_user_string(profile, :label),
-         {:ok, implementation} <- user_runtime_implementation(profile) do
-      default_llm = normalize_default_llm(fetch_attr(profile, :default_llm))
-
-      default_provider =
-        default_llm_provider(default_llm) ||
-          normalize_optional_string(fetch_attr(profile, :default_provider))
-
-      default_model =
-        default_llm_model(default_llm) ||
-          normalize_optional_string(fetch_attr(profile, :default_model))
+         {:ok, implementation} <- user_runtime_implementation(profile),
+         {:ok, default_llm} <- required_profile_default_llm(profile) do
+      default_provider = default_llm_provider(default_llm)
+      default_model = default_llm_model(default_llm)
 
       {:ok,
        %{
@@ -273,6 +284,22 @@ defmodule Prehen.Config do
 
   defp bridge_user_profile(_profile), do: {:drop, :invalid_profile}
 
+  defp required_profile_default_llm(attrs) when is_map(attrs) do
+    case normalize_profile_default_llm(attrs) do
+      nil -> {:error, :missing_default_llm}
+      default_llm -> {:ok, default_llm}
+    end
+  end
+
+  defp required_profile_default_llm(_attrs), do: {:error, :missing_default_llm}
+
+  defp normalize_profile_default_llm(attrs) when is_map(attrs) do
+    normalize_default_llm(fetch_attr(attrs, :default_llm)) ||
+      legacy_default_llm(attrs)
+  end
+
+  defp normalize_profile_default_llm(_attrs), do: nil
+
   defp normalize_default_llm(value) when is_map(value) do
     provider = normalize_optional_string(Map.get(value, :provider) || Map.get(value, "provider"))
     model = normalize_optional_string(Map.get(value, :model) || Map.get(value, "model"))
@@ -285,6 +312,19 @@ defmodule Prehen.Config do
   end
 
   defp normalize_default_llm(_value), do: nil
+
+  defp legacy_default_llm(attrs) when is_map(attrs) do
+    provider = normalize_optional_string(fetch_attr(attrs, :default_provider))
+    model = normalize_optional_string(fetch_attr(attrs, :default_model))
+
+    if provider && model do
+      %{provider: provider, model: model}
+    else
+      nil
+    end
+  end
+
+  defp legacy_default_llm(_attrs), do: nil
 
   defp build_default_llm(provider, model) when is_binary(provider) and is_binary(model) do
     %{provider: provider, model: model}
@@ -361,17 +401,11 @@ defmodule Prehen.Config do
     with {:ok, name} <- required_string(attrs, :name),
          {:ok, label} <- required_string(attrs, :label),
          {:ok, implementation} <- required_string(attrs, :implementation),
+         {:ok, default_llm} <- required_profile_default_llm(attrs),
          {:ok, prompt_profile} <- required_string(attrs, :prompt_profile),
          {:ok, workspace_policy} <- required_map(attrs, :workspace_policy) do
-      default_llm = normalize_default_llm(fetch_attr(attrs, :default_llm))
-
-      default_provider =
-        default_llm_provider(default_llm) ||
-          normalize_optional_string(fetch_attr(attrs, :default_provider))
-
-      default_model =
-        default_llm_model(default_llm) ||
-          normalize_optional_string(fetch_attr(attrs, :default_model))
+      default_provider = default_llm_provider(default_llm)
+      default_model = default_llm_model(default_llm)
 
       {:ok,
        %Profile{
@@ -544,11 +578,99 @@ defmodule Prehen.Config do
   defp format_error(%_{} = error) when is_exception(error), do: Exception.message(error)
   defp format_error(error), do: inspect(error)
 
-  defp resolve_implementation!(implementations, implementation_name) do
-    Enum.find(implementations, fn
-      %Implementation{name: ^implementation_name} -> true
-      _implementation -> false
-    end) || raise KeyError, key: implementation_name, term: implementations
+  defp resolve_session_config_error(:partial_llm_override),
+    do: ArgumentError.exception("partial llm override requires both provider and model")
+
+  defp resolve_session_config_error(reason),
+    do: RuntimeError.exception("failed to resolve session config: #{inspect(reason)}")
+
+  defp resolve_profile(profiles, opts) do
+    case normalize_optional_string(Keyword.get(opts, :agent) || Keyword.get(opts, :agent_name)) do
+      nil ->
+        case List.first(profiles) do
+          nil -> {:error, {:not_found, :agent}}
+          profile -> {:ok, profile}
+        end
+
+      agent_name ->
+        case Enum.find(profiles, &(&1.name == agent_name)) do
+          nil -> {:error, {:not_found, agent_name}}
+          profile -> {:ok, profile}
+        end
+    end
+  end
+
+  defp resolve_implementation(implementations, implementation_name) do
+    case Enum.find(implementations, fn
+           %Implementation{name: ^implementation_name} -> true
+           _implementation -> false
+         end) do
+      nil -> {:error, {:not_found, implementation_name}}
+      implementation -> {:ok, implementation}
+    end
+  end
+
+  defp resolve_prompt_profile(profile, opts) do
+    {:ok, normalize_optional_string(Keyword.get(opts, :prompt_profile)) || profile.prompt_profile}
+  end
+
+  defp resolve_llm_defaults(profile, opts, llm_catalog, llm_catalog_present) do
+    provider_override = normalize_optional_string(Keyword.get(opts, :provider))
+    model_override = normalize_optional_string(Keyword.get(opts, :model))
+
+    cond do
+      is_nil(provider_override) != is_nil(model_override) ->
+        {:error, :partial_llm_override}
+
+      not is_nil(provider_override) ->
+        {:ok, %{provider: provider_override, model: model_override, llm_route: nil}}
+
+      true ->
+        case profile_default_llm(profile) do
+          nil ->
+            {:error, :missing_default_llm}
+
+          default_llm ->
+            provider = default_llm_provider(default_llm)
+            model = default_llm_model(default_llm)
+            llm_route = if provider == "prehen", do: model, else: nil
+
+            case validate_llm_route(llm_route, llm_catalog, llm_catalog_present) do
+              :ok -> {:ok, %{provider: provider, model: model, llm_route: llm_route}}
+              {:error, reason} -> {:error, reason}
+            end
+        end
+    end
+  end
+
+  defp validate_llm_route(nil, _llm_catalog, _llm_catalog_present), do: :ok
+
+  defp validate_llm_route(route_name, %Catalog{} = llm_catalog, _llm_catalog_present) do
+    routes = Map.get(llm_catalog, :routes, %{})
+
+    if map_size(routes) > 0 do
+      case Catalog.fetch_route(llm_catalog, route_name) do
+        {:ok, _route} -> :ok
+        :error -> {:error, {:unknown_llm_route, route_name}}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp validate_llm_route(_route_name, nil, true), do: {:error, :invalid_llm_catalog}
+  defp validate_llm_route(_route_name, nil, false), do: :ok
+  defp validate_llm_route(_route_name, _llm_catalog, _llm_catalog_present), do: :ok
+
+  defp build_llm_catalog(user_config) do
+    case Catalog.build(user_config) do
+      {:ok, catalog} ->
+        catalog
+
+      {:error, reason} ->
+        Logger.warning("Failed to build Prehen LLM catalog: #{format_error(reason)}")
+        nil
+    end
   end
 
   defp normalize_optional_command([command | args]) when is_binary(command) do
@@ -598,15 +720,4 @@ defmodule Prehen.Config do
   end
 
   defp normalize_mount_metadata(_mounts), do: []
-
-  defp resolve_profile!(profiles, opts) do
-    case normalize_optional_string(Keyword.get(opts, :agent) || Keyword.get(opts, :agent_name)) do
-      nil ->
-        List.first(profiles) || raise KeyError, key: :agent, term: profiles
-
-      agent_name ->
-        Enum.find(profiles, &(&1.name == agent_name)) ||
-          raise KeyError, key: agent_name, term: profiles
-    end
-  end
 end

@@ -294,48 +294,51 @@ defmodule Prehen.Client.Surface do
          {:ok, profile_environment} <-
            ProfileEnvironment.load(profile, prehen_home: Keyword.get(opts, :prehen_home)),
          {:ok, implementation} <- implementation_from_profile(profile),
+         {:ok, %SessionConfig{} = base_session_config} <-
+           Config.resolve_session_config(
+             %{
+               agent_profiles: [profile],
+               agent_implementations: [implementation],
+               llm_catalog: Map.get(config, :llm_catalog)
+             },
+             opts
+           ),
          {:ok, mount_table} <- build_mount_table(profile, profile_environment, config) do
-      provider =
-        normalize_optional_string(Keyword.get(opts, :provider)) || profile.default_provider
-
-      model = normalize_optional_string(Keyword.get(opts, :model)) || profile.default_model
-
-      prompt_profile =
-        normalize_optional_string(Keyword.get(opts, :prompt_profile)) || profile.prompt_profile
-
       system_prompt =
         PromptBuilder.build(
           profile_environment,
-          %{profile_name: profile.name, provider: provider, model: model},
+          %{
+            profile_name: profile.name,
+            provider: base_session_config.provider,
+            model: base_session_config.model
+          },
           default_capabilities()
         )
 
       {:ok,
        %SessionConfig{
-         profile_name: profile.name,
-         provider: provider,
-         model: model,
-         prompt_profile: prompt_profile,
-         workspace_policy: profile.workspace_policy,
-         implementation: implementation,
-         mount_table: mount_table,
-         cwd: mount_table.cwd,
-         home: mount_table.home,
-         tmp_dir: mount_table.tmp_dir,
-         workspace: profile_environment.workspace_dir,
-         profile_dir: profile_environment.profile_dir,
-         system_prompt: system_prompt
+         base_session_config
+         | workspace_policy: profile.workspace_policy,
+           mount_table: mount_table,
+           cwd: mount_table.cwd,
+           home: mount_table.home,
+           tmp_dir: mount_table.tmp_dir,
+           workspace: profile_environment.workspace_dir,
+           profile_dir: profile_environment.profile_dir,
+           system_prompt: system_prompt
        }}
     end
   end
 
   defp resolve_profile_snapshot(config, opts) when is_map(config) do
     with {:ok, live_profile} <- Router.select_agent(opts) do
-      {:ok, merge_profile_override(live_profile, config_profile_override(config, live_profile.name))}
+      {:ok,
+       merge_profile_override(live_profile, config_profile_override(config, live_profile.name))}
     end
   end
 
-  defp config_profile_override(config, profile_name) when is_map(config) and is_binary(profile_name) do
+  defp config_profile_override(config, profile_name)
+       when is_map(config) and is_binary(profile_name) do
     config
     |> Map.get(:agent_profiles, [])
     |> Enum.find(fn
@@ -352,6 +355,7 @@ defmodule Prehen.Client.Surface do
       | label: override.label || live_profile.label,
         description: override.description || live_profile.description,
         implementation: override.implementation || live_profile.implementation,
+        default_llm: override.default_llm || live_profile.default_llm,
         default_provider: override.default_provider || live_profile.default_provider,
         default_model: override.default_model || live_profile.default_model,
         prompt_profile: override.prompt_profile || live_profile.prompt_profile,
@@ -405,7 +409,10 @@ defmodule Prehen.Client.Surface do
   defp normalize_env(_env), do: %{}
 
   defp normalize_override_command(command, _fallback) when is_binary(command), do: command
-  defp normalize_override_command([command | _rest] = argv, _fallback) when is_binary(command), do: argv
+
+  defp normalize_override_command([command | _rest] = argv, _fallback) when is_binary(command),
+    do: argv
+
   defp normalize_override_command(_command, fallback), do: fallback
 
   defp normalize_override_args(command, args, _fallback)

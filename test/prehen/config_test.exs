@@ -99,6 +99,39 @@ defmodule Prehen.ConfigTest do
            } = session
   end
 
+  test "resolve_session_config rejects partial llm overrides" do
+    config =
+      Config.load(
+        agent_profiles: [
+          %{
+            name: "coder",
+            label: "Coder",
+            implementation: "pi_coding_agent",
+            default_llm: %{provider: "prehen", model: "coder_default"},
+            prompt_profile: "coder_default",
+            workspace_policy: %{mode: "scoped"}
+          }
+        ],
+        agent_implementations: [
+          %{
+            name: "pi_coding_agent",
+            command: "pi-coding-agent",
+            args: ["serve"],
+            env: %{},
+            wrapper: Prehen.Agents.Wrappers.PiCodingAgent
+          }
+        ]
+      )
+
+    assert_raise ArgumentError, ~r/partial llm override/i, fn ->
+      Config.resolve_session_config!(config, agent: "coder", provider: "openai")
+    end
+
+    assert_raise ArgumentError, ~r/partial llm override/i, fn ->
+      Config.resolve_session_config!(config, agent: "coder", model: "gpt-5")
+    end
+  end
+
   test "drops invalid profile structs that do not satisfy phase 1 requirements" do
     config =
       Config.load(
@@ -121,6 +154,32 @@ defmodule Prehen.ConfigTest do
 
     assert config.agent_profiles == []
     assert_raise KeyError, fn -> Config.resolve_session_config!(config, agent: "broken") end
+  end
+
+  test "drops profiles without a usable default llm" do
+    config =
+      Config.load(
+        agent_profiles: [
+          %{
+            name: "missing_default",
+            label: "Missing Default",
+            implementation: "pi_coding_agent",
+            prompt_profile: "missing_default",
+            workspace_policy: %{mode: "scoped"}
+          }
+        ],
+        agent_implementations: [
+          %{
+            name: "pi_coding_agent",
+            command: "pi-coding-agent",
+            args: ["serve"],
+            env: %{},
+            wrapper: Prehen.Agents.Wrappers.PiCodingAgent
+          }
+        ]
+      )
+
+    assert config.agent_profiles == []
   end
 
   test "bridges enabled user config profiles into internal phase 1 agent profiles" do
@@ -447,6 +506,72 @@ defmodule Prehen.ConfigTest do
     config = Config.load()
 
     assert [%Profile{name: "coder", implementation: "pi_coding_agent"}] = config.agent_profiles
+  end
+
+  test "loads a validated llm catalog from user config and rejects invalid catalog entries" do
+    valid =
+      Config.load(
+        user_config: %{
+          profiles: [
+            %{
+              id: "coder",
+              label: "Coder",
+              runtime: "pi",
+              default_provider: "github-copilot",
+              default_model: "gpt-5.4-mini"
+            }
+          ],
+          providers: %{
+            "github-copilot" => %{
+              "adapter" => "openai_compatible",
+              "base_url" => "https://api.openai.com/v1",
+              "auth_ref" => "github-copilot"
+            }
+          },
+          llm_routes: %{
+            "coder_default" => %{
+              "primary" => %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"}
+            }
+          },
+          channels: %{},
+          mounts: %{}
+        }
+      )
+
+    assert valid.llm_catalog.providers["github-copilot"].adapter == :openai_compatible
+    assert valid.llm_catalog.routes["coder_default"].primary.model == "gpt-5.4-mini"
+
+    log =
+      capture_log(fn ->
+        config =
+          Config.load(
+            user_config: %{
+              profiles: [
+                %{
+                  id: "coder",
+                  label: "Coder",
+                  runtime: "pi",
+                  default_provider: "github-copilot",
+                  default_model: "gpt-5.4-mini"
+                }
+              ],
+              providers: %{
+                "github-copilot" => %{
+                  "adapter" => "not_a_real_adapter"
+                }
+              },
+              llm_routes: %{},
+              channels: %{},
+              mounts: %{}
+            }
+          )
+
+        send(self(), {:invalid_catalog_config, config})
+      end)
+
+    assert_received {:invalid_catalog_config, config}
+    assert config.llm_catalog == nil
+    assert log =~ "Failed to build Prehen LLM catalog"
   end
 
   test "builds agent implementations from user-configured runtimes" do
