@@ -135,6 +135,7 @@ defmodule Prehen.Agents.RegistryTest do
     }
 
     implementation = PiAgentFixture.implementation("coder", %{}, wrapper: CapturingWrapper)
+
     llm_catalog = %Prehen.LLM.Catalog{
       providers: %{
         "github-copilot" => %Prehen.LLM.Provider{
@@ -212,5 +213,45 @@ defmodule Prehen.Agents.RegistryTest do
       end)
 
     assert log =~ "unknown_llm_route"
+  end
+
+  test "support check preserves invalid llm catalog status for route-backed profiles" do
+    prehen_home =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_registry_invalid_catalog_#{System.unique_integer([:positive])}"
+      )
+
+    System.put_env("PREHEN_HOME", prehen_home)
+    on_exit(fn -> File.rm_rf(prehen_home) end)
+
+    profile = %Prehen.Agents.Profile{
+      name: "coder",
+      label: "Coder",
+      implementation: "coder_impl",
+      default_llm: %{provider: "prehen", model: "coder_default"},
+      default_provider: "prehen",
+      default_model: "coder_default",
+      prompt_profile: "coder_default",
+      workspace_policy: %{mode: "scoped"},
+      wrapper: CapturingWrapper
+    }
+
+    implementation = PiAgentFixture.implementation("coder", %{}, wrapper: CapturingWrapper)
+
+    log =
+      capture_log(fn ->
+        assert {:ok, state} =
+                 Registry.init(
+                   profiles: [profile],
+                   implementations: [implementation],
+                   llm_catalog: nil,
+                   llm_catalog_status: :invalid
+                 )
+
+        assert state.supported_ordered == []
+      end)
+
+    assert log =~ "invalid_llm_catalog"
   end
 end

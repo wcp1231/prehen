@@ -21,11 +21,22 @@ defmodule Prehen.Gateway.Supervisor do
 
   @doc false
   def registry_opts(opts) do
+    llm_catalog = Keyword.get(opts, :llm_catalog)
+
     [
       profiles: Keyword.get(opts, :agent_profiles, []),
       implementations: Keyword.get(opts, :agent_implementations, []),
-      llm_catalog: Keyword.get(opts, :llm_catalog),
+      llm_catalog: llm_catalog,
+      llm_catalog_status:
+        normalize_llm_catalog_status(Keyword.get(opts, :llm_catalog_status), llm_catalog),
       prehen_home: Keyword.get(opts, :prehen_home)
     ]
   end
+
+  defp normalize_llm_catalog_status(status, _llm_catalog)
+       when status in [:valid, :invalid, :absent],
+       do: status
+
+  defp normalize_llm_catalog_status(_status, llm_catalog) when not is_nil(llm_catalog), do: :valid
+  defp normalize_llm_catalog_status(_status, _llm_catalog), do: :absent
 end

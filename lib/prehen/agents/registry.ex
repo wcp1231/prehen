@@ -48,9 +48,13 @@ defmodule Prehen.Agents.Registry do
     profiles = Keyword.get(opts, :profiles, [])
     implementations = Keyword.get(opts, :implementations, [])
     llm_catalog = Keyword.get(opts, :llm_catalog)
+
+    llm_catalog_status =
+      normalize_llm_catalog_status(Keyword.get(opts, :llm_catalog_status), llm_catalog)
+
     prehen_home = Keyword.get(opts, :prehen_home)
 
-    {:ok, build_state(profiles, implementations, llm_catalog, prehen_home)}
+    {:ok, build_state(profiles, implementations, llm_catalog, llm_catalog_status, prehen_home)}
   end
 
   @impl true
@@ -66,7 +70,7 @@ defmodule Prehen.Agents.Registry do
     {:reply, Map.fetch(state.implementations_by_name, to_string(name)), state}
   end
 
-  defp build_state(profiles, implementations, llm_catalog, prehen_home) do
+  defp build_state(profiles, implementations, llm_catalog, llm_catalog_status, prehen_home) do
     implementations_by_name =
       Map.new(implementations, fn
         %Implementation{name: name} = implementation -> {name, implementation}
@@ -76,7 +80,13 @@ defmodule Prehen.Agents.Registry do
     supported_profiles =
       profiles
       |> Enum.reduce([], fn profile, acc ->
-        case supported_profile(profile, implementations_by_name, llm_catalog, prehen_home) do
+        case supported_profile(
+               profile,
+               implementations_by_name,
+               llm_catalog,
+               llm_catalog_status,
+               prehen_home
+             ) do
           {:ok, supported_profile} ->
             [supported_profile | acc]
 
@@ -98,19 +108,37 @@ defmodule Prehen.Agents.Registry do
     }
   end
 
-  defp supported_profile(%Profile{} = profile, implementations_by_name, llm_catalog, prehen_home) do
+  defp supported_profile(
+         %Profile{} = profile,
+         implementations_by_name,
+         llm_catalog,
+         llm_catalog_status,
+         prehen_home
+       ) do
     with {:ok, implementation} <- implementation_for_profile(profile, implementations_by_name),
          {:ok, wrapper} <- wrapper_module(implementation),
          :ok <- export_support_check(wrapper),
          {:ok, session_config} <-
-           support_check_session_config(profile, implementation, llm_catalog, prehen_home),
+           support_check_session_config(
+             profile,
+             implementation,
+             llm_catalog,
+             llm_catalog_status,
+             prehen_home
+           ),
          :ok <- wrapper.support_check(session_config) do
       {:ok, profile}
     end
   end
 
-  defp supported_profile(_profile, _implementations_by_name, _llm_catalog, _prehen_home),
-    do: {:error, :invalid_profile}
+  defp supported_profile(
+         _profile,
+         _implementations_by_name,
+         _llm_catalog,
+         _llm_catalog_status,
+         _prehen_home
+       ),
+       do: {:error, :invalid_profile}
 
   defp export_support_check(wrapper) do
     case Code.ensure_loaded(wrapper) do
@@ -158,6 +186,7 @@ defmodule Prehen.Agents.Registry do
          %Profile{} = profile,
          %Implementation{} = implementation,
          llm_catalog,
+         llm_catalog_status,
          prehen_home
        ) do
     with {:ok, profile_environment} <-
@@ -167,7 +196,8 @@ defmodule Prehen.Agents.Registry do
              %{
                agent_profiles: [profile],
                agent_implementations: [implementation],
-               llm_catalog: llm_catalog
+               llm_catalog: llm_catalog,
+               llm_catalog_status: llm_catalog_status
              },
              []
            ),
@@ -228,6 +258,13 @@ defmodule Prehen.Agents.Registry do
 
   defp format_rejection_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp format_rejection_reason(reason), do: inspect(reason)
+
+  defp normalize_llm_catalog_status(status, _llm_catalog)
+       when status in [:valid, :invalid, :absent],
+       do: status
+
+  defp normalize_llm_catalog_status(_status, llm_catalog) when not is_nil(llm_catalog), do: :valid
+  defp normalize_llm_catalog_status(_status, _llm_catalog), do: :absent
 
   defp supported_ordered(state), do: Map.get(state, :supported_ordered, state.ordered)
   defp supported_by_name(state), do: Map.get(state, :supported_by_name, state.by_name)

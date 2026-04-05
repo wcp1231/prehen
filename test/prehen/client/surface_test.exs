@@ -514,6 +514,43 @@ defmodule Prehen.Client.SurfaceTest do
     assert :ok = Surface.stop_session(session_id)
   end
 
+  test "create_session preserves invalid llm catalog status for route-backed defaults", %{
+    prehen_home: prehen_home
+  } do
+    user_config = %{
+      profiles: [
+        %{
+          id: "inspecting",
+          label: "Inspecting From Config",
+          runtime: "pi",
+          default_llm: %{provider: "prehen", model: "coder_default"},
+          prompt_profile: "inspecting_default",
+          mounts: []
+        }
+      ],
+      llm_routes: %{
+        "coder_default" => %{
+          "primary" => %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"}
+        }
+      },
+      providers: %{
+        "github-copilot" => %{
+          "adapter" => "not_a_real_adapter"
+        }
+      },
+      mounts: %{},
+      channels: %{}
+    }
+
+    assert {:error, %{reason: :invalid_llm_catalog}} =
+             Surface.create_session(
+               agent: "inspecting",
+               prehen_home: prehen_home,
+               user_config: user_config,
+               test_pid: self()
+             )
+  end
+
   test "create_session rejects partial llm overrides", %{prehen_home: prehen_home} do
     user_config = %{
       profiles: [

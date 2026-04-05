@@ -290,6 +290,8 @@ defmodule Prehen.Client.Surface do
   defp normalize_session_id(session_id), do: to_string(session_id)
 
   defp resolve_session_config(%Profile{} = profile, config, opts) do
+    llm_catalog = Map.get(config, :llm_catalog)
+
     with :ok <- reject_workspace_override(opts),
          {:ok, profile_environment} <-
            ProfileEnvironment.load(profile, prehen_home: Keyword.get(opts, :prehen_home)),
@@ -299,7 +301,9 @@ defmodule Prehen.Client.Surface do
              %{
                agent_profiles: [profile],
                agent_implementations: [implementation],
-               llm_catalog: Map.get(config, :llm_catalog)
+               llm_catalog: llm_catalog,
+               llm_catalog_status:
+                 normalize_llm_catalog_status(Map.get(config, :llm_catalog_status), llm_catalog)
              },
              opts
            ),
@@ -469,6 +473,13 @@ defmodule Prehen.Client.Surface do
       "skills.search"
     ]
   end
+
+  defp normalize_llm_catalog_status(status, _llm_catalog)
+       when status in [:valid, :invalid, :absent],
+       do: status
+
+  defp normalize_llm_catalog_status(_status, llm_catalog) when not is_nil(llm_catalog), do: :valid
+  defp normalize_llm_catalog_status(_status, _llm_catalog), do: :absent
 
   defp error_payload(type, reason) do
     %{

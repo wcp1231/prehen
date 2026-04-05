@@ -40,10 +40,14 @@ defmodule Prehen.Application do
 
   @doc false
   def gateway_opts(config) when is_map(config) do
+    llm_catalog = Map.get(config, :llm_catalog)
+
     [
       agent_profiles: Map.get(config, :agent_profiles, []),
       agent_implementations: Map.get(config, :agent_implementations, []),
-      llm_catalog: Map.get(config, :llm_catalog),
+      llm_catalog: llm_catalog,
+      llm_catalog_status:
+        normalize_llm_catalog_status(Map.get(config, :llm_catalog_status), llm_catalog),
       prehen_home: Prehen.Home.root()
     ]
   end
@@ -75,4 +79,11 @@ defmodule Prehen.Application do
   rescue
     _ -> %{status: :up}
   end
+
+  defp normalize_llm_catalog_status(status, _llm_catalog)
+       when status in [:valid, :invalid, :absent],
+       do: status
+
+  defp normalize_llm_catalog_status(_status, llm_catalog) when not is_nil(llm_catalog), do: :valid
+  defp normalize_llm_catalog_status(_status, _llm_catalog), do: :absent
 end
