@@ -47,12 +47,14 @@ defmodule Prehen.UserConfig do
   defp normalize_profiles(_profiles), do: []
 
   defp normalize_profile(profile) when is_map(profile) do
+    default_llm = normalize_llm_reference(fetch_attr(profile, :default_llm))
+
     %{
       id: normalize_optional_string(fetch_attr(profile, :id)),
       label: normalize_optional_string(fetch_attr(profile, :label)),
       description: normalize_optional_string(fetch_attr(profile, :description)),
       runtime: normalize_optional_string(fetch_attr(profile, :runtime)),
-      default_llm: normalize_llm_reference(fetch_attr(profile, :default_llm)),
+      default_llm: default_llm || legacy_default_llm(profile),
       default_provider: normalize_optional_string(fetch_attr(profile, :default_provider)),
       default_model: normalize_optional_string(fetch_attr(profile, :default_model)),
       enabled: normalize_enabled(fetch_attr(profile, :enabled)),
@@ -154,6 +156,19 @@ defmodule Prehen.UserConfig do
   end
 
   defp normalize_llm_reference(_value), do: nil
+
+  defp legacy_default_llm(profile) when is_map(profile) do
+    provider = normalize_optional_string(fetch_attr(profile, :default_provider))
+    model = normalize_optional_string(fetch_attr(profile, :default_model))
+
+    if provider && model do
+      %{"provider" => provider, "model" => model}
+    else
+      nil
+    end
+  end
+
+  defp legacy_default_llm(_profile), do: nil
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)

@@ -37,7 +37,9 @@ defmodule Prehen.UserConfigTest do
         enabled: true
     providers:
       github-copilot:
-        type: openai_compatible
+        adapter: openai_compatible
+        base_url: https://api.openai.com/v1
+        auth_ref: github-copilot
     llm_routes:
       coder_default:
         primary:
@@ -73,7 +75,13 @@ defmodule Prehen.UserConfigTest do
                  mounts: []
                }
              ],
-             providers: %{"github-copilot" => %{"type" => "openai_compatible"}},
+             providers: %{
+               "github-copilot" => %{
+                 "adapter" => "openai_compatible",
+                 "base_url" => "https://api.openai.com/v1",
+                 "auth_ref" => "github-copilot"
+               }
+             },
              llm_routes: %{
                "coder_default" => %{
                  "primary" => %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"},
@@ -123,7 +131,7 @@ defmodule Prehen.UserConfigTest do
                  label: "Reviewer",
                  description: nil,
                  runtime: "pi",
-                 default_llm: nil,
+                 default_llm: %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"},
                  default_provider: "github-copilot",
                  default_model: "gpt-5.4-mini",
                  enabled: false,

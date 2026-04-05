@@ -25,6 +25,8 @@ defmodule Prehen.LLMCatalogTest do
     assert {:ok, catalog} = Catalog.build(config)
     assert {:ok, provider} = Catalog.fetch_provider(catalog, "openai")
     assert provider.adapter == :openai_compatible
+    assert provider.base_url == "https://api.openai.com/v1"
+    assert provider.auth_ref == "openai"
 
     assert {:ok, route} = Catalog.fetch_route(catalog, "coder_default")
     assert route.primary.provider == "openai"
