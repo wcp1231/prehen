@@ -132,6 +132,44 @@ defmodule Prehen.ConfigTest do
     end
   end
 
+  test "resolve_session_config treats explicit prehen provider plus route model as a route-backed override" do
+    config =
+      Config.load(
+        user_config: %{
+          profiles: [
+            %{
+              id: "coder",
+              label: "Coder",
+              runtime: "pi",
+              default_provider: "github-copilot",
+              default_model: "gpt-5.4-mini"
+            }
+          ],
+          providers: %{
+            "github-copilot" => %{
+              "adapter" => "openai_compatible",
+              "base_url" => "https://api.openai.com/v1",
+              "auth_ref" => "github-copilot"
+            }
+          },
+          llm_routes: %{
+            "coder_default" => %{
+              "primary" => %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"}
+            }
+          },
+          channels: %{},
+          mounts: %{},
+          runtimes: %{}
+        }
+      )
+
+    assert %SessionConfig{
+             provider: "prehen",
+             model: "coder_default",
+             llm_route: "coder_default"
+           } = Config.resolve_session_config!(config, agent: "coder", provider: "prehen", model: "coder_default")
+  end
+
   test "drops invalid profile structs that do not satisfy phase 1 requirements" do
     config =
       Config.load(
@@ -572,6 +610,37 @@ defmodule Prehen.ConfigTest do
     assert_received {:invalid_catalog_config, config}
     assert config.llm_catalog == nil
     assert log =~ "Failed to build Prehen LLM catalog"
+  end
+
+  test "rejects route-backed defaults when the configured llm route is missing from the catalog" do
+    config =
+      Config.load(
+        user_config: %{
+          profiles: [
+            %{
+              id: "coder",
+              label: "Coder",
+              runtime: "pi",
+              default_llm: %{provider: "prehen", model: "coder_default"}
+            }
+          ],
+          providers: %{
+            "github-copilot" => %{
+              "adapter" => "openai_compatible",
+              "base_url" => "https://api.openai.com/v1",
+              "auth_ref" => "github-copilot"
+            }
+          },
+          llm_routes: %{},
+          channels: %{},
+          mounts: %{},
+          runtimes: %{}
+        }
+      )
+
+    assert_raise RuntimeError, ~r/unknown_llm_route/i, fn ->
+      Config.resolve_session_config!(config, agent: "coder")
+    end
   end
 
   test "builds agent implementations from user-configured runtimes" do

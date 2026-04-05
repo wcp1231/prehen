@@ -25,12 +25,14 @@ defmodule Prehen.BootWiringTest do
           env: %{},
           wrapper: Prehen.Agents.Wrappers.PiCodingAgent
         }
-      ]
+      ],
+      llm_catalog: %Prehen.LLM.Catalog{providers: %{}, routes: %{}}
     }
 
     assert [
              agent_profiles: [%Profile{name: "coder"}],
              agent_implementations: [%Implementation{name: "pi_coding_agent"}],
+             llm_catalog: %Prehen.LLM.Catalog{},
              prehen_home: _
            ] = Prehen.Application.gateway_opts(config)
   end
@@ -54,10 +56,18 @@ defmodule Prehen.BootWiringTest do
       wrapper: Prehen.Agents.Wrappers.PiCodingAgent
     }
 
-    assert [profiles: [^profile], implementations: [^implementation], prehen_home: _] =
+    llm_catalog = %Prehen.LLM.Catalog{providers: %{}, routes: %{}}
+
+    assert [
+             profiles: [^profile],
+             implementations: [^implementation],
+             llm_catalog: ^llm_catalog,
+             prehen_home: _
+           ] =
              Prehen.Gateway.Supervisor.registry_opts(
                agent_profiles: [profile],
                agent_implementations: [implementation],
+               llm_catalog: llm_catalog,
                prehen_home: "/tmp/prehen"
              )
   end

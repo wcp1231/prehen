@@ -47,9 +47,10 @@ defmodule Prehen.Agents.Registry do
   def init(opts) do
     profiles = Keyword.get(opts, :profiles, [])
     implementations = Keyword.get(opts, :implementations, [])
+    llm_catalog = Keyword.get(opts, :llm_catalog)
     prehen_home = Keyword.get(opts, :prehen_home)
 
-    {:ok, build_state(profiles, implementations, prehen_home)}
+    {:ok, build_state(profiles, implementations, llm_catalog, prehen_home)}
   end
 
   @impl true
@@ -65,7 +66,7 @@ defmodule Prehen.Agents.Registry do
     {:reply, Map.fetch(state.implementations_by_name, to_string(name)), state}
   end
 
-  defp build_state(profiles, implementations, prehen_home) do
+  defp build_state(profiles, implementations, llm_catalog, prehen_home) do
     implementations_by_name =
       Map.new(implementations, fn
         %Implementation{name: name} = implementation -> {name, implementation}
@@ -75,7 +76,7 @@ defmodule Prehen.Agents.Registry do
     supported_profiles =
       profiles
       |> Enum.reduce([], fn profile, acc ->
-        case supported_profile(profile, implementations_by_name, prehen_home) do
+        case supported_profile(profile, implementations_by_name, llm_catalog, prehen_home) do
           {:ok, supported_profile} ->
             [supported_profile | acc]
 
@@ -97,18 +98,18 @@ defmodule Prehen.Agents.Registry do
     }
   end
 
-  defp supported_profile(%Profile{} = profile, implementations_by_name, prehen_home) do
+  defp supported_profile(%Profile{} = profile, implementations_by_name, llm_catalog, prehen_home) do
     with {:ok, implementation} <- implementation_for_profile(profile, implementations_by_name),
          {:ok, wrapper} <- wrapper_module(implementation),
          :ok <- export_support_check(wrapper),
          {:ok, session_config} <-
-           support_check_session_config(profile, implementation, prehen_home),
+           support_check_session_config(profile, implementation, llm_catalog, prehen_home),
          :ok <- wrapper.support_check(session_config) do
       {:ok, profile}
     end
   end
 
-  defp supported_profile(_profile, _implementations_by_name, _prehen_home),
+  defp supported_profile(_profile, _implementations_by_name, _llm_catalog, _prehen_home),
     do: {:error, :invalid_profile}
 
   defp export_support_check(wrapper) do
@@ -156,13 +157,18 @@ defmodule Prehen.Agents.Registry do
   defp support_check_session_config(
          %Profile{} = profile,
          %Implementation{} = implementation,
+         llm_catalog,
          prehen_home
        ) do
     with {:ok, profile_environment} <-
            ProfileEnvironment.load(profile, prehen_home: prehen_home),
          {:ok, %SessionConfig{} = base_session_config} <-
            Config.resolve_session_config(
-             %{agent_profiles: [profile], agent_implementations: [implementation]},
+             %{
+               agent_profiles: [profile],
+               agent_implementations: [implementation],
+               llm_catalog: llm_catalog
+             },
              []
            ),
          system_prompt <-

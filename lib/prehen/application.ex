@@ -43,6 +43,7 @@ defmodule Prehen.Application do
     [
       agent_profiles: Map.get(config, :agent_profiles, []),
       agent_implementations: Map.get(config, :agent_implementations, []),
+      llm_catalog: Map.get(config, :llm_catalog),
       prehen_home: Prehen.Home.root()
     ]
   end

@@ -39,7 +39,8 @@ defmodule Prehen.Config do
 
   @spec resolve_session_config(map(), keyword()) :: {:ok, SessionConfig.t()} | {:error, term()}
   def resolve_session_config(config, opts \\ []) do
-    llm_catalog_present = Map.has_key?(config, :llm_catalog)
+    llm_catalog = Map.get(config, :llm_catalog)
+    llm_catalog_present = not is_nil(llm_catalog)
 
     with {:ok, profile} <- resolve_profile(Map.get(config, :agent_profiles, []), opts),
          {:ok, implementation} <-
@@ -51,7 +52,7 @@ defmodule Prehen.Config do
            resolve_llm_defaults(
              profile,
              opts,
-             Map.get(config, :llm_catalog),
+             llm_catalog,
              llm_catalog_present
            ),
          {:ok, prompt_profile} <- resolve_prompt_profile(profile, opts) do
@@ -622,6 +623,15 @@ defmodule Prehen.Config do
       is_nil(provider_override) != is_nil(model_override) ->
         {:error, :partial_llm_override}
 
+      provider_override == "prehen" ->
+        case validate_llm_route(model_override, llm_catalog, llm_catalog_present) do
+          :ok ->
+            {:ok, %{provider: provider_override, model: model_override, llm_route: model_override}}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+
       not is_nil(provider_override) ->
         {:ok, %{provider: provider_override, model: model_override, llm_route: nil}}
 
@@ -646,15 +656,9 @@ defmodule Prehen.Config do
   defp validate_llm_route(nil, _llm_catalog, _llm_catalog_present), do: :ok
 
   defp validate_llm_route(route_name, %Catalog{} = llm_catalog, _llm_catalog_present) do
-    routes = Map.get(llm_catalog, :routes, %{})
-
-    if map_size(routes) > 0 do
-      case Catalog.fetch_route(llm_catalog, route_name) do
-        {:ok, _route} -> :ok
-        :error -> {:error, {:unknown_llm_route, route_name}}
-      end
-    else
-      :ok
+    case Catalog.fetch_route(llm_catalog, route_name) do
+      {:ok, _route} -> :ok
+      :error -> {:error, {:unknown_llm_route, route_name}}
     end
   end
 
@@ -663,13 +667,20 @@ defmodule Prehen.Config do
   defp validate_llm_route(_route_name, _llm_catalog, _llm_catalog_present), do: :ok
 
   defp build_llm_catalog(user_config) do
-    case Catalog.build(user_config) do
-      {:ok, catalog} ->
-        catalog
+    providers = Map.get(user_config, :providers, %{})
+    routes = Map.get(user_config, :llm_routes, %{})
 
-      {:error, reason} ->
-        Logger.warning("Failed to build Prehen LLM catalog: #{format_error(reason)}")
-        nil
+    if map_size(providers) == 0 and map_size(routes) == 0 do
+      nil
+    else
+      case Catalog.build(user_config) do
+        {:ok, catalog} ->
+          catalog
+
+        {:error, reason} ->
+          Logger.warning("Failed to build Prehen LLM catalog: #{format_error(reason)}")
+          nil
+      end
     end
   end
 

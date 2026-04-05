@@ -151,4 +151,48 @@ defmodule Prehen.Agents.RegistryTest do
                       llm_route: "coder_default"
                     }}
   end
+
+  test "support check rejects a route-backed profile when the llm route is missing from the catalog" do
+    prehen_home =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_registry_missing_route_#{System.unique_integer([:positive])}"
+      )
+
+    System.put_env("PREHEN_HOME", prehen_home)
+    on_exit(fn -> File.rm_rf(prehen_home) end)
+
+    profile = %Prehen.Agents.Profile{
+      name: "coder",
+      label: "Coder",
+      implementation: "coder_impl",
+      default_llm: %{provider: "prehen", model: "coder_default"},
+      default_provider: "prehen",
+      default_model: "coder_default",
+      prompt_profile: "coder_default",
+      workspace_policy: %{mode: "scoped"},
+      wrapper: CapturingWrapper
+    }
+
+    implementation = PiAgentFixture.implementation("coder", %{}, wrapper: CapturingWrapper)
+
+    llm_catalog = %Prehen.LLM.Catalog{
+      providers: %{},
+      routes: %{}
+    }
+
+    log =
+      capture_log(fn ->
+        assert {:ok, state} =
+                 Registry.init(
+                   profiles: [profile],
+                   implementations: [implementation],
+                   llm_catalog: llm_catalog
+                 )
+
+        assert state.supported_ordered == []
+      end)
+
+    assert log =~ "unknown_llm_route"
+  end
 end

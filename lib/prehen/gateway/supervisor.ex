@@ -24,6 +24,7 @@ defmodule Prehen.Gateway.Supervisor do
     [
       profiles: Keyword.get(opts, :agent_profiles, []),
       implementations: Keyword.get(opts, :agent_implementations, []),
+      llm_catalog: Keyword.get(opts, :llm_catalog),
       prehen_home: Keyword.get(opts, :prehen_home)
     ]
   end
