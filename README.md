@@ -81,11 +81,23 @@ profiles:
   - id: coder
     label: Coder
     runtime: pi
-    default_provider: github-copilot
-    default_model: gpt-5.4-mini
+    default_llm:
+      provider: prehen
+      model: coder_default
     enabled: true
 
-providers: {}
+providers:
+  github-copilot:
+    adapter: openai_compatible
+    base_url: https://api.githubcopilot.com
+    auth_ref: github-copilot
+
+llm_routes:
+  coder_default:
+    primary:
+      provider: github-copilot
+      model: gpt-5.4-mini
+
 channels: {}
 mounts: {}
 ```
@@ -98,6 +110,13 @@ Current provider control-plane endpoints:
 
 - `GET /providers`
 - `PUT /providers/:provider/credentials`
+
+Current local LLM gateway endpoint:
+
+- `POST /llm/openai/v1/chat/completions`
+
+Current `/agents` payload also exposes each profile's default `provider` and `model`.
+When a profile uses a virtual route-backed default, that will be `provider: "prehen"` plus `model: "<llm_route_key>"`.
 
 ## Profile Layout
 
@@ -183,7 +202,7 @@ PREHEN_REAL_PI_MCP_CONTRACT=1 mix test --no-start test/prehen/integration/pi_mcp
 ## Manual Validation
 
 1. Create `~/.prehen/config.yaml` and the profile directory shown above.
-2. Ensure `pi` is installed and already authenticated for the provider you want to use.
+2. Configure provider credentials through Prehen, for example with `PUT /providers/:provider/credentials`.
 3. Start the gateway with `mix prehen.server`.
 4. Check `GET /agents` or load `/inbox`.
 5. Create a `coder` session and send a short prompt.

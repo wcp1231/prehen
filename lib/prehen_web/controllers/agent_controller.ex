@@ -11,10 +11,14 @@ defmodule PrehenWeb.AgentController do
     agents =
       profiles
       |> Enum.map(fn profile ->
+        {provider, model} = profile_default_llm(profile)
+
         %{
           agent: profile.name,
           name: Profile.display_name(profile),
-          default: profile.name == default_agent
+          default: profile.name == default_agent,
+          provider: provider,
+          model: model
         }
         |> maybe_put_description(Profile.description(profile))
       end)
@@ -25,4 +29,20 @@ defmodule PrehenWeb.AgentController do
 
   defp maybe_put_description(agent, nil), do: agent
   defp maybe_put_description(agent, description), do: Map.put(agent, :description, description)
+
+  defp profile_default_llm(%Profile{} = profile) do
+    default_llm = profile.default_llm || %{}
+
+    provider =
+      profile.default_provider ||
+        Map.get(default_llm, :provider) ||
+        Map.get(default_llm, "provider")
+
+    model =
+      profile.default_model ||
+        Map.get(default_llm, :model) ||
+        Map.get(default_llm, "model")
+
+    {provider, model}
+  end
 end

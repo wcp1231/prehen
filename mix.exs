@@ -24,12 +24,15 @@ defmodule Prehen.MixProject do
     [
       {:jason, "~> 1.4"},
       {:yaml_elixir, "~> 2.11"},
+      {:req_llm, github: "agentjido/req_llm"},
+      {:req, "~> 0.5"},
 
       # Phoenix
       {:phoenix, "~> 1.8"},
       {:phoenix_pubsub, "~> 2.2"},
       {:bandit, "~> 1.0"},
-      {:cors_plug, "~> 3.0"}
+      {:cors_plug, "~> 3.0"},
+      {:bypass, "~> 2.1", only: :test}
     ]
   end
 end

@@ -69,7 +69,9 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
                "agent" => "coder",
                "default" => true,
                "description" => "General coding profile",
-               "name" => "Coder"
+               "name" => "Coder",
+               "provider" => "openai",
+               "model" => "gpt-5"
              }
            ]
   end
@@ -103,6 +105,67 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
 
     assert message =~ ":agent_implementation_not_found"
     assert message =~ "coder_impl"
+  end
+
+  test "route-backed profile defaults stay visible in /agents and allow explicit provider/model override",
+       %{
+         prehen_home: prehen_home
+       } do
+    original =
+      set_registry(
+        [
+          PiAgentFixture.profile("coder", default_provider: nil, default_model: nil)
+          |> Map.put(:default_llm, %{provider: "prehen", model: "coder_default"})
+        ],
+        [coder_implementation()]
+      )
+
+    write_config!(prehen_home, """
+    providers:
+      openai:
+        adapter: openai_compatible
+        base_url: https://api.openai.com/v1
+        auth_ref: openai
+    llm_routes:
+      coder_default:
+        primary:
+          provider: openai
+          model: gpt-5
+    profiles: []
+    channels: {}
+    mounts: {}
+    runtimes: {}
+    """)
+
+    on_exit(fn -> PiAgentFixture.restore_registry!(original) end)
+
+    conn = get(build_conn(), "/agents")
+
+    assert %{
+             "agents" => [
+               %{
+                 "agent" => "coder",
+                 "provider" => "prehen",
+                 "model" => "coder_default"
+               }
+             ]
+           } = json_response(conn, 200)
+
+    conn =
+      post(build_conn(), "/sessions", %{
+        "agent" => "coder",
+        "provider" => "openai",
+        "model" => "gpt-4.1-mini"
+      })
+
+    assert %{"session_id" => session_id, "agent" => "coder"} = json_response(conn, 201)
+
+    on_exit(fn -> Surface.stop_session(session_id) end)
+
+    conn = get(build_conn(), "/sessions/#{session_id}")
+
+    assert %{"session" => %{"provider" => "openai", "model" => "gpt-4.1-mini"}} =
+             json_response(conn, 200)
   end
 
   test "GET /sessions/:id returns JSON-safe gateway status without worker pid", %{

@@ -21,6 +21,7 @@ defmodule PrehenWeb.Router do
     pipe_through(:api)
 
     post("/mcp", MCPController, :handle)
+    post("/llm/openai/v1/chat/completions", LLMOpenAIController, :create_chat_completion)
     get("/providers", ProviderController, :index)
     put("/providers/:provider/credentials", ProviderController, :put_credentials)
     get("/inbox/sessions", InboxController, :index)
