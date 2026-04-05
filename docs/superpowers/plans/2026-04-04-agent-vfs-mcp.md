@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add a session-scoped VFS-backed MCP filesystem surface to Prehen so profiles can access `/workspace`, `/tmp`, and configured `/mounts/<id>` through `fs.read`, `fs.write`, `fs.edit`, `fs.grep`, `fs.find`, and `fs.ls`, while reserving layout metadata needed for a future shell backend.
+**Goal:** Add a session-scoped VFS-backed MCP filesystem surface to Prehen so profiles can access `/workspace`, `/tmp`, and configured `/mounts/<id>` through `fs.read`, `fs.write`, `fs.edit`, `fs.grep`, `fs.find`, and `fs.ls`, while reserving layout metadata needed for a future shell-oriented exec runner.
 
 **Architecture:** Extend the existing profile runtime environment with a frozen session mount table plus stable layout metadata, then route all filesystem MCP calls through a new `Prehen.VFS` boundary instead of touching `File` directly in tool code. Keep the external MCP tool protocol close to `pi` while keeping path normalization, authorization, mount resolution, audit, and future adapter extensibility inside Prehen. Reserve a separate future `Prehen.Exec` / `bash.*` layer for shell execution so the current `fs.*` plan stays focused.
 
@@ -34,7 +34,7 @@ It does not cover:
 - `fs.hashline_edit`
 - database-backed or document-backed adapters
 - delete, move, rename, mkdir, chmod, or shell execution tools
-- `bash.*`, `Prehen.Exec`, or a `just-bash` backend
+- `bash.*`, `Prehen.Exec`, or a shell-oriented exec runner
 - dynamic mount authorization during a live session
 
 Execution note:
@@ -123,6 +123,37 @@ This plan intentionally implements only the canonical Prehen VFS contract.
 
 - `/workspace`, `/mounts/<id>`, and `/tmp` are the phase-1 paths that `fs.*` must support.
 - `/home/user`, `/bin`, and `/usr/bin` are future shell-compatibility concerns and should only be represented as layout metadata or deferred tests in this plan.
+
+## Recommended First Execution Batch
+
+To keep the first implementation slice tight and immediately useful for the current `pi -> MCP -> Prehen` path, execute the plan in this order:
+
+1. `Task 1`
+   Extend user config, profile metadata, and `SessionConfig` so a gateway session can carry frozen mount-table data.
+2. `Task 2`
+   Build `Prehen.VFS.Path`, `Layout`, `Mount`, and `MountTable` so canonical path ownership is stable before any tool execution.
+3. `Task 3`
+   Implement read-only local adapter operations first: `fs.ls`, `fs.read`, `fs.find`, and `fs.grep`.
+4. `Task 6`
+   Freeze the mount table into session startup and MCP auth context so runtime-facing MCP calls receive session-scoped VFS state through the existing `SessionWorker -> SessionAuth -> MCPController` chain.
+5. `Task 5`
+   Expose read-only `fs.*` tools through `ToolDispatch` and update prompt guidance so `pi` can actually discover and call them.
+
+Only after those five pieces are green should execution continue to:
+
+- `Task 4`
+  Write and edit support with access enforcement.
+- `Task 7`
+  Audit coverage and end-to-end regression expansion.
+
+This execution order intentionally differs from the full task numbering. The purpose is to get one complete read-only vertical slice working first:
+
+- config
+- session startup
+- mount freezing
+- MCP dispatch
+- VFS read-only operations
+- `pi`-visible tool discovery
 
 ## Task 1: Extend User Config and Session Config for Mounts
 

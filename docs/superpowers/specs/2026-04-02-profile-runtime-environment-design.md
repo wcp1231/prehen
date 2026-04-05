@@ -5,6 +5,7 @@ Status: Draft approved in brainstorming
 Builds on:
 - `docs/superpowers/specs/2026-03-28-agent-wrapper-integration-design.md`
 - `docs/superpowers/specs/2026-04-02-pi-native-wrapper-design.md`
+- `docs/superpowers/specs/2026-04-04-agent-vfs-mcp-design.md`
 
 ## 1. Summary
 
@@ -12,7 +13,7 @@ Prehen will evolve from “a gateway that can launch `pi`” into “a gateway t
 
 The current runtime implementation remains `pi`, but users do not select raw runtimes. Users select `agent profiles`, and each profile has its own fixed directory under `~/.prehen/profiles/<profile_id>`.
 
-That profile directory becomes the profile's long-lived working environment. It stores profile-specific files such as:
+That profile directory becomes the profile's long-lived host-side working environment. It stores profile-specific files such as:
 
 - `AGENTS.md`
 - `SOUL.md`
@@ -168,7 +169,7 @@ This contains skills visible to all profiles unless future policy says otherwise
 
 ### 5.4 Workspace Rule
 
-For profile-based runtimes in this design, the profile directory itself is the runtime workspace.
+For profile-based runtimes in this design, the profile directory is the host-side source of the profile workspace.
 
 That means:
 
@@ -176,6 +177,12 @@ That means:
 - workspace is not chosen ad hoc per session
 - the runtime should execute with `cwd` rooted at `~/.prehen/profiles/<profile_id>`
 - profile files and runtime work products share the same stable directory boundary
+
+At the platform-contract level, this host directory maps to:
+
+- `/workspace`
+
+inside the session VFS exposed to the runtime.
 
 This intentionally replaces the earlier temporary single-node MVP behavior where a session could be created against an arbitrary workspace path.
 
@@ -274,7 +281,8 @@ Runtime context should include at least:
 - selected profile id
 - selected provider
 - selected model
-- resolved profile workspace path
+- resolved profile workspace path on the host
+- canonical runtime-visible workspace path `/workspace`
 - MCP capability summary
 
 ### 8.2 Why Fixed Composition

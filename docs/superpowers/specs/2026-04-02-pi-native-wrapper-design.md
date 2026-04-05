@@ -3,6 +3,9 @@
 Date: 2026-04-02
 Status: Draft approved in brainstorming
 Supersedes: the pi-specific direction in `docs/superpowers/specs/2026-03-28-agent-wrapper-integration-design.md`
+Bounded by:
+- `docs/superpowers/specs/2026-04-04-agent-vfs-mcp-design.md`
+- `docs/superpowers/specs/2026-04-04-agent-exec-resource-architecture-design.md`
 
 ## 1. Summary
 
@@ -20,6 +23,8 @@ The MVP session model is intentionally constrained:
 - one Gateway session maps to one Prehen wrapper process
 - one wrapper process may launch multiple `pi` runs over time
 - only one `pi` run may be in flight for a session at any moment
+
+This document only defines how Prehen hosts `pi` as an agent runtime. It does not define the platform contract for filesystem tools, shell execution, or resource workers.
 
 ## 2. Why This Replaces the Current Pi Path
 
@@ -53,7 +58,7 @@ As a result, keeping `pi` on the current `Passthrough/Stdio` path adds complexit
 
 - multi-turn concurrency inside one session
 - persistent session recovery across node restart
-- Prehen-managed tool bridging in this phase
+- detailed Prehen-managed filesystem, shell, or resource tool design in this phase
 - a generic coding-agent abstraction before the `pi` path is proven
 - retaining `Passthrough` or `Stdio` as active MVP dependencies for `pi`
 
@@ -180,6 +185,8 @@ It will not:
 - start buffering normalized output events
 
 The exact CLI shape should be implementation-owned by `PiCodingAgent`. The MVP requirement is only that provider, model, prompt, and workspace are applied consistently to the `pi` invocation.
+
+The workspace input described here is the runtime launch input. The canonical agent-visible filesystem contract is defined separately by the Prehen VFS and MCP specs.
 
 ### 8.3 `send_control`
 

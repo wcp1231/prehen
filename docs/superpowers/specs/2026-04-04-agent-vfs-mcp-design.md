@@ -6,6 +6,7 @@ Builds on:
 - `docs/superpowers/specs/2026-03-28-agent-wrapper-integration-design.md`
 - `docs/superpowers/specs/2026-04-02-pi-native-wrapper-design.md`
 - `docs/superpowers/specs/2026-04-02-profile-runtime-environment-design.md`
+- `docs/superpowers/specs/2026-04-04-agent-exec-resource-architecture-design.md`
 
 ## 1. Summary
 
@@ -130,7 +131,7 @@ These mount types are part of the design but are not implemented in phase 1.
 
 A future runtime-facing compatibility layer that makes the session filesystem look more like a Unix shell environment.
 
-This layer is not the primary Prehen VFS contract. It exists so future shell-oriented backends such as `just-bash` can run against the same session resources without changing the platform-visible filesystem model.
+This layer is not the primary Prehen VFS contract. It exists so future shell-oriented exec runners can run against the same session resources without changing the platform-visible filesystem model.
 
 ## 4. High-Level Architecture
 
@@ -149,7 +150,7 @@ Future extension path:
 
 1. Prehen resolves the same frozen session mount table and runtime layout metadata.
 2. A future `Prehen.Exec` boundary exposes `bash.*` tools.
-3. A shell backend such as `just-bash` consumes the same session resources through a shell compatibility layout.
+3. A shell-oriented exec runner consumes the same session resources through a shell compatibility layout.
 
 The responsibility split is:
 
@@ -791,7 +792,7 @@ Deferred items:
 - runtime-selectable virtual cwd
 - dynamic mount authorization flows
 - delete, move, rename, or shell-style filesystem operations
-- `bash.*` tools, `Prehen.Exec`, and a shell backend such as `just-bash`
+- `bash.*` tools, `Prehen.Exec`, and a future shell-oriented exec runner
 
 ## 16. Final Recommendation
 
@@ -805,4 +806,4 @@ Prehen should implement a session-scoped VFS-backed MCP filesystem surface now, 
 
 This design gives Prehen direct control over filesystem access today while leaving a clean path toward future database-backed and document-backed virtual filesystems without rewriting the tool layer later.
 
-It also preserves a clean extension path for a future shell-oriented execution surface by keeping the canonical Prehen VFS contract separate from any Unix-like compatibility layout that a backend such as `just-bash` may need.
+It also preserves a clean extension path for a future shell-oriented execution surface by keeping the canonical Prehen VFS contract separate from any Unix-like compatibility layout that a shell-oriented exec runner may need.

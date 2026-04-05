@@ -4,7 +4,7 @@
 
 **Goal:** Replace the current in-process Elixir agent runtime hot path with a single-node gateway that launches one local external agent process per session and streams normalized events over HTTP and Phoenix Channels.
 
-**Architecture:** Keep Prehen focused on control-plane responsibilities: session routing, process supervision, transport management, and event normalization. Move session truth and execution semantics to the external agent process via an ACP-inspired protocol subset over a transport abstraction, with `stdio + JSON Lines` as the first concrete adapter.
+**Architecture:** Keep Prehen focused on control-plane responsibilities: session routing, process supervision, transport management, capability policy, and event normalization. Let the external runtime own reasoning semantics, while Prehen remains the source of truth for gateway session identity, profile selection, workspace policy, and audit context. For this MVP, keep `stdio + JSON Lines` as the first concrete adapter.
 
 **Tech Stack:** Elixir 1.19, Phoenix 1.8, OTP supervision, JSON Lines over stdio, ExUnit
 
@@ -547,7 +547,7 @@ git commit -m "refactor: cut over to single-node agent gateway mvp"
 
 ```md
 - Prehen is now a local-first Agent Gateway.
-- External agents own session truth and execution behavior.
+- External runtimes own reasoning behavior, while Prehen owns gateway session and policy state.
 - The first supported transport is stdio JSON Lines.
 ```
 

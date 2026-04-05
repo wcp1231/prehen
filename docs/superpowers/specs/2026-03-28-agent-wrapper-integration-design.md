@@ -2,12 +2,16 @@
 
 Date: 2026-03-28
 Status: Draft approved in brainstorming
+Bounded by:
+- `docs/superpowers/specs/2026-04-04-agent-exec-resource-architecture-design.md`
 
 ## 1. Summary
 
 Prehen will extend the current single-node Gateway so it can run real external agents through a Prehen-owned wrapper layer rather than requiring each agent to implement the Gateway protocol directly.
 
-The goal is not to support arbitrary agents with no contract. The goal is to make it practical for developers to add supported agents without rewriting Prehen for every agent family and without forcing invasive changes into each agent implementation.
+The goal is not to support arbitrary agents with no contract. The goal is to make it practical for developers to add supported agent runtimes without rewriting Prehen for every agent family and without forcing invasive changes into each agent implementation.
+
+This document defines the integration model for agent runtimes only. It does not define the long-term integration model for exec runners or resource workers.
 
 The recommended first target is `pi-coding-agent`, treated as a black-box executable. Prehen should first attempt to integrate it through a wrapper without modifying the agent itself. If that fails cleanly against explicit criteria, that result should inform whether a Prehen-compatible custom agent runtime is needed later.
 
@@ -49,7 +53,7 @@ This design introduces a wrapper layer so Prehen can own those control-plane con
 
 - claiming that any executable can be integrated automatically
 - exposing protocol or capability negotiation details to end users
-- forcing Prehen to own agent memory in the first phase
+- forcing Prehen to own runtime memory in the first phase
 - reintroducing an in-process generic agent runtime in Elixir
 - requiring all external agents to implement MCP or a new Prehen-native protocol directly
 
@@ -126,7 +130,7 @@ These may all map to the same underlying implementation with different defaults.
 
 ### 5.2 Agent Implementation
 
-This is the developer-facing integration layer for a concrete executable.
+This is the developer-facing integration layer for a concrete agent-runtime executable.
 
 Recommended fields:
 
@@ -167,6 +171,8 @@ The wrapper is responsible for adapting one implementation family into the unifo
 
 It should be implemented in Elixir so it can align with the current supervision, lifecycle, logging, and failure semantics already present in the Gateway.
 
+This wrapper abstraction is specific to agent-runtime integration. It should not be treated as the universal abstraction for future exec runners or resource workers.
+
 ## 6. Core Architecture
 
 Prehen should no longer treat a real external agent as the direct peer of the current transport.
@@ -185,8 +191,8 @@ This creates three clear responsibilities:
   Owns sessions, routing, inbox, Web and Channel surfaces, permissions, and policy.
 - `Wrapper`
   Owns agent-specific adaptation and capability injection.
-- `Agent Executable`
-  Owns reasoning, agent-local tools, and its internal runtime behavior.
+- `Agent Runtime Executable`
+  Owns reasoning and its internal runtime behavior.
 
 ## 7. Wrapper Internal Responsibilities
 
@@ -284,21 +290,18 @@ Authentication still matters operationally, but the product-level decision is wh
 
 Tools are divided into two classes.
 
-#### Agent-Local Tools
+#### Runtime-Native Behavior
 
-Examples:
+Examples include prompt following, planning strategy, and runtime-local output formatting.
 
-- `read`
-- `write`
-- `ls`
-- other local file or shell operations already native to the agent
-
-In the first phase these remain agent-owned, as long as the workspace boundary is still controlled by Prehen.
+These remain runtime-owned.
 
 #### Prehen-Managed Capabilities
 
 Examples:
 
+- `fs.*`
+- `bash.*`
 - `session`
 - `spawn`
 - `browser`
@@ -306,13 +309,13 @@ Examples:
 
 These should be provided by Prehen, because they cross permission boundaries, may span sessions, and should be audited and constrained centrally.
 
-MCP is the preferred exposure mechanism where the agent supports it. If the target agent does not support MCP, the wrapper may bridge these capabilities through an agent-specific adaptation path.
+MCP is the preferred exposure mechanism where the agent supports it. This document does not define those tool families in detail, but the architectural direction is that filesystem, shell, session, browser, and other higher-level capabilities move behind Prehen-managed MCP surfaces rather than staying as direct host tooling inside the agent runtime.
 
 ### 9.5 Memory
 
-Memory remains agent-owned in the first phase.
+Memory remains runtime-owned in the first phase.
 
-Prehen should not treat inbox projection or gateway trace state as canonical agent memory.
+Prehen should not treat inbox projection or gateway trace state as canonical runtime memory.
 
 The wrapper may declare whether the integrated agent behaves as:
 
@@ -414,6 +417,7 @@ If this fails against the red lines above, Prehen should use that result to defi
 ### Phase 3: Prehen-Managed Capabilities
 
 - expose `session`, `spawn`, and `message`
+- expose `fs.*` as the first local tooling family through Prehen
 - add `browser` after the earlier bridge is stable
 - prefer MCP where supported
 - fall back to wrapper-specific bridging only for supported implementations

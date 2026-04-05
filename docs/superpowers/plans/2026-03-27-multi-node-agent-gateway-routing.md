@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Extend the single-node gateway MVP so an entry Prehen node can route sessions to a healthy remote Prehen node and keep sticky client routing across the cluster.
+**Goal:** Extend the single-node gateway MVP so an entry Prehen node can route sessions to a healthy remote Prehen node, assign an explicit `home_node`, and keep sticky client routing across the cluster.
 
-**Architecture:** Keep agent execution local to the target node and move only gateway routing across nodes. Split entry-node route state from target-node worker lookup, add a cluster-visible node registry, and introduce explicit remote session control and event relay modules keyed by `gateway_session_id`.
+**Architecture:** Keep session workloads local to the session `home_node` and move only gateway routing across nodes. Split entry-node route state from home-node worker lookup, add a cluster-visible node registry, and introduce explicit remote session control and event relay modules keyed by `gateway_session_id`. Treat workspace and `/tmp` locality as part of the same home-node decision.
 
 **Tech Stack:** Elixir 1.19, OTP distribution, Phoenix 1.8, ExUnit, stdio JSON Lines transport, RPC / node messaging
 
@@ -17,7 +17,7 @@ This plan intentionally covers only:
 - remote node selection
 - remote session launch
 - sticky route ledger on the entry node
-- target-node local worker lookup
+- home-node local worker lookup
 - node health and capacity snapshots
 - remote message and event forwarding
 - route-aware channel attach and failure signaling
@@ -27,7 +27,7 @@ It does not cover:
 - session migration
 - post-crash reattach
 - automatic failover
-- tool proxying
+- remote exec-runner or resource-worker scheduling beyond the home-node model
 
 ## File Structure
 
@@ -36,15 +36,15 @@ It does not cover:
 - `lib/prehen/gateway/node_registry.ex`
   Cluster-visible node snapshot registry with TTL and health evaluation.
 - `lib/prehen/gateway/cluster_router.ex`
-  Selects the target node for a requested agent.
+  Selects the home node for a requested profile.
 - `lib/prehen/gateway/local_session_index.ex`
-  Target-node worker lookup keyed by `gateway_session_id`.
+  Home-node worker lookup keyed by `gateway_session_id`.
 - `lib/prehen/gateway/cluster_session.ex`
   Entry-node side remote session adapter for create, submit, status, and stop.
 - `lib/prehen/gateway/local_launcher.ex`
-  Target-node API for launching and managing local workers by `gateway_session_id`.
+  Home-node API for launching and managing local workers by `gateway_session_id`.
 - `lib/prehen/gateway/cluster_event_relay.ex`
-  Target-side relay that forwards normalized envelopes back to the entry node.
+  Home-node relay that forwards normalized envelopes back to the entry node.
 - `test/prehen/gateway/node_registry_test.exs`
   Covers snapshot publish, merge, fetch, expiry, and healthy-node evaluation.
 - `test/prehen/gateway/cluster_router_test.exs`
@@ -113,7 +113,7 @@ defmodule Prehen.Gateway.NodeRegistryTest do
       NodeRegistry.put_local_snapshot(%{
         node: node(),
         status: :up,
-        agent_names: ["fake_stdio"],
+        profile_ids: ["fake_stdio"],
         active_session_count: 1,
         session_capacity: 4
       })
@@ -122,17 +122,17 @@ defmodule Prehen.Gateway.NodeRegistryTest do
       NodeRegistry.merge_remote_snapshot(%{
         node: :"remote@127.0.0.1",
         status: :up,
-        agent_names: ["fake_stdio", "alt_agent"],
+        profile_ids: ["fake_stdio", "alt_agent"],
         active_session_count: 0,
         session_capacity: 4,
         updated_at_ms: System.system_time(:millisecond)
       })
 
     assert {:ok, local} = NodeRegistry.fetch(node())
-    assert local.agent_names == ["fake_stdio"]
+    assert local.profile_ids == ["fake_stdio"]
 
     assert {:ok, remote} = NodeRegistry.fetch(:"remote@127.0.0.1")
-    assert "alt_agent" in remote.agent_names
+    assert "alt_agent" in remote.profile_ids
   end
 end
 ```
@@ -159,7 +159,7 @@ defmodule Prehen.Gateway.ClusterSessionTest do
              Surface.create_session(
                agent: "fake_stdio",
                gateway_session_id: "gw_remote_test",
-               test_target_node: remote_node
+               test_home_node: remote_node
              )
 
     assert {:ok, %{status: :accepted}} = Surface.submit_message(session_id, "hello")
@@ -188,7 +188,7 @@ test "joins a remote-routed session from the entry node" do
            Prehen.Client.Surface.create_session(
              agent: "fake_stdio",
              gateway_session_id: "gw_channel_remote",
-             test_target_node: remote_node
+             test_home_node: remote_node
            )
 
   assert {:ok, _, socket} =
@@ -207,7 +207,7 @@ Expected: FAIL because channel join still depends on local worker-pid lookup.
 
 Carry these failing tests into Task 2 so the first multi-node routing commit can stay green.
 
-## Task 2: Separate Entry-Node Route State from Target-Node Worker Lookup
+## Task 2: Separate Entry-Node Route State from Home-Node Worker Lookup
 
 **Files:**
 - Create: `lib/prehen/gateway/local_session_index.ex`
@@ -229,7 +229,7 @@ test "session_status resolves through route records instead of local worker pid 
 
   assert {:ok, status} = Surface.session_status(session_id)
   assert status.entry_node == node()
-  assert status.target_node == node()
+  assert status.home_node == node()
 end
 ```
 
@@ -257,8 +257,8 @@ Route records should use a stable shape:
 %{
   gateway_session_id: gateway_session_id,
   entry_node: entry_node,
-  target_node: target_node,
-  agent_name: agent_name,
+  home_node: home_node,
+  profile_id: profile_id,
   agent_session_id: agent_session_id,
   mode: :local | :remote,
   status: :attached | :detached | :failed
@@ -341,7 +341,7 @@ test "falls back to a healthy remote node when local capacity is exhausted" do
     NodeRegistry.put_local_snapshot(%{
       node: node(),
       status: :up,
-      agent_names: ["fake_stdio"],
+      profile_ids: ["fake_stdio"],
       active_session_count: 2,
       session_capacity: 2
     })
@@ -350,13 +350,13 @@ test "falls back to a healthy remote node when local capacity is exhausted" do
     NodeRegistry.merge_remote_snapshot(%{
       node: :"remote@127.0.0.1",
       status: :up,
-      agent_names: ["fake_stdio"],
+      profile_ids: ["fake_stdio"],
       active_session_count: 0,
       session_capacity: 2,
       updated_at_ms: System.system_time(:millisecond)
     })
 
-  assert {:ok, %{target_node: :"remote@127.0.0.1"}} =
+  assert {:ok, %{home_node: :"remote@127.0.0.1"}} =
            ClusterRouter.route(agent: "fake_stdio")
 end
 ```
@@ -366,18 +366,18 @@ end
 Add to `test/prehen/gateway/cluster_router_test.exs`:
 
 ```elixir
-test "prefers the local node when it is healthy and supports the agent" do
+test "prefers the local node when it is healthy and supports the profile" do
   :ok =
     NodeRegistry.put_local_snapshot(%{
       node: node(),
       status: :up,
-      agent_names: ["fake_stdio"],
+      profile_ids: ["fake_stdio"],
       active_session_count: 0,
       session_capacity: 2
     })
 
-  assert {:ok, %{target_node: target_node}} = ClusterRouter.route(agent: "fake_stdio")
-  assert target_node == node()
+  assert {:ok, %{home_node: home_node}} = ClusterRouter.route(agent: "fake_stdio")
+  assert home_node == node()
 end
 
 test "breaks remote ties by lowest active_session_count" do
@@ -385,7 +385,7 @@ test "breaks remote ties by lowest active_session_count" do
     NodeRegistry.merge_remote_snapshot(%{
       node: :"remote_a@127.0.0.1",
       status: :up,
-      agent_names: ["fake_stdio"],
+      profile_ids: ["fake_stdio"],
       active_session_count: 1,
       session_capacity: 4,
       updated_at_ms: System.system_time(:millisecond)
@@ -395,13 +395,13 @@ test "breaks remote ties by lowest active_session_count" do
     NodeRegistry.merge_remote_snapshot(%{
       node: :"remote_b@127.0.0.1",
       status: :up,
-      agent_names: ["fake_stdio"],
+      profile_ids: ["fake_stdio"],
       active_session_count: 0,
       session_capacity: 4,
       updated_at_ms: System.system_time(:millisecond)
     })
 
-  assert {:ok, %{target_node: :"remote_b@127.0.0.1"}} =
+  assert {:ok, %{home_node: :"remote_b@127.0.0.1"}} =
            ClusterRouter.route(agent: "fake_stdio")
 end
 
@@ -424,13 +424,13 @@ Expected: FAIL because remote fallback is missing.
 ```elixir
 %{
   entry_node: node(),
-  target_node: chosen_node,
-  agent_name: "fake_stdio",
+  home_node: chosen_node,
+  profile_id: "fake_stdio",
   mode: if(chosen_node == node(), do: :local, else: :remote)
 }
 ```
 
-The `test_target_node` override used in tests must remain internal control-plane plumbing, not a public client API contract.
+The `test_home_node` override used in tests must remain internal control-plane plumbing, not a public client API contract.
 
 - [ ] **Step 5: Re-run the router tests**
 
@@ -459,10 +459,10 @@ git commit -m "feat: add cluster-aware node selection"
 Add to `test/prehen/gateway/cluster_session_test.exs`:
 
 ```elixir
-test "launch_remote starts a worker on the target node and stop_remote stops it by gateway_session_id" do
+test "launch_remote starts a worker on the home node and stop_remote stops it by gateway_session_id" do
   {:ok, remote_node} = Prehen.TestSupport.ClusterTestNode.start_link()
 
-  assert {:ok, %{target_node: ^remote_node, agent_session_id: agent_session_id}} =
+  assert {:ok, %{home_node: ^remote_node, agent_session_id: agent_session_id}} =
            Prehen.Gateway.ClusterSession.launch_remote(remote_node,
              gateway_session_id: "gw_remote_1",
              agent: "fake_stdio"
@@ -483,7 +483,7 @@ test "ambiguous remote launch outcome does not retry another node" do
            Prehen.Client.Surface.create_session(
              agent: "fake_stdio",
              gateway_session_id: "gw_no_retry",
-             test_target_node: flaky_node
+             test_home_node: flaky_node
            )
 end
 ```
@@ -494,9 +494,9 @@ Run: `mix test test/prehen/gateway/cluster_session_test.exs`
 
 Expected: FAIL because remote control by `gateway_session_id` does not exist yet.
 
-- [ ] **Step 4: Implement the target-node launcher and entry-node remote adapter**
+- [ ] **Step 4: Implement the home-node launcher and entry-node remote adapter**
 
-The target-node launcher API should be keyed by `gateway_session_id`, not worker refs:
+The home-node launcher API should be keyed by `gateway_session_id`, not worker refs:
 
 ```elixir
 def launch(opts), do: {:ok, %{gateway_session_id: opts[:gateway_session_id], agent_session_id: "..."}}
@@ -546,7 +546,7 @@ test "remote worker events are rebroadcast on the entry node topic" do
            Prehen.Client.Surface.create_session(
              agent: "fake_stdio",
              gateway_session_id: "gw_remote_forward",
-             test_target_node: remote_node
+             test_home_node: remote_node
            )
 
   :ok = Phoenix.PubSub.subscribe(Prehen.PubSub, "session:#{session_id}")
@@ -566,14 +566,14 @@ Expected: FAIL because remote events are not rebroadcast on the entry node.
 
 - [ ] **Step 3: Forward normalized events instead of raw transport frames**
 
-`ClusterEventRelay` should own the target-side subscription and forwarding. `SessionWorker` should continue emitting normalized local events only.
+`ClusterEventRelay` should own the home-node subscription and forwarding. `SessionWorker` should continue emitting normalized local events only.
 
 The entry node should:
 
 - persist observability
 - rebroadcast over local PubSub
 - keep the existing channel contract unchanged
-- emit route failure events when the target node disconnects
+- emit route failure events when the home node disconnects
 
 - [ ] **Step 4: Re-run the remote forwarding and integration tests**
 
@@ -604,17 +604,17 @@ git commit -m "feat: forward remote gateway events on entry nodes"
 Add to `test/prehen/client/surface_test.exs`:
 
 ```elixir
-test "session_status includes target_node for remote sessions" do
+test "session_status includes home_node for remote sessions" do
   {:ok, remote_node} = Prehen.TestSupport.ClusterTestNode.start_link()
 
   assert {:ok, %{session_id: session_id}} =
            Surface.create_session(
              agent: "fake_stdio",
-             test_target_node: remote_node
+             test_home_node: remote_node
            )
 
   assert {:ok, status} = Surface.session_status(session_id)
-  assert status.target_node == remote_node
+  assert status.home_node == remote_node
   assert status.entry_node == node()
 end
 ```
@@ -632,7 +632,7 @@ Expected failure shapes:
 ```elixir
 {:error, %{type: :session_create_failed, reason: :no_route_available}}
 {:error, %{type: :session_create_failed, reason: :remote_launch_outcome_unknown}}
-{:error, %{type: :submit_failed, reason: :target_node_unreachable}}
+{:error, %{type: :submit_failed, reason: :home_node_unreachable}}
 {:error, %{type: :session_status_failed, reason: :not_found}}
 ```
 
@@ -642,19 +642,19 @@ Add channel coverage for:
 assert_push "event", %{"type" => "route.failed", "session_id" => session_id}
 ```
 
-- [ ] **Step 4: Add a real target-node loss test**
+- [ ] **Step 4: Add a real home-node loss test**
 
 Add to `test/prehen/integration/platform_runtime_test.exs`:
 
 ```elixir
-test "target-node loss marks the route failed and later submit calls fail explicitly" do
+test "home-node loss marks the route failed and later submit calls fail explicitly" do
   {:ok, remote_node} = Prehen.TestSupport.ClusterTestNode.start_link()
 
   assert {:ok, %{session_id: session_id}} =
            Surface.create_session(
              agent: "fake_stdio",
              gateway_session_id: "gw_target_loss",
-             test_target_node: remote_node
+             test_home_node: remote_node
            )
 
   {:ok, _, _socket} =
@@ -666,7 +666,7 @@ test "target-node loss marks the route failed and later submit calls fail explic
   assert_push "event", %{"type" => "route.failed", "session_id" => ^session_id}
   assert {:ok, status} = Surface.session_status(session_id)
   assert status.status in [:detached, :failed]
-  assert {:error, %{type: :submit_failed, reason: :target_node_unreachable}} =
+  assert {:error, %{type: :submit_failed, reason: :home_node_unreachable}} =
            Surface.submit_message(session_id, "after loss")
 end
 ```
@@ -692,11 +692,11 @@ git commit -m "feat: expose node-aware gateway session status"
 - Modify: `docs/superpowers/specs/2026-03-27-multi-node-agent-gateway-routing-design.md`
 - Test: full routing suite and full `mix test`
 
-- [ ] **Step 1: Update docs to describe remote-node routing**
+- [ ] **Step 1: Update docs to describe home-node routing**
 
 Add concise notes covering:
 
-- entry node versus target node
+- entry node versus home node
 - cluster node registry
 - split between route ledger and local session index
 - what still is not supported

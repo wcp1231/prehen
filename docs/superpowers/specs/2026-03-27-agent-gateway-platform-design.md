@@ -2,6 +2,8 @@
 
 Date: 2026-03-27
 Status: Draft approved in brainstorming
+Partially superseded by:
+- `docs/superpowers/specs/2026-04-04-agent-exec-resource-architecture-design.md`
 
 ## 1. Summary
 
@@ -10,8 +12,8 @@ Prehen will be repositioned from an Elixir-based general-purpose AI agent runtim
 The new system goal is:
 
 - Elixir owns gateway, routing, channels, process supervision, and node-to-node coordination.
-- External agents own session state, reasoning loops, tool use strategy, and execution behavior.
-- Multiple Prehen nodes form a routable OTP cluster for remote scheduling, while each node manages only its own local agents.
+- External agent runtimes own reasoning loops, conversation semantics, tool-use strategy, and runtime-specific execution behavior.
+- Multiple Prehen nodes form a routable OTP cluster for remote scheduling, while each node manages its own local session workloads.
 
 This design deliberately rejects the previous direction of implementing a generic in-process agent runtime in Elixir.
 
@@ -36,11 +38,11 @@ This keeps the platform aligned with OTP strengths and avoids rebuilding a unive
 
 Prehen becomes a local-first Agent Gateway platform with these properties:
 
-- It launches and supervises local agent processes.
-- It routes client sessions to explicit or automatically selected agents.
+- It launches and supervises local external runtimes for selected profiles.
+- It routes client sessions to explicit or automatically selected profiles.
 - It exposes HTTP and Phoenix Channels as first-class gateway surfaces.
 - It can route work to other Prehen nodes through OTP cluster communication.
-- It does not own canonical agent session state in the MVP direction.
+- It owns canonical gateway session, profile, capability, and workspace policy state even when reasoning is delegated to external runtimes.
 
 The intended role is similar to an OpenClaw-style gateway, but generalized for multiple locally managed agents instead of being tightly coupled to one agent implementation.
 
@@ -60,23 +62,23 @@ Prehen owns the control plane:
 
 External agents own the execution plane:
 
-- session state
-- conversation history
+- runtime-local conversation state
+- runtime-local conversation history
 - internal memory
 - task planning
 - reasoning loops
-- tool execution behavior
+- tool call planning
 - result production
 
 ### 4.2 Session State Ownership
 
-Canonical session state lives in the agent, not in Prehen.
+Canonical platform session state lives in Prehen, while runtime-local reasoning state lives inside the external agent runtime.
 
 Implications:
 
-- Prehen is not the truth source for conversation recovery.
-- session replay and recovery are agent capabilities, not platform guarantees.
-- if a node or agent dies, the gateway can report route/session loss clearly, but it should not pretend it can reconstruct agent state.
+- Prehen is the truth source for session identity, routing, profile selection, capability grants, workspace policy, and audit context.
+- session replay and reasoning-state recovery are runtime capabilities, not platform guarantees.
+- if a node or runtime dies, Prehen can still explain which session existed and what policy it ran under, even when it cannot reconstruct the runtime's internal state.
 
 ### 4.3 Deployment and Cluster Model
 
@@ -105,13 +107,13 @@ When no agent is specified, Prehen chooses based on simple routing policy.
 
 The initial runtime model is one agent process per session.
 
-This aligns with the decision that agent-side session state is authoritative and avoids premature complexity around long-lived multiplexed agent services.
+This keeps runtime placement explicit and avoids premature complexity around long-lived multiplexed agent services.
 
 ### 4.6 Tool and Workspace Access
 
-MVP starts with direct agent access to workspace and local tools.
+Workspace and tool access should be defined as Prehen-managed platform capabilities.
 
-Prehen does not proxy tool usage in the first version. However, protocol design must leave room for a later mixed model where some tools are mediated by Prehen.
+The near-term implementation may still include temporary runtime-specific shortcuts, but the architectural contract should assume that workspace, filesystem, shell, and other higher-level tools are exposed through Prehen-defined boundaries such as MCP and VFS rather than as unrestricted direct host access.
 
 ### 4.7 Event Model
 
@@ -152,10 +154,11 @@ Maintains gateway-facing route state only:
 - `gateway_session_id`
 - selected agent profile
 - selected node
+- session `home_node`
 - current `agent_session_id`
 - attach/detach status
 
-It does not interpret the agent's internal progress.
+It does not interpret the runtime's internal reasoning progress.
 
 ### 5.3 Agent Supervisor
 
@@ -190,6 +193,7 @@ Responsibilities:
 
 - which nodes are healthy
 - which nodes can run which agent profiles
+- which nodes can host the required session workloads
 - current node-level load
 - route target selection
 
@@ -233,7 +237,7 @@ Properties:
 
 - returned by the agent after startup/handshake
 - internal route target bound under a gateway session
-- authoritative for agent-side state
+- identifies the runtime-side session handle when the implementation exposes one
 
 ### 6.3 Lifecycle Flow
 
@@ -291,7 +295,7 @@ However, the system should not attempt full ACP compliance in the MVP. The immed
 Prehen should strongly type its own failures:
 
 - route selection failed
-- target node unavailable
+- selected node unavailable
 - agent launch failed
 - handshake failed
 - transport disconnected
@@ -345,9 +349,9 @@ This sequence keeps distributed scheduling from overwhelming the first delivery.
 
 The following are intentionally postponed:
 
-- whether future tool mediation is per-agent or per-tool
 - whether a persistent gateway event log is needed
 - whether gateway sessions should survive agent replacement
 - whether ACP/A2A compatibility becomes an external API requirement
+- the exact rollout order for exec-runner and resource-worker backends
 
 These should be revisited only after the single-node gateway model is working.
