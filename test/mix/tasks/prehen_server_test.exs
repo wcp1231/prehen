@@ -3,6 +3,8 @@ defmodule Mix.Tasks.Prehen.ServerTest do
 
   test "starts the app and announces the inbox entrypoint" do
     parent = self()
+    http = Application.get_env(:prehen, PrehenWeb.Endpoint, []) |> Keyword.get(:http, [])
+    port = Keyword.get(http, :port, 4010)
 
     assert :ok =
              Mix.Tasks.Prehen.Server.run([],
@@ -21,7 +23,8 @@ defmodule Mix.Tasks.Prehen.ServerTest do
              )
 
     assert_receive {:start_task, "app.start", []}
-    assert_receive {:announce, "Prehen server listening on http://localhost:4000/inbox"}
+    assert_receive {:announce, announce}
+    assert announce == "Prehen server listening on http://localhost:#{port}/inbox"
     assert_receive :wait_forever
   end
 

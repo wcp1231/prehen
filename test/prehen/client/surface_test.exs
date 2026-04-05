@@ -249,6 +249,125 @@ defmodule Prehen.Client.SurfaceTest do
         profile_name: session_config.profile_name,
         provider: session_config.provider,
         model: session_config.model,
+        mcp_token: Map.get(attrs, :mcp_token) || Map.get(attrs, "mcp_token"),
+        workspace:
+          Map.get(attrs, :workspace) || Map.get(attrs, "workspace") || session_config.workspace,
+        prompt_profile: session_config.prompt_profile,
+        profile_dir: Map.get(session_config, :profile_dir),
+        mount_table: Map.get(session_config, :mount_table),
+        system_prompt: Map.get(session_config, :system_prompt),
+        prompt: Map.get(attrs, :prompt) || Map.get(attrs, "prompt")
+      }
+    end
+  end
+
+  defmodule BlockingOpenCorrelatingWrapper do
+    use GenServer
+
+    alias Prehen.Agents.Wrapper
+
+    @behaviour Wrapper
+
+    @impl Wrapper
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl Wrapper
+    def open_session(wrapper, attrs), do: GenServer.call(wrapper, {:open_session, attrs}, 16_000)
+
+    @impl Wrapper
+    def send_message(wrapper, attrs), do: GenServer.call(wrapper, {:send_message, attrs})
+
+    @impl Wrapper
+    def send_control(_wrapper, _attrs), do: :ok
+
+    @impl Wrapper
+    def recv_event(wrapper, timeout),
+      do: GenServer.call(wrapper, {:recv_event, timeout}, timeout + 100)
+
+    @impl Wrapper
+    def support_check(_session_config), do: :ok
+
+    @impl Wrapper
+    def stop(wrapper), do: GenServer.stop(wrapper)
+
+    @impl true
+    def init(opts) do
+      {:ok,
+       %{
+         gateway_session_id: nil,
+         queue: :queue.new(),
+         recv_from: nil,
+         session_config: Keyword.get(opts, :session_config),
+         test_pid: Keyword.get(opts, :test_pid)
+       }}
+    end
+
+    @impl true
+    def handle_call({:open_session, attrs}, _from, state) do
+      gateway_session_id = Map.fetch!(attrs, :gateway_session_id)
+      payload = opened_payload(state.session_config, attrs)
+
+      if is_pid(state.test_pid) do
+        send(state.test_pid, {:blocking_wrapper_open_session_started, payload, self()})
+      end
+
+      receive do
+        :continue_open_session ->
+          {:reply, {:ok, %{agent_session_id: "agent_#{gateway_session_id}"}},
+           %{state | gateway_session_id: gateway_session_id}}
+      after
+        1_000 ->
+          {:reply, {:error, :test_open_session_timeout}, state}
+      end
+    end
+
+    def handle_call({:send_message, attrs}, _from, state) do
+      message_id = Map.fetch!(attrs, :message_id)
+      agent_session_id = Map.fetch!(attrs, :agent_session_id)
+
+      noise = %{
+        "type" => "session.output.delta",
+        "payload" => %{
+          "agent_session_id" => agent_session_id,
+          "message_id" => "noise_#{message_id}",
+          "text" => "noise"
+        }
+      }
+
+      matched = %{
+        "type" => "session.output.delta",
+        "payload" => %{
+          "agent_session_id" => agent_session_id,
+          "message_id" => message_id,
+          "text" => "match:#{message_id}"
+        }
+      }
+
+      {:reply, :ok, enqueue(enqueue(state, noise), matched)}
+    end
+
+    def handle_call({:recv_event, _timeout}, from, state) do
+      case :queue.out(state.queue) do
+        {{:value, frame}, rest} ->
+          {:reply, {:ok, frame}, %{state | queue: rest}}
+
+        {:empty, _} ->
+          {:noreply, %{state | recv_from: from}}
+      end
+    end
+
+    defp enqueue(%{recv_from: from} = state, frame) when not is_nil(from) do
+      GenServer.reply(from, {:ok, frame})
+      %{state | recv_from: nil}
+    end
+
+    defp enqueue(state, frame), do: %{state | queue: :queue.in(frame, state.queue)}
+
+    defp opened_payload(session_config, attrs) do
+      %{
+        profile_name: session_config.profile_name,
+        provider: session_config.provider,
+        model: session_config.model,
         workspace:
           Map.get(attrs, :workspace) || Map.get(attrs, "workspace") || session_config.workspace,
         prompt_profile: session_config.prompt_profile,
@@ -294,6 +413,7 @@ defmodule Prehen.Client.SurfaceTest do
     write_profile_home!(prehen_home, "coder")
     write_profile_home!(prehen_home, "inspecting")
     write_profile_home!(prehen_home, "correlated_agent")
+    write_profile_home!(prehen_home, "snapshot_agent")
     write_profile_home!(prehen_home, "slow_open")
 
     on_exit(fn ->
@@ -779,42 +899,52 @@ defmodule Prehen.Client.SurfaceTest do
              "match:#{result.request_id}"
   end
 
+  @tag timeout: 4_000
   test "run/2 builds the frozen mount table from one config snapshot", %{
     prehen_home: prehen_home
   } do
     config_path = Path.join(prehen_home, "config.yaml")
-    soul_path = Path.join(profile_workspace(prehen_home, "correlated_agent"), "SOUL.md")
+    test_pid = self()
 
     write_config!(prehen_home, mount_config_yaml("/tmp/config_snapshot_a"))
-    File.rm!(soul_path)
-    assert {"", 0} = System.cmd("mkfifo", [soul_path])
 
-    writer =
-      spawn(fn ->
-        {:ok, fifo} = File.open(soul_path, [:write])
-        File.write!(config_path, mount_config_yaml("/tmp/config_snapshot_b"))
-        IO.binwrite(fifo, "SOUL for correlated_agent.\n")
-        File.close(fifo)
+    task =
+      Task.async(fn ->
+        Surface.run("do task",
+          agent: "snapshot_agent",
+          prehen_home: prehen_home,
+          test_pid: test_pid,
+          timeout_ms: 1_000
+        )
       end)
 
     on_exit(fn ->
-      if Process.alive?(writer) do
-        Process.exit(writer, :kill)
+      if Process.alive?(task.pid) do
+        Process.exit(task.pid, :kill)
       end
     end)
 
-    assert {:ok, result} =
-             Surface.run("do task",
-               agent: "correlated_agent",
-               prehen_home: prehen_home,
-               test_pid: self(),
-               timeout_ms: 1_000
-             )
+    assert_receive {:blocking_wrapper_open_session_started, %{mount_table: mount_table}, wrapper},
+                   1_000
+
+    session_mount_table =
+      case mount_table do
+        %{} = table ->
+          table
+
+        nil ->
+          flunk("expected blocking wrapper to expose mount_table")
+      end
+
+    assert session_mount_table.mounts["/mounts/repo_main"].source == "/tmp/config_snapshot_a"
+
+    File.write!(config_path, mount_config_yaml("/tmp/config_snapshot_b"))
+    send(wrapper, :continue_open_session)
+
+    assert {:ok, result} = Task.await(task, 2_000)
 
     assert result.answer == "match:#{result.request_id}"
-
-    assert_receive {:wrapper_opened, %{mount_table: mount_table}}, 1_000
-    assert mount_table.mounts["/mounts/repo_main"].source == "/tmp/config_snapshot_a"
+    assert session_mount_table.mounts["/mounts/repo_main"].source == "/tmp/config_snapshot_a"
   end
 
   test "run/2 returns a structured error when attaching a missing gateway session" do
@@ -832,6 +962,17 @@ defmodule Prehen.Client.SurfaceTest do
         implementation: "correlated_impl",
         prompt_profile: "correlated_default"
       ),
+      PiAgentFixture.profile("snapshot_agent",
+        label: "Snapshot Agent",
+        description: "snapshot_agent profile",
+        implementation: "snapshot_impl",
+        prompt_profile: "snapshot_default"
+      )
+      |> Map.put(:metadata, %{
+        mounts: [
+          %{ref: "repo_main", target: "/mounts/repo_main"}
+        ]
+      }),
       PiAgentFixture.profile("slow_open",
         label: "Slow Open",
         description: "slow_open profile",
@@ -852,6 +993,13 @@ defmodule Prehen.Client.SurfaceTest do
         args: [],
         env: %{},
         wrapper: CorrelatingWrapper
+      },
+      %Implementation{
+        name: "snapshot_impl",
+        command: "noop",
+        args: [],
+        env: %{},
+        wrapper: BlockingOpenCorrelatingWrapper
       },
       PiAgentFixture.implementation("slow_open", %{},
         name: "slow_open_impl",
