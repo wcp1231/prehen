@@ -647,7 +647,12 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
              close_stdin_after_bootstrap: true
            ) do
       try do
-        await_support_probe(host, %{buffer: "", stderr: "", header_seen_at: nil, auth_failed?: false})
+        await_support_probe(host, %{
+          buffer: "",
+          stderr: "",
+          header_seen_at: nil,
+          auth_failed?: false
+        })
       after
         maybe_stop_host(host)
       end
@@ -674,10 +679,14 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
           if support_probe_header_seen?(probe_state), do: :ok, else: {:error, :contract_failed}
 
         {:executable_host, ^host, {:exit_status, _status}} ->
-          if support_probe_accepts_nonzero_exit?(probe_state), do: :ok, else: {:error, :contract_failed}
+          if support_probe_accepts_nonzero_exit?(probe_state),
+            do: :ok,
+            else: {:error, :contract_failed}
 
         {:executable_host, ^host, {:exit, _reason}} ->
-          if support_probe_accepts_nonzero_exit?(probe_state), do: :ok, else: {:error, :contract_failed}
+          if support_probe_accepts_nonzero_exit?(probe_state),
+            do: :ok,
+            else: {:error, :contract_failed}
       after
         support_probe_timeout_ms(probe_state) ->
           if support_probe_stable?(probe_state), do: :ok, else: {:error, :contract_failed}
@@ -983,8 +992,12 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
     end
   end
 
-  defp apply_mcp_contract({:http_flags, %{url_flag: url_flag, token_flag: token_flag}} = contract, session_config) do
-    with {:ok, mcp_url} <- fetch_required_string(session_config, :mcp_url, :mcp_metadata_unavailable),
+  defp apply_mcp_contract(
+         {:http_flags, %{url_flag: url_flag, token_flag: token_flag}} = contract,
+         session_config
+       ) do
+    with {:ok, mcp_url} <-
+           fetch_required_string(session_config, :mcp_url, :mcp_metadata_unavailable),
          {:ok, mcp_token} <-
            fetch_required_string(session_config, :mcp_token, :mcp_metadata_unavailable) do
       %{
@@ -999,8 +1012,12 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
     end
   end
 
-  defp apply_mcp_contract({:http_env, %{url_env: url_env, token_env: token_env}} = contract, session_config) do
-    with {:ok, mcp_url} <- fetch_required_string(session_config, :mcp_url, :mcp_metadata_unavailable),
+  defp apply_mcp_contract(
+         {:http_env, %{url_env: url_env, token_env: token_env}} = contract,
+         session_config
+       ) do
+    with {:ok, mcp_url} <-
+           fetch_required_string(session_config, :mcp_url, :mcp_metadata_unavailable),
          {:ok, mcp_token} <-
            fetch_required_string(session_config, :mcp_token, :mcp_metadata_unavailable) do
       %{

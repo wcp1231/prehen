@@ -169,7 +169,8 @@ defmodule Prehen.Integration.WebInboxTest do
   end
 
   test "rejects workspace overrides for inbox session creation" do
-    conn = post(build_conn(), "/inbox/sessions", %{"agent" => "coder", "workspace" => "/tmp/other"})
+    conn =
+      post(build_conn(), "/inbox/sessions", %{"agent" => "coder", "workspace" => "/tmp/other"})
 
     assert %{"error" => %{"type" => "unprocessable_entity", "message" => message}} =
              json_response(conn, 422)
@@ -255,10 +256,14 @@ defmodule Prehen.Integration.WebInboxTest do
     ref = push(socket, "submit", %{"text" => "hello"})
     assert_reply(ref, :ok, %{"request_id" => request_id}, 1_000)
 
-    assert_push("event", %{
-      "type" => "session.output.delta",
-      "payload" => %{"message_id" => ^request_id}
-    }, 1_000)
+    assert_push(
+      "event",
+      %{
+        "type" => "session.output.delta",
+        "payload" => %{"message_id" => ^request_id}
+      },
+      1_000
+    )
 
     conn = delete(build_conn(), "/inbox/sessions/#{session_id}")
     assert response(conn, 204)

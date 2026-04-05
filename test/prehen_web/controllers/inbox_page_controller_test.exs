@@ -36,15 +36,31 @@ defmodule PrehenWeb.InboxPageControllerTest do
 
     assert source =~ "resolveJoinFailureFromHttp"
     assert source =~ "formatSessionTimestamp"
-    assert source =~ ~r/function appendSystemNote\(sessionId, text\) \{(?s:.*?)session_id: sessionId/
+
+    assert source =~
+             ~r/function appendSystemNote\(sessionId, text\) \{(?s:.*?)session_id: sessionId/
+
     assert source =~ "entry.session_id === sessionId"
     assert source =~ "function updateAssistantPreview(sessionId, messageId, text)"
-    assert source =~ ~r/socket\.addEventListener\("open", function \(\) \{\s*handleSocketOpen\(socket\);/
-    assert source =~ ~r/socket\.addEventListener\("close", function \(\) \{\s*handleSocketClose\(socket\);/
-    assert source =~ ~r/socket\.addEventListener\("message", function \(event\) \{\s*handleSocketMessage\(socket, event\);/
-    assert source =~ ~r/function handleSocketOpen\(socket\) \{(?s:.*?)if \(socket !== state\.socket\) \{\s*return;\s*\}/
-    assert source =~ ~r/function handleSocketClose\(socket\) \{(?s:.*?)if \(socket !== state\.socket\) \{\s*return;\s*\}/
-    assert source =~ ~r/function handleSocketMessage\(socket, event\) \{(?s:.*?)if \(socket !== state\.socket\) \{\s*return;\s*\}/
+
+    assert source =~
+             ~r/socket\.addEventListener\("open", function \(\) \{\s*handleSocketOpen\(socket\);/
+
+    assert source =~
+             ~r/socket\.addEventListener\("close", function \(\) \{\s*handleSocketClose\(socket\);/
+
+    assert source =~
+             ~r/socket\.addEventListener\("message", function \(event\) \{\s*handleSocketMessage\(socket, event\);/
+
+    assert source =~
+             ~r/function handleSocketOpen\(socket\) \{(?s:.*?)if \(socket !== state\.socket\) \{\s*return;\s*\}/
+
+    assert source =~
+             ~r/function handleSocketClose\(socket\) \{(?s:.*?)if \(socket !== state\.socket\) \{\s*return;\s*\}/
+
+    assert source =~
+             ~r/function handleSocketMessage\(socket, event\) \{(?s:.*?)if \(socket !== state\.socket\) \{\s*return;\s*\}/
+
     assert source =~
              ~r/if \(eventName === "phx_error" \|\| eventName === "phx_close"\) \{(?s:.*?)joinRef === state\.activeChannel\.joinRef/
 
@@ -54,6 +70,7 @@ defmodule PrehenWeb.InboxPageControllerTest do
     assert source =~ "clearSelectedSessionView(sessionId);"
     assert source =~ "friendlySubmitErrorMessage(response)"
     assert source =~ "Session is read-only."
+
     assert source =~
              ~r/applySelectedSessionSnapshot\(sessionId, detail, history\);(?s:.*?)if \(state\.selectedSessionId !== sessionId\) \{\s*return;\s*\}/
 
@@ -71,17 +88,23 @@ defmodule PrehenWeb.InboxPageControllerTest do
 
     assert source =~
              ~r/if \(body\.status === "ok"\) \{(?s:.*?)state\.activeChannel\.joinRef === ref/
+
     assert source =~ ~r/touchActivity: false/
 
-    assert source =~ ~r/const sessionId = state\.selectedSessionId;(?s:.*?)submitMessage\(sessionId, text\)\.catch/
+    assert source =~
+             ~r/const sessionId = state\.selectedSessionId;(?s:.*?)submitMessage\(sessionId, text\)\.catch/
+
     assert source =~ ~r/appendSystemNote\(sessionId, extractErrorMessage\(error\)\);/
+
     assert source =~
              ~r/const isStillSelected = state\.selectedSessionId === sessionId;(?s:.*?)if \(isStillSelected\) \{\s*dom\.composerInput\.value = ""/
 
     assert source =~
              ~r/function clearSelectedSessionView\(sessionId\) \{(?s:.*?)dom\.composerInput\.value = ""(?s:.*?)setComposerDisabled\(true\);/
 
-    assert source =~ "rejectPendingRepliesForSession(state.activeChannel.sessionId, \"Channel closed\")"
+    assert source =~
+             "rejectPendingRepliesForSession(state.activeChannel.sessionId, \"Channel closed\")"
+
     assert source =~ ~r/function rejectPendingRepliesForSession\(sessionId, message\) \{/
   end
 end

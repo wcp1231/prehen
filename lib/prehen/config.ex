@@ -43,6 +43,7 @@ defmodule Prehen.Config do
   @spec resolve_session_config(map(), keyword()) :: {:ok, SessionConfig.t()} | {:error, term()}
   def resolve_session_config(config, opts \\ []) do
     llm_catalog = Map.get(config, :llm_catalog)
+
     llm_catalog_status =
       Map.get(config, :llm_catalog_status, if(llm_catalog, do: :valid, else: :absent))
 
@@ -630,7 +631,8 @@ defmodule Prehen.Config do
       provider_override == "prehen" ->
         case validate_llm_route(model_override, llm_catalog, llm_catalog_status) do
           :ok ->
-            {:ok, %{provider: provider_override, model: model_override, llm_route: model_override}}
+            {:ok,
+             %{provider: provider_override, model: model_override, llm_route: model_override}}
 
           {:error, reason} ->
             {:error, reason}
@@ -668,7 +670,9 @@ defmodule Prehen.Config do
 
   defp validate_llm_route(_route_name, _llm_catalog, :invalid), do: {:error, :invalid_llm_catalog}
   defp validate_llm_route(_route_name, _llm_catalog, :absent), do: {:error, :missing_llm_catalog}
-  defp validate_llm_route(_route_name, _llm_catalog, _llm_catalog_status), do: {:error, :invalid_llm_catalog}
+
+  defp validate_llm_route(_route_name, _llm_catalog, _llm_catalog_status),
+    do: {:error, :invalid_llm_catalog}
 
   defp build_llm_catalog(user_config) do
     providers = Map.get(user_config, :providers, %{})

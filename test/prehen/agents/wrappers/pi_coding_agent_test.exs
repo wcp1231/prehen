@@ -899,6 +899,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
 
   defp session_config(workspace, opts) do
     implementation = Keyword.get(opts, :implementation)
+
     system_prompt =
       Keyword.get(opts, :system_prompt) || Keyword.get(opts, :prompt_context) ||
         "You are Prehen coder."

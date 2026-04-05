@@ -35,6 +35,7 @@ defmodule Prehen.Gateway.SessionRegistry do
   @impl true
   def handle_call({:put, attrs}, _from, state) do
     gateway_session_id = Map.fetch!(attrs, :gateway_session_id)
+
     updated =
       Map.update(
         state,

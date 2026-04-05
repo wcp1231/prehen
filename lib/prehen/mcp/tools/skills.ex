@@ -158,7 +158,9 @@ defmodule Prehen.MCP.Tools.Skills do
     end)
   end
 
-  defp normalize_query(query) when is_binary(query), do: query |> String.trim() |> String.downcase()
+  defp normalize_query(query) when is_binary(query),
+    do: query |> String.trim() |> String.downcase()
+
   defp normalize_query(_query), do: ""
 
   defp prehen_home(context) do

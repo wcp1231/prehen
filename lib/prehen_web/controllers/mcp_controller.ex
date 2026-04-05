@@ -11,7 +11,8 @@ defmodule PrehenWeb.MCPController do
     with {:ok, token} <- bearer_token(conn),
          :ok <- ensure_local_request(conn),
          {:ok, auth_context} <- auth_context(token),
-         {:ok, result} <- ToolDispatch.call(Map.put_new(auth_context, :prehen_home, Home.root()), params) do
+         {:ok, result} <-
+           ToolDispatch.call(Map.put_new(auth_context, :prehen_home, Home.root()), params) do
       json(conn, %{"jsonrpc" => "2.0", "id" => request_id, "result" => result})
     else
       {:error, :local_only} ->

@@ -35,7 +35,10 @@ defmodule Prehen.PromptBuilderTest do
     assert prompt =~ "fs.edit"
     assert prompt =~ "fs.write"
     assert prompt =~ "Use `fs.ls` and `fs.read` before falling back to assumptions about files."
-    assert prompt =~ "Use `fs.edit` for targeted changes and `fs.write` for full-file creation or replacement when available."
+
+    assert prompt =~
+             "Use `fs.edit` for targeted changes and `fs.write` for full-file creation or replacement when available."
+
     assert String.contains?(prompt, "PREHEN GLOBAL")
     assert String.contains?(prompt, "SOUL\n\nAGENTS")
 

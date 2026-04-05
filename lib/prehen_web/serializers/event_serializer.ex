@@ -17,8 +17,9 @@ defmodule PrehenWeb.EventSerializer do
   end
 
   defp do_serialize(event, top_level?) when is_map(event) do
-    is_request_failed = match?(%{type: "ai.request.failed"}, event) or
-                        match?(%{"type" => "ai.request.failed"}, event)
+    is_request_failed =
+      match?(%{type: "ai.request.failed"}, event) or
+        match?(%{"type" => "ai.request.failed"}, event)
 
     event
     |> Enum.reduce(%{}, fn {key, value}, acc ->
@@ -63,12 +64,13 @@ defmodule PrehenWeb.EventSerializer do
   defp convert_value(value) when is_map(value), do: do_serialize(value, false)
 
   defp convert_value(value) when is_list(value),
-    do: Enum.flat_map(value, fn item ->
-      case convert_value(item) do
-        :drop -> []
-        converted -> [converted]
-      end
-    end)
+    do:
+      Enum.flat_map(value, fn item ->
+        case convert_value(item) do
+          :drop -> []
+          converted -> [converted]
+        end
+      end)
 
   defp convert_value(value) when is_tuple(value),
     do: value |> Tuple.to_list() |> convert_value()

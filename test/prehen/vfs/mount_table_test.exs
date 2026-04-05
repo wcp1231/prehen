@@ -35,6 +35,7 @@ defmodule Prehen.VFS.MountTableTest do
 
     assert {:ok, workspace_mount, "lib/prehen.ex"} =
              MountTable.resolve_path(table, "/workspace/lib/prehen.ex")
+
     assert workspace_mount.target == "/workspace"
 
     assert {:ok, tmp_mount, "run.log"} = MountTable.resolve_path(table, "/tmp/run.log")
@@ -262,8 +263,20 @@ defmodule Prehen.VFS.MountTableTest do
       id: "coder",
       workspace_dir: "/tmp/prehen/profiles/coder",
       mounts: [
-        %{id: "repo", type: "local", source: "/tmp/repo", target: "/mounts/repo", access: "read_write"},
-        %{id: "repo_copy", type: "local", source: "/tmp/repo-copy", target: "/mounts/repo", access: "read_only"}
+        %{
+          id: "repo",
+          type: "local",
+          source: "/tmp/repo",
+          target: "/mounts/repo",
+          access: "read_write"
+        },
+        %{
+          id: "repo_copy",
+          type: "local",
+          source: "/tmp/repo-copy",
+          target: "/mounts/repo",
+          access: "read_only"
+        }
       ]
     }
 
@@ -335,7 +348,13 @@ defmodule Prehen.VFS.MountTableTest do
       id: "coder",
       workspace_dir: "/tmp/prehen/profiles/coder",
       mounts: [
-        %{id: "repo", type: "local", source: "/tmp/repo", target: "/mounts/repo/", access: "read_write"},
+        %{
+          id: "repo",
+          type: "local",
+          source: "/tmp/repo",
+          target: "/mounts/repo/",
+          access: "read_write"
+        },
         %{
           id: "repo_copy",
           type: "local",

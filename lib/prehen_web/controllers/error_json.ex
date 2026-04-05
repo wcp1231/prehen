@@ -24,6 +24,11 @@ defmodule PrehenWeb.ErrorJSON do
   end
 
   def render(template, _assigns) do
-    %{error: %{type: "unknown", message: Phoenix.Controller.status_message_from_template(template)}}
+    %{
+      error: %{
+        type: "unknown",
+        message: Phoenix.Controller.status_message_from_template(template)
+      }
+    }
   end
 end

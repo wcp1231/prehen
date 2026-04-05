@@ -29,9 +29,12 @@ defmodule Prehen.VFS.Mount do
 
       ref ->
         case Map.get(global_mounts, ref) do
-          nil -> {:error, {:missing_mount_ref, ref}}
+          nil ->
+            {:error, {:missing_mount_ref, ref}}
+
           referenced when is_map(referenced) ->
             referenced_mount = normalize_mount(referenced)
+
             {:ok,
              %{
                referenced_mount
@@ -133,6 +136,7 @@ defmodule Prehen.VFS.Mount do
   defp parse_enum(_value, _allowed), do: nil
 
   defp normalize_string(nil), do: nil
+
   defp normalize_string(value) when is_binary(value) do
     case String.trim(value) do
       "" -> nil

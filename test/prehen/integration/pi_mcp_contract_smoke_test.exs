@@ -3,13 +3,11 @@ defmodule Prehen.Integration.PiMCPContractSmokeTest do
 
   alias Prehen.Agents.Wrappers.PiLaunchContract
 
-  @skip_reason (
-                 if System.get_env("PREHEN_REAL_PI_MCP_CONTRACT") in [nil, ""] do
-                   "set PREHEN_REAL_PI_MCP_CONTRACT=1 to run this smoke test"
-                 else
-                   false
-                 end
-               )
+  @skip_reason (if System.get_env("PREHEN_REAL_PI_MCP_CONTRACT") in [nil, ""] do
+                  "set PREHEN_REAL_PI_MCP_CONTRACT=1 to run this smoke test"
+                else
+                  false
+                end)
   @moduletag :integration
   @moduletag skip: @skip_reason
 

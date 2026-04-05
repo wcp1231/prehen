@@ -17,6 +17,7 @@ defmodule Prehen.MCP.SessionAuthTest do
 
   test "issues and invalidates session-bound bearer tokens" do
     assert {:ok, token} = SessionAuth.issue("gw_1", "coder")
+
     assert {:ok,
             %{
               session_id: "gw_1",
@@ -33,6 +34,7 @@ defmodule Prehen.MCP.SessionAuthTest do
               ],
               mount_table: nil
             }} = SessionAuth.lookup(token)
+
     assert :ok = SessionAuth.invalidate(token)
     assert {:error, :not_found} = SessionAuth.lookup(token)
   end

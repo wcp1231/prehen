@@ -73,7 +73,14 @@ defmodule Prehen.Observability.TraceCollector do
 
     payload =
       event
-      |> Map.drop([:type, "type", :session_id, "session_id", :gateway_session_id, "gateway_session_id"])
+      |> Map.drop([
+        :type,
+        "type",
+        :session_id,
+        "session_id",
+        :gateway_session_id,
+        "gateway_session_id"
+      ])
       |> Enum.into(%{}, fn {k, v} -> {normalize_key(k), v} end)
       |> Map.put_new(:session_id, session_id)
       |> Map.put_new(:gateway_session_id, session_id)

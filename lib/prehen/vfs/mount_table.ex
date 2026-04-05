@@ -108,7 +108,10 @@ defmodule Prehen.VFS.MountTable do
   defp profile_mounts(%{mounts: mounts}) when is_list(mounts), do: mounts
   defp profile_mounts(%{"mounts" => mounts}) when is_list(mounts), do: mounts
   defp profile_mounts(%{metadata: metadata}) when is_map(metadata), do: metadata_mounts(metadata)
-  defp profile_mounts(%{"metadata" => metadata}) when is_map(metadata), do: metadata_mounts(metadata)
+
+  defp profile_mounts(%{"metadata" => metadata}) when is_map(metadata),
+    do: metadata_mounts(metadata)
+
   defp profile_mounts(_profile), do: []
 
   defp metadata_mounts(metadata) when is_map(metadata) do
@@ -128,7 +131,9 @@ defmodule Prehen.VFS.MountTable do
 
   defp validate_workspace_dir(workspace_dir) when is_binary(workspace_dir) do
     case String.trim(workspace_dir) do
-      "" -> {:error, :invalid_workspace_dir}
+      "" ->
+        {:error, :invalid_workspace_dir}
+
       normalized ->
         if Elixir.Path.type(normalized) == :absolute do
           {:ok, normalized}

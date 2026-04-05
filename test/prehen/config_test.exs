@@ -179,7 +179,12 @@ defmodule Prehen.ConfigTest do
              provider: "prehen",
              model: "coder_default",
              llm_route: "coder_default"
-           } = Config.resolve_session_config!(config, agent: "coder", provider: "prehen", model: "coder_default")
+           } =
+             Config.resolve_session_config!(config,
+               agent: "coder",
+               provider: "prehen",
+               model: "coder_default"
+             )
   end
 
   test "drops invalid profile structs that do not satisfy phase 1 requirements" do
