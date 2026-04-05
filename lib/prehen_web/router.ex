@@ -21,6 +21,8 @@ defmodule PrehenWeb.Router do
     pipe_through(:api)
 
     post("/mcp", MCPController, :handle)
+    get("/providers", ProviderController, :index)
+    put("/providers/:provider/credentials", ProviderController, :put_credentials)
     get("/inbox/sessions", InboxController, :index)
     post("/inbox/sessions", InboxController, :create)
     get("/inbox/sessions/:id", InboxController, :show)

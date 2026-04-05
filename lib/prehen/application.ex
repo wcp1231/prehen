@@ -18,7 +18,8 @@ defmodule Prehen.Application do
 
   @impl true
   def start(_type, _args) do
-    with :ok <- Prehen.Home.ensure_layout() do
+    with :ok <- Prehen.Home.ensure_layout(),
+         :ok <- Prehen.Providers.CredentialStore.ensure_root(Prehen.Home.root()) do
       config = Prehen.Config.load()
 
       children = [

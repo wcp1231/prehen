@@ -92,6 +92,13 @@ mounts: {}
 
 The current runtime implementation is still `pi`, but users work with profiles. User-editable runtime launch settings now live in `~/.prehen/config.yaml`, not in the repo's `config/*.exs`.
 
+Provider credentials are stored locally under `~/.prehen/providers/<auth_ref>/credentials.json`.
+
+Current provider control-plane endpoints:
+
+- `GET /providers`
+- `PUT /providers/:provider/credentials`
+
 ## Profile Layout
 
 Each profile has a fixed directory:
