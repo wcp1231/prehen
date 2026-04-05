@@ -4,6 +4,7 @@ defmodule Prehen.Integration.MCPFSTest do
   import Phoenix.ConnTest
   import Plug.Conn
 
+  alias Prehen.Trace
   alias Prehen.MCP.SessionAuth
   alias Prehen.VFS.Mount
   alias Prehen.VFS.MountTable
@@ -202,8 +203,9 @@ defmodule Prehen.Integration.MCPFSTest do
              "hello world"
   end
 
-  test "POST /mcp shapes read-only write failures safely", %{table: table} do
-    assert {:ok, token} = SessionAuth.issue("gw_fs_write_ro", "coder", mount_table: table)
+  test "POST /mcp rejects writes to a read-only mount", %{table: table} do
+    session_id = "gw_fs_write_ro"
+    assert {:ok, token} = SessionAuth.issue(session_id, "coder", mount_table: table)
 
     conn =
       build_conn()
@@ -221,8 +223,175 @@ defmodule Prehen.Integration.MCPFSTest do
     assert %{
              "jsonrpc" => "2.0",
              "id" => "write-ro-1",
-             "error" => %{"code" => -32004, "message" => "not_found"}
+             "error" => %{"code" => -32004, "message" => "read_only_mount"}
            } =
              json_response(conn, 200)
+
+    assert {:ok, events} = Trace.for_session(session_id)
+
+    assert Enum.any?(events, fn event ->
+             event.type == "mcp.fs.tool" and
+               event.tool_name == "fs.write" and
+               event.virtual_path == "/mounts/docs/out.txt" and
+               event.mount_id == "docs" and
+               event.access_mode == "read_only" and
+               event.result == "error" and
+               event.error == "read_only_mount"
+           end)
+  end
+
+  test "POST /mcp keeps mounts isolated per session" do
+    root_a = Path.join(System.tmp_dir!(), "prehen_fs_iso_a_#{System.unique_integer([:positive])}")
+    root_b = Path.join(System.tmp_dir!(), "prehen_fs_iso_b_#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(root_a)
+    File.mkdir_p!(root_b)
+    File.write!(Path.join(root_a, "profile.txt"), "alpha\n")
+    File.write!(Path.join(root_b, "profile.txt"), "beta\n")
+
+    on_exit(fn ->
+      File.rm_rf(root_a)
+      File.rm_rf(root_b)
+    end)
+
+    assert {:ok, token_a} =
+             SessionAuth.issue("gw_fs_iso_a", "coder",
+               capabilities: ["fs.read"],
+               mount_table: %MountTable{
+                 cwd: "/workspace",
+                 mounts: %{
+                   "/workspace" => %Mount{
+                     id: "workspace:a",
+                     type: :local,
+                     target: "/workspace",
+                     source: root_a,
+                     access: :read_write
+                   }
+                 }
+               }
+             )
+
+    assert {:ok, token_b} =
+             SessionAuth.issue("gw_fs_iso_b", "coder",
+               capabilities: ["fs.read"],
+               mount_table: %MountTable{
+                 cwd: "/workspace",
+                 mounts: %{
+                   "/workspace" => %Mount{
+                     id: "workspace:b",
+                     type: :local,
+                     target: "/workspace",
+                     source: root_b,
+                     access: :read_write
+                   }
+                 }
+               }
+             )
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token_a)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "fs-read-iso-1",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => "fs.read",
+          "arguments" => %{"path" => "/workspace/profile.txt"}
+        }
+      })
+
+    assert %{
+             "jsonrpc" => "2.0",
+             "id" => "fs-read-iso-1",
+             "result" => %{"content" => "alpha\n"}
+           } = json_response(conn, 200)
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token_b)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "fs-read-iso-2",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => "fs.read",
+          "arguments" => %{"path" => "/workspace/profile.txt"}
+        }
+      })
+
+    assert %{
+             "jsonrpc" => "2.0",
+             "id" => "fs-read-iso-2",
+             "result" => %{"content" => "beta\n"}
+           } = json_response(conn, 200)
+  end
+
+  test "POST /mcp records fs tool audit events", %{table: table} do
+    session_id = "gw_fs_audit"
+    assert {:ok, token} = SessionAuth.issue(session_id, "coder", mount_table: table)
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "read-audit-1",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => "fs.read",
+          "arguments" => %{"path" => "README.md"}
+        }
+      })
+
+    assert %{
+             "jsonrpc" => "2.0",
+             "id" => "read-audit-1",
+             "result" => %{"content" => _content}
+           } = json_response(conn, 200)
+
+    assert {:ok, events} = Trace.for_session(session_id)
+
+    assert Enum.any?(events, fn event ->
+             event.type == "mcp.fs.tool" and
+               event.tool_name == "fs.read" and
+               event.virtual_path == "/workspace/README.md" and
+               event.mount_id == "workspace" and
+               event.access_mode == "read_write" and
+               event.result == "ok"
+           end)
+  end
+
+  test "POST /mcp returns permission_denied for unreadable files", %{table: table} do
+    session_id = "gw_fs_permission_denied"
+    path = Path.join(table.mounts["/workspace"].source, "secret.txt")
+
+    File.write!(path, "secret\n")
+    File.chmod!(path, 0o000)
+
+    on_exit(fn ->
+      File.chmod(path, 0o600)
+    end)
+
+    assert {:ok, token} = SessionAuth.issue(session_id, "coder", mount_table: table)
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "read-denied-1",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => "fs.read",
+          "arguments" => %{"path" => "/workspace/secret.txt"}
+        }
+      })
+
+    assert %{
+             "jsonrpc" => "2.0",
+             "id" => "read-denied-1",
+             "error" => %{"code" => -32004, "message" => "permission_denied"}
+           } = json_response(conn, 200)
   end
 end

@@ -1,6 +1,6 @@
 # Prehen Current Architecture
 
-_Last updated: 2026-04-03_
+_Last updated: 2026-04-05_
 
 This document describes the current single-node Prehen gateway as implemented today.
 
@@ -50,7 +50,10 @@ Prehen.Agents.Wrappers.PiCodingAgent
     +--> local HTTP MCP (`/mcp`)
              |
              +--> Prehen.MCP.ToolDispatch
+             +--> Prehen.MCP.Tools.FS
              +--> Prehen.MCP.Tools.Skills
+             +--> Prehen.VFS
+             +--> Prehen.Observability.TraceCollector
 ```
 
 The system remains single-node and in-memory. There is no durable recovery layer yet.
@@ -82,7 +85,7 @@ The system remains single-node and in-memory. There is no durable recovery layer
 
 - builds the runtime system prompt in fixed order
 - keeps prompt construction deterministic
-- mentions MCP-based skill usage instead of embedding skill bodies wholesale
+- mentions MCP-based skill and filesystem usage instead of embedding capability details wholesale
 
 ### 2.5 `Prehen.Agents.Registry`
 
@@ -111,6 +114,7 @@ The system remains single-node and in-memory. There is no durable recovery layer
 - serves the current MCP JSON-RPC surface
 - currently supports `tools/list` and `tools/call`
 - filters visible tools by the session capability set
+- dispatches both `skills.*` and `fs.*` tools
 
 ### 2.9 `Prehen.MCP.Tools.Skills`
 
@@ -120,7 +124,21 @@ The system remains single-node and in-memory. There is no durable recovery layer
 - exposes `skills.load`
 - keeps skill visibility scoped to the selected profile
 
-### 2.10 `Prehen.Agents.Wrappers.PiCodingAgent`
+### 2.10 `Prehen.MCP.Tools.FS`
+
+- exposes `fs.read`, `fs.write`, `fs.edit`, `fs.grep`, `fs.find`, and `fs.ls`
+- routes filesystem work through the session-scoped VFS mount table
+- records `mcp.fs.tool` audit events into the gateway trace
+- keeps HTTP MCP responses in stable error categories such as `not_found` and `read_only_mount`
+
+### 2.11 `Prehen.VFS`
+
+- freezes `/workspace`, `/tmp`, and `/mounts/<id>` into each session
+- resolves virtual paths against the current session mount table
+- enforces read-only vs read-write mount access
+- uses the local adapter for current filesystem operations
+
+### 2.12 `Prehen.Agents.Wrappers.PiCodingAgent`
 
 - is the active runtime wrapper for coding profiles
 - keeps wrapper-local conversation state
@@ -130,13 +148,13 @@ The system remains single-node and in-memory. There is no durable recovery layer
 - launches one `pi` process per user turn
 - normalizes `pi` JSON events into gateway events
 
-### 2.11 `Prehen.Agents.Wrappers.PiLaunchContract`
+### 2.13 `Prehen.Agents.Wrappers.PiLaunchContract`
 
 - probes `pi --help`
 - classifies whether the installed runtime exposes a recognized MCP ingestion contract
 - currently recognizes HTTP flag and HTTP env styles
 
-### 2.12 `PrehenWeb`
+### 2.14 `PrehenWeb`
 
 - serves `/sessions`, `/agents`, `/inbox`, and `/mcp`
 - keeps `/mcp` local-only
@@ -172,6 +190,8 @@ The system remains single-node and in-memory. There is no durable recovery layer
 3. `MCPController` enforces local-only access and token auth.
 4. `ToolDispatch` resolves the tool call within the session capability set.
 5. `Skills` returns only global skills and the selected profile's private skills.
+6. `FS` routes filesystem calls through `Prehen.VFS` using the frozen session mount table.
+7. `TraceCollector` records `mcp.fs.tool` events for filesystem calls.
 
 ### 3.4 Stop And Retention
 
@@ -186,7 +206,7 @@ The system remains single-node and in-memory. There is no durable recovery layer
 - one in-flight turn per session
 - profile workspace is fixed; no ad hoc workspace path per session
 - profile registration comes from `~/.prehen/config.yaml`, not directory scanning
-- only `skills.search` and `skills.load` are implemented today
+- `skills.*` and `fs.*` are implemented over local HTTP MCP
 - MCP transport is local HTTP only
 - real `pi` MCP contract smoke is opt-in
 - inbox rows and retained history are node-local in-memory state

@@ -29,6 +29,18 @@ defmodule PrehenWeb.MCPController do
 
       {:error, :not_found} ->
         json(conn, error_response(request_id, -32004, "not_found"))
+
+      {:error, reason}
+      when reason in [
+             :read_only_mount,
+             :invalid_path,
+             :invalid_arguments,
+             :permission_denied,
+             :adapter_not_implemented,
+             :unsupported_binary,
+             :result_too_large
+           ] ->
+        json(conn, error_response(request_id, -32004, Atom.to_string(reason)))
     end
   end
 

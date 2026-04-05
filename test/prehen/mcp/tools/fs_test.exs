@@ -130,7 +130,7 @@ defmodule Prehen.MCP.Tools.FSTest do
 
     context = %{context | mount_table: read_only_table}
 
-    assert {:error, :not_found} =
+    assert {:error, :read_only_mount} =
              ToolDispatch.call(context, %{
                "method" => "tools/call",
                "params" => %{
@@ -139,7 +139,7 @@ defmodule Prehen.MCP.Tools.FSTest do
                }
              })
 
-    assert {:error, :not_found} =
+    assert {:error, :read_only_mount} =
              ToolDispatch.call(context, %{
                "method" => "tools/call",
                "params" => %{

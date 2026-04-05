@@ -23,14 +23,15 @@ Included today:
 - `/inbox/sessions` JSON endpoints
 - `session:<gateway_session_id>` Phoenix Channel streaming
 - profile-based prompt and workspace resolution
-- session-scoped MCP auth plus `skills.search` and `skills.load`
+- session-scoped MCP auth
+- `skills.search` and `skills.load`
+- `fs.read`, `fs.write`, `fs.edit`, `fs.grep`, `fs.find`, and `fs.ls`
 
 Not included yet:
 
 - persistent session recovery
 - multi-node routing
 - database-backed config
-- MCP namespaces beyond `skills.*`
 
 ## Install
 
@@ -114,12 +115,32 @@ Prehen treats the profile directory itself as the runtime workspace. Sessions do
 
 Skills are no longer injected wholesale into the system prompt.
 
-Prehen exposes the first profile-scoped MCP tools over local HTTP:
+Prehen exposes profile-scoped MCP tools over local HTTP:
 
 - `skills.search`
 - `skills.load`
+- `fs.read`
+- `fs.write`
+- `fs.edit`
+- `fs.grep`
+- `fs.find`
+- `fs.ls`
 
-Visibility rules:
+Filesystem visibility is controlled through the session VFS:
+
+- `/workspace` is the selected profile directory
+- `/tmp` is the session scratch directory
+- `/mounts/<id>` are extra configured mounts
+
+Filesystem calls are session-scoped the same way skills calls are:
+
+- each gateway session gets its own bearer token
+- requests are filtered by the session capability set
+- mount access stays bound to that session's frozen mount table
+- write attempts to read-only mounts are rejected
+- `mcp.fs.tool` audit events are recorded into the gateway trace
+
+Skill visibility rules:
 
 - global skills come from `~/.prehen/skills/`
 - profile-private skills come from `~/.prehen/profiles/<profile_id>/skills/`
@@ -127,7 +148,6 @@ Visibility rules:
 
 MCP access is session-scoped:
 
-- each gateway session gets its own bearer token
 - tokens are bound to one gateway session and profile
 - tokens are invalidated when the session stops
 - requests must be local-only
@@ -159,7 +179,9 @@ Focused commands used for the current runtime environment work:
 
 ```bash
 mix test --no-start test/prehen/mcp/session_auth_test.exs test/prehen/mcp/tools/skills_test.exs
+mix test --no-start test/prehen/vfs/path_test.exs test/prehen/vfs/mount_table_test.exs test/prehen/vfs/adapters/local_test.exs test/prehen/mcp/tools/fs_test.exs
 mix test --no-start test/prehen/agents/wrappers/pi_launch_contract_test.exs test/prehen/agents/wrappers/pi_coding_agent_test.exs
+PORT=4044 mix test test/prehen/integration/mcp_fs_test.exs test/prehen/client/surface_test.exs test/prehen/gateway/session_worker_test.exs test/prehen/integration/platform_runtime_test.exs
 PORT=4033 mix test test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs
 ```
 
