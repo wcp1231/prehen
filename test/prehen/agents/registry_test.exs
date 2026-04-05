@@ -135,11 +135,29 @@ defmodule Prehen.Agents.RegistryTest do
     }
 
     implementation = PiAgentFixture.implementation("coder", %{}, wrapper: CapturingWrapper)
+    llm_catalog = %Prehen.LLM.Catalog{
+      providers: %{
+        "github-copilot" => %Prehen.LLM.Provider{
+          name: "github-copilot",
+          adapter: :openai_compatible,
+          base_url: "https://api.openai.com/v1",
+          auth_ref: "github-copilot"
+        }
+      },
+      routes: %{
+        "coder_default" => %Prehen.LLM.Route{
+          name: "coder_default",
+          primary: %{provider: "github-copilot", model: "gpt-5.4-mini"},
+          fallbacks: []
+        }
+      }
+    }
 
     assert {:ok, state} =
              Registry.init(
                profiles: [profile],
-               implementations: [implementation]
+               implementations: [implementation],
+               llm_catalog: llm_catalog
              )
 
     assert state.supported_ordered == [profile]

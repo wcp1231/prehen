@@ -66,25 +66,31 @@ defmodule Prehen.ConfigTest do
   test "resolve_session_config uses default_llm when no explicit provider/model override is passed" do
     config =
       Config.load(
-        agent_profiles: [
-          %{
-            name: "coder",
-            label: "Coder",
-            implementation: "pi_coding_agent",
-            default_llm: %{provider: "prehen", model: "coder_default"},
-            prompt_profile: "coder_default",
-            workspace_policy: %{mode: "scoped"}
-          }
-        ],
-        agent_implementations: [
-          %{
-            name: "pi_coding_agent",
-            command: "pi-coding-agent",
-            args: ["serve"],
-            env: %{},
-            wrapper: Prehen.Agents.Wrappers.PiCodingAgent
-          }
-        ]
+        user_config: %{
+          profiles: [
+            %{
+              id: "coder",
+              label: "Coder",
+              runtime: "pi",
+              default_llm: %{provider: "prehen", model: "coder_default"}
+            }
+          ],
+          providers: %{
+            "github-copilot" => %{
+              "adapter" => "openai_compatible",
+              "base_url" => "https://api.openai.com/v1",
+              "auth_ref" => "github-copilot"
+            }
+          },
+          llm_routes: %{
+            "coder_default" => %{
+              "primary" => %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"}
+            }
+          },
+          channels: %{},
+          mounts: %{},
+          runtimes: %{}
+        }
       )
 
     session = Config.resolve_session_config!(config, agent: "coder")
@@ -102,25 +108,31 @@ defmodule Prehen.ConfigTest do
   test "resolve_session_config rejects partial llm overrides" do
     config =
       Config.load(
-        agent_profiles: [
-          %{
-            name: "coder",
-            label: "Coder",
-            implementation: "pi_coding_agent",
-            default_llm: %{provider: "prehen", model: "coder_default"},
-            prompt_profile: "coder_default",
-            workspace_policy: %{mode: "scoped"}
-          }
-        ],
-        agent_implementations: [
-          %{
-            name: "pi_coding_agent",
-            command: "pi-coding-agent",
-            args: ["serve"],
-            env: %{},
-            wrapper: Prehen.Agents.Wrappers.PiCodingAgent
-          }
-        ]
+        user_config: %{
+          profiles: [
+            %{
+              id: "coder",
+              label: "Coder",
+              runtime: "pi",
+              default_llm: %{provider: "prehen", model: "coder_default"}
+            }
+          ],
+          providers: %{
+            "github-copilot" => %{
+              "adapter" => "openai_compatible",
+              "base_url" => "https://api.openai.com/v1",
+              "auth_ref" => "github-copilot"
+            }
+          },
+          llm_routes: %{
+            "coder_default" => %{
+              "primary" => %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"}
+            }
+          },
+          channels: %{},
+          mounts: %{},
+          runtimes: %{}
+        }
       )
 
     assert_raise ArgumentError, ~r/partial llm override/i, fn ->
@@ -578,6 +590,7 @@ defmodule Prehen.ConfigTest do
 
     assert valid.llm_catalog.providers["github-copilot"].adapter == :openai_compatible
     assert valid.llm_catalog.routes["coder_default"].primary.model == "gpt-5.4-mini"
+    assert valid.llm_catalog_status == :valid
 
     log =
       capture_log(fn ->
@@ -609,6 +622,7 @@ defmodule Prehen.ConfigTest do
 
     assert_received {:invalid_catalog_config, config}
     assert config.llm_catalog == nil
+    assert config.llm_catalog_status == :invalid
     assert log =~ "Failed to build Prehen LLM catalog"
   end
 
@@ -639,6 +653,38 @@ defmodule Prehen.ConfigTest do
       )
 
     assert_raise RuntimeError, ~r/unknown_llm_route/i, fn ->
+      Config.resolve_session_config!(config, agent: "coder")
+    end
+  end
+
+  test "rejects route-backed defaults when no llm catalog is available" do
+    config =
+      Config.load(
+        agent_profiles: [
+          %{
+            name: "coder",
+            label: "Coder",
+            implementation: "pi_coding_agent",
+            default_llm: %{provider: "prehen", model: "coder_default"},
+            prompt_profile: "coder_default",
+            workspace_policy: %{mode: "scoped"}
+          }
+        ],
+        agent_implementations: [
+          %{
+            name: "pi_coding_agent",
+            command: "pi-coding-agent",
+            args: ["serve"],
+            env: %{},
+            wrapper: Prehen.Agents.Wrappers.PiCodingAgent
+          }
+        ]
+      )
+
+    assert config.llm_catalog == nil
+    assert config.llm_catalog_status == :absent
+
+    assert_raise RuntimeError, ~r/missing_llm_catalog/i, fn ->
       Config.resolve_session_config!(config, agent: "coder")
     end
   end
