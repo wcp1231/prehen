@@ -18,19 +18,24 @@ defmodule Prehen.Application do
 
   @impl true
   def start(_type, _args) do
-    config = Prehen.Config.load()
+    with :ok <- Prehen.Home.ensure_layout() do
+      config = Prehen.Config.load()
 
-    children = [
-      {Phoenix.PubSub, name: Prehen.PubSub},
-      Prehen.MCP.SessionAuth,
-      {Prehen.Gateway.Supervisor, gateway_opts(config)},
-      {Prehen.Observability.TraceCollector, []},
-      PrehenWeb.Endpoint
-    ]
+      children = [
+        {Phoenix.PubSub, name: Prehen.PubSub},
+        Prehen.MCP.SessionAuth,
+        {Prehen.Gateway.Supervisor, gateway_opts(config)},
+        {Prehen.Observability.TraceCollector, []},
+        PrehenWeb.Endpoint
+      ]
 
-    opts = [strategy: :one_for_one, name: Prehen.Supervisor]
-    Logger.info("prehen supervision tree booting (#{length(children)} children)")
-    Supervisor.start_link(children, opts)
+      opts = [strategy: :one_for_one, name: Prehen.Supervisor]
+      Logger.info("prehen supervision tree booting (#{length(children)} children)")
+      Supervisor.start_link(children, opts)
+    else
+      {:error, reason} ->
+        {:error, {:prehen_home_init_failed, reason}}
+    end
   end
 
   @doc false

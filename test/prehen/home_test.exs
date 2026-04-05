@@ -33,4 +33,18 @@ defmodule Prehen.HomeTest do
     assert Home.root() == tmp
     assert Home.path("config.yaml") == Path.join(tmp, "config.yaml")
   end
+
+  test "ensure_layout creates prehen root and profiles directory" do
+    tmp = Path.join(System.tmp_dir!(), "prehen_layout_test_#{System.unique_integer([:positive])}")
+    System.put_env("PREHEN_HOME", tmp)
+
+    on_exit(fn -> File.rm_rf(tmp) end)
+
+    refute File.exists?(tmp)
+    refute File.exists?(Path.join(tmp, "profiles"))
+
+    assert :ok = Home.ensure_layout()
+    assert File.dir?(tmp)
+    assert File.dir?(Path.join(tmp, "profiles"))
+  end
 end

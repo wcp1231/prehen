@@ -38,6 +38,12 @@ defmodule Prehen.UserConfigTest do
     channels:
       web:
         enabled: true
+    runtimes:
+      pi:
+        command: pi
+        args:
+          - --mode
+          - json
     """)
 
     assert {:ok, config} = UserConfig.load(root: root)
@@ -50,12 +56,21 @@ defmodule Prehen.UserConfigTest do
                  description: "Writes and reviews code",
                  runtime: "pi",
                  default_provider: "github-copilot",
-                 default_model: "gpt-5.4-mini",
-                 enabled: true
+                  default_model: "gpt-5.4-mini",
+                 enabled: true,
+                 mounts: []
                }
              ],
              providers: %{"github-copilot" => %{"type" => "openai_compatible"}},
-             channels: %{"web" => %{"enabled" => true}}
+             channels: %{"web" => %{"enabled" => true}},
+             mounts: %{},
+             runtimes: %{
+               "pi" => %{
+                 "command" => "pi",
+                 "args" => ["--mode", "json"],
+                 "env" => %{}
+               }
+             }
            }
   end
 
@@ -89,12 +104,15 @@ defmodule Prehen.UserConfigTest do
                  description: nil,
                  runtime: "pi",
                  default_provider: "github-copilot",
-                 default_model: "gpt-5.4-mini",
-                 enabled: false
+                  default_model: "gpt-5.4-mini",
+                 enabled: false,
+                 mounts: []
                }
              ],
+             mounts: %{},
              providers: %{},
-             channels: %{}
+             channels: %{},
+             runtimes: %{}
            }
   end
 

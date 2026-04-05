@@ -15,14 +15,3 @@ if config_env() == :prod do
     secret_key_base: secret_key_base,
     server: true
 end
-
-config :prehen,
-  agent_implementations: [
-    %{
-      name: "pi_coding_agent",
-      command: System.get_env("PI_CODING_AGENT_BIN") || "pi",
-      args: ["--mode", "json"],
-      env: %{},
-      wrapper: Prehen.Agents.Wrappers.PiCodingAgent
-    }
-  ]

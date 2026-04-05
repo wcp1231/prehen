@@ -5,18 +5,24 @@ defmodule Prehen.UserConfig do
 
   @spec empty() :: map()
   def empty do
-    %{profiles: [], providers: %{}, channels: %{}, mounts: %{}}
+    %{profiles: [], providers: %{}, channels: %{}, mounts: %{}, runtimes: %{}}
   end
 
   @spec load(keyword()) :: {:ok, map()} | {:error, term()}
   def load(opts \\ []) do
     opts
-    |> Keyword.get(:root, Home.root())
-    |> Path.join("config.yaml")
+    |> config_path()
     |> YamlElixir.read_from_file()
     |> case do
       {:ok, data} -> {:ok, normalize(data)}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp config_path(opts) do
+    case Keyword.get(opts, :root) do
+      nil -> Home.config_path()
+      root -> Path.join(root, "config.yaml")
     end
   end
 
@@ -26,7 +32,8 @@ defmodule Prehen.UserConfig do
       profiles: normalize_profiles(fetch_attr(data, :profiles)),
       providers: normalize_named_map(fetch_attr(data, :providers)),
       channels: normalize_named_map(fetch_attr(data, :channels)),
-      mounts: normalize_mounts(fetch_attr(data, :mounts))
+      mounts: normalize_mounts(fetch_attr(data, :mounts)),
+      runtimes: normalize_runtimes(fetch_attr(data, :runtimes))
     }
   end
 
@@ -80,6 +87,14 @@ defmodule Prehen.UserConfig do
 
   defp normalize_mounts(_values), do: %{}
 
+  defp normalize_runtimes(values) when is_map(values) do
+    Map.new(values, fn {key, value} ->
+      {to_string(key), normalize_runtime_entry(value)}
+    end)
+  end
+
+  defp normalize_runtimes(_values), do: %{}
+
   defp normalize_mount_list(values) when is_list(values) do
     Enum.map(values, &normalize_mount_entry/1)
   end
@@ -103,6 +118,15 @@ defmodule Prehen.UserConfig do
 
   defp normalize_mount_entry(_value), do: %{}
 
+  defp normalize_runtime_entry(value) when is_map(value) do
+    %{}
+    |> put_present("command", normalize_optional_string(fetch_attr(value, :command)))
+    |> put_present("args", normalize_runtime_args(fetch_attr(value, :args)))
+    |> put_present("env", normalize_named_map(fetch_attr(value, :env)))
+  end
+
+  defp normalize_runtime_entry(_value), do: %{}
+
   defp stringify_keys(value) when is_map(value) do
     Map.new(value, fn {key, nested_value} ->
       {to_string(key), stringify_keys(nested_value)}
@@ -111,6 +135,12 @@ defmodule Prehen.UserConfig do
 
   defp stringify_keys(value) when is_list(value), do: Enum.map(value, &stringify_keys/1)
   defp stringify_keys(value), do: value
+
+  defp normalize_runtime_args(values) when is_list(values), do: Enum.map(values, &to_string/1)
+  defp normalize_runtime_args(_values), do: nil
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
 
   defp fetch_attr(attrs, key) do
     if Map.has_key?(attrs, key) do

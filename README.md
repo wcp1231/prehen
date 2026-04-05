@@ -70,6 +70,13 @@ User-facing config now lives in `~/.prehen/config.yaml`.
 Example:
 
 ```yaml
+runtimes:
+  pi:
+    command: pi
+    args:
+      - --mode
+      - json
+
 profiles:
   - id: coder
     label: Coder
@@ -77,9 +84,13 @@ profiles:
     default_provider: github-copilot
     default_model: gpt-5.4-mini
     enabled: true
+
+providers: {}
+channels: {}
+mounts: {}
 ```
 
-The current runtime implementation is still `pi`, but users work with profiles.
+The current runtime implementation is still `pi`, but users work with profiles. User-editable runtime launch settings now live in `~/.prehen/config.yaml`, not in the repo's `config/*.exs`.
 
 ## Profile Layout
 

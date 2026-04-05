@@ -9,7 +9,7 @@ defmodule Prehen.Config do
   alias Prehen.UserConfig
 
   @default_timeout_ms 15_000
-  @default_pi_coding_agent_command "pi-coding-agent"
+  @default_pi_coding_agent_command "pi"
   @default_workspace_policy %{mode: "scoped"}
 
   @spec load(keyword()) :: map()
@@ -31,7 +31,7 @@ defmodule Prehen.Config do
       trace_json: bool_config(overrides, :trace_json, "PREHEN_TRACE_JSON", false),
       mounts: Map.get(user_config, :mounts, %{}),
       agent_profiles: agent_profiles_config(overrides, user_config),
-      agent_implementations: agent_implementations_config(overrides)
+      agent_implementations: agent_implementations_config(overrides, user_config)
     }
   end
 
@@ -140,13 +140,23 @@ defmodule Prehen.Config do
     end
   end
 
-  defp agent_implementations_config(overrides) do
-    overrides
-    |> Keyword.get(
-      :agent_implementations,
-      Application.get_env(:prehen, :agent_implementations, [])
-    )
-    |> normalize_agent_implementations()
+  defp agent_implementations_config(overrides, user_config) do
+    cond do
+      Keyword.has_key?(overrides, :agent_implementations) ->
+        overrides
+        |> Keyword.fetch!(:agent_implementations)
+        |> normalize_agent_implementations()
+
+      user_runtimes_present?(user_config) ->
+        user_config
+        |> Map.get(:runtimes, %{})
+        |> bridge_user_runtimes()
+        |> normalize_agent_implementations()
+
+      true ->
+        default_agent_implementations()
+        |> normalize_agent_implementations()
+    end
   end
 
   defp normalize_agent_profiles(%{} = profiles) do
@@ -198,6 +208,22 @@ defmodule Prehen.Config do
 
   defp bridge_user_profiles(_profiles), do: []
 
+  defp bridge_user_runtimes(runtimes) when is_map(runtimes) do
+    Enum.reduce(runtimes, [], fn {name, attrs}, acc ->
+      case bridge_user_runtime(name, attrs) do
+        {:ok, implementation} ->
+          [implementation | acc]
+
+        {:drop, reason} ->
+          Logger.warning("Dropped user runtime #{inspect(name)}: #{format_runtime_drop_reason(reason)}")
+          acc
+      end
+    end)
+    |> Enum.reverse()
+  end
+
+  defp bridge_user_runtimes(_runtimes), do: []
+
   defp bridge_user_profile(profile) when is_map(profile) do
     with :ok <- enabled_profile(profile),
          {:ok, name} <- required_user_string(profile, :id),
@@ -223,6 +249,20 @@ defmodule Prehen.Config do
   end
 
   defp bridge_user_profile(_profile), do: {:drop, :invalid_profile}
+
+  defp bridge_user_runtime("pi", attrs) when is_map(attrs) do
+    {:ok,
+     %{
+       name: "pi_coding_agent",
+       command:
+         normalize_optional_string(Map.get(attrs, "command")) || pi_coding_agent_command(),
+       args: normalize_runtime_args(Map.get(attrs, "args")) || ["--mode", "json"],
+       env: normalize_env(Map.get(attrs, "env")),
+       wrapper: Prehen.Agents.Wrappers.PiCodingAgent
+     }}
+  end
+
+  defp bridge_user_runtime(runtime, _attrs), do: {:drop, {:unsupported_runtime, runtime}}
 
   defp normalize_agent_implementations(%{} = implementations) do
     implementations
@@ -367,7 +407,29 @@ defmodule Prehen.Config do
   defp normalize_optional_string(value) when is_atom(value), do: to_string(value)
   defp normalize_optional_string(_value), do: nil
 
+  defp normalize_runtime_args(values) when is_list(values), do: Enum.map(values, &to_string/1)
+  defp normalize_runtime_args(_values), do: nil
+
   defp default_prompt_profile(name), do: "#{name}_default"
+
+  defp default_agent_implementations do
+    [
+      %{
+        name: "pi_coding_agent",
+        command: pi_coding_agent_command(),
+        args: ["--mode", "json"],
+        env: %{},
+        wrapper: Prehen.Agents.Wrappers.PiCodingAgent
+      }
+    ]
+  end
+
+  defp user_runtimes_present?(user_config) do
+    user_config
+    |> Map.get(:runtimes, %{})
+    |> map_size()
+    |> Kernel.>(0)
+  end
 
   defp enabled_profile(profile) do
     if normalize_enabled(fetch_attr(profile, :enabled)) do
@@ -404,6 +466,11 @@ defmodule Prehen.Config do
     do: "unsupported runtime #{inspect(runtime)}"
 
   defp format_drop_reason(other), do: inspect(other)
+
+  defp format_runtime_drop_reason({:unsupported_runtime, runtime}),
+    do: "unsupported runtime #{inspect(runtime)}"
+
+  defp format_runtime_drop_reason(other), do: inspect(other)
 
   defp format_error(%_{} = error) when is_exception(error), do: Exception.message(error)
   defp format_error(error), do: inspect(error)

@@ -383,4 +383,70 @@ defmodule Prehen.ConfigTest do
     assert log =~ "Failed to load Prehen user config"
     assert length(Regex.scan(~r/Failed to load Prehen user config/, log)) == 1
   end
+
+  test "loads user config from PREHEN_HOME/config.yaml by default" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_default_user_config_#{System.unique_integer([:positive])}"
+      )
+
+    System.put_env("PREHEN_HOME", root)
+    File.mkdir_p!(root)
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    File.write!(Path.join(root, "config.yaml"), """
+    profiles:
+      - id: coder
+        label: Coder
+        runtime: pi
+        default_provider: github-copilot
+        default_model: gpt-5.4-mini
+    providers: {}
+    channels: {}
+    mounts: {}
+    """)
+
+    config = Config.load()
+
+    assert [%Profile{name: "coder", implementation: "pi_coding_agent"}] = config.agent_profiles
+  end
+
+  test "builds agent implementations from user-configured runtimes" do
+    config =
+      Config.load(
+        user_config: %{
+          profiles: [
+            %{
+              id: "coder",
+              label: "Coder",
+              runtime: "pi",
+              default_provider: "github-copilot",
+              default_model: "gpt-5.4-mini"
+            }
+          ],
+          providers: %{},
+          channels: %{},
+          mounts: %{},
+          runtimes: %{
+            "pi" => %{
+              "command" => "pi",
+              "args" => ["--mode", "json", "--provider", "github-copilot"],
+              "env" => %{"PI_TRACE" => "1"}
+            }
+          }
+        }
+      )
+
+    assert [
+             %Implementation{
+               name: "pi_coding_agent",
+               command: "pi",
+               args: ["--mode", "json", "--provider", "github-copilot"],
+               env: %{"PI_TRACE" => "1"},
+               wrapper: Prehen.Agents.Wrappers.PiCodingAgent
+             }
+           ] = config.agent_implementations
+  end
 end
