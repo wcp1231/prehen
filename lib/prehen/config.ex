@@ -41,11 +41,22 @@ defmodule Prehen.Config do
     implementation =
       resolve_implementation!(Map.get(config, :agent_implementations, []), profile.implementation)
 
+    default_llm = profile_default_llm(profile)
+    provider_override = normalize_optional_string(Keyword.get(opts, :provider))
+    model_override = normalize_optional_string(Keyword.get(opts, :model))
+    provider = provider_override || default_llm_provider(default_llm) || profile.default_provider
+    model = model_override || default_llm_model(default_llm) || profile.default_model
+
     %SessionConfig{
       profile_name: profile.name,
-      provider:
-        normalize_optional_string(Keyword.get(opts, :provider)) || profile.default_provider,
-      model: normalize_optional_string(Keyword.get(opts, :model)) || profile.default_model,
+      provider: provider,
+      model: model,
+      llm_route:
+        if(provider_override == nil and model_override == nil and provider == "prehen") do
+          model
+        else
+          nil
+        end,
       prompt_profile:
         normalize_optional_string(Keyword.get(opts, :prompt_profile)) || profile.prompt_profile,
       workspace_policy: profile.workspace_policy,
@@ -215,7 +226,10 @@ defmodule Prehen.Config do
           [implementation | acc]
 
         {:drop, reason} ->
-          Logger.warning("Dropped user runtime #{inspect(name)}: #{format_runtime_drop_reason(reason)}")
+          Logger.warning(
+            "Dropped user runtime #{inspect(name)}: #{format_runtime_drop_reason(reason)}"
+          )
+
           acc
       end
     end)
@@ -228,15 +242,24 @@ defmodule Prehen.Config do
     with :ok <- enabled_profile(profile),
          {:ok, name} <- required_user_string(profile, :id),
          {:ok, label} <- required_user_string(profile, :label),
-         {:ok, implementation} <- user_runtime_implementation(profile),
-         {:ok, default_provider} <- required_user_string(profile, :default_provider),
-         {:ok, default_model} <- required_user_string(profile, :default_model) do
+         {:ok, implementation} <- user_runtime_implementation(profile) do
+      default_llm = normalize_default_llm(fetch_attr(profile, :default_llm))
+
+      default_provider =
+        default_llm_provider(default_llm) ||
+          normalize_optional_string(fetch_attr(profile, :default_provider))
+
+      default_model =
+        default_llm_model(default_llm) ||
+          normalize_optional_string(fetch_attr(profile, :default_model))
+
       {:ok,
        %{
          name: name,
          label: label,
          description: normalize_optional_string(fetch_attr(profile, :description)),
          implementation: implementation,
+         default_llm: default_llm || build_default_llm(default_provider, default_model),
          default_provider: default_provider,
          default_model: default_model,
          prompt_profile: default_prompt_profile(name),
@@ -250,12 +273,49 @@ defmodule Prehen.Config do
 
   defp bridge_user_profile(_profile), do: {:drop, :invalid_profile}
 
+  defp normalize_default_llm(value) when is_map(value) do
+    provider = normalize_optional_string(Map.get(value, :provider) || Map.get(value, "provider"))
+    model = normalize_optional_string(Map.get(value, :model) || Map.get(value, "model"))
+
+    if provider && model do
+      %{provider: provider, model: model}
+    else
+      nil
+    end
+  end
+
+  defp normalize_default_llm(_value), do: nil
+
+  defp build_default_llm(provider, model) when is_binary(provider) and is_binary(model) do
+    %{provider: provider, model: model}
+  end
+
+  defp build_default_llm(_, _), do: nil
+
+  defp profile_default_llm(%{default_llm: default_llm}) when is_map(default_llm) do
+    default_llm
+  end
+
+  defp profile_default_llm(%{default_provider: provider, default_model: model})
+       when is_binary(provider) and is_binary(model) do
+    %{provider: provider, model: model}
+  end
+
+  defp profile_default_llm(_profile), do: nil
+
+  defp default_llm_provider(%{provider: provider}) when is_binary(provider), do: provider
+  defp default_llm_provider(%{"provider" => provider}) when is_binary(provider), do: provider
+  defp default_llm_provider(_default_llm), do: nil
+
+  defp default_llm_model(%{model: model}) when is_binary(model), do: model
+  defp default_llm_model(%{"model" => model}) when is_binary(model), do: model
+  defp default_llm_model(_default_llm), do: nil
+
   defp bridge_user_runtime("pi", attrs) when is_map(attrs) do
     {:ok,
      %{
        name: "pi_coding_agent",
-       command:
-         normalize_optional_string(Map.get(attrs, "command")) || pi_coding_agent_command(),
+       command: normalize_optional_string(Map.get(attrs, "command")) || pi_coding_agent_command(),
        args: normalize_runtime_args(Map.get(attrs, "args")) || ["--mode", "json"],
        env: normalize_env(Map.get(attrs, "env")),
        wrapper: Prehen.Agents.Wrappers.PiCodingAgent
@@ -301,16 +361,25 @@ defmodule Prehen.Config do
     with {:ok, name} <- required_string(attrs, :name),
          {:ok, label} <- required_string(attrs, :label),
          {:ok, implementation} <- required_string(attrs, :implementation),
-         {:ok, default_provider} <- required_string(attrs, :default_provider),
-         {:ok, default_model} <- required_string(attrs, :default_model),
          {:ok, prompt_profile} <- required_string(attrs, :prompt_profile),
          {:ok, workspace_policy} <- required_map(attrs, :workspace_policy) do
+      default_llm = normalize_default_llm(fetch_attr(attrs, :default_llm))
+
+      default_provider =
+        default_llm_provider(default_llm) ||
+          normalize_optional_string(fetch_attr(attrs, :default_provider))
+
+      default_model =
+        default_llm_model(default_llm) ||
+          normalize_optional_string(fetch_attr(attrs, :default_model))
+
       {:ok,
        %Profile{
          name: name,
          label: label,
          description: normalize_optional_string(fetch_attr(attrs, :description)),
          implementation: implementation,
+         default_llm: default_llm || build_default_llm(default_provider, default_model),
          default_provider: default_provider,
          default_model: default_model,
          prompt_profile: prompt_profile,

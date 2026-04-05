@@ -63,6 +63,42 @@ defmodule Prehen.ConfigTest do
            } = Config.resolve_session_config!(config, agent: "coder")
   end
 
+  test "resolve_session_config uses default_llm when no explicit provider/model override is passed" do
+    config =
+      Config.load(
+        agent_profiles: [
+          %{
+            name: "coder",
+            label: "Coder",
+            implementation: "pi_coding_agent",
+            default_llm: %{provider: "prehen", model: "coder_default"},
+            prompt_profile: "coder_default",
+            workspace_policy: %{mode: "scoped"}
+          }
+        ],
+        agent_implementations: [
+          %{
+            name: "pi_coding_agent",
+            command: "pi-coding-agent",
+            args: ["serve"],
+            env: %{},
+            wrapper: Prehen.Agents.Wrappers.PiCodingAgent
+          }
+        ]
+      )
+
+    session = Config.resolve_session_config!(config, agent: "coder")
+
+    assert %SessionConfig{
+             profile_name: "coder",
+             provider: "prehen",
+             model: "coder_default",
+             llm_route: "coder_default",
+             prompt_profile: "coder_default",
+             workspace_policy: %{mode: "scoped"}
+           } = session
+  end
+
   test "drops invalid profile structs that do not satisfy phase 1 requirements" do
     config =
       Config.load(

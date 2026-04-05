@@ -5,7 +5,7 @@ defmodule Prehen.UserConfig do
 
   @spec empty() :: map()
   def empty do
-    %{profiles: [], providers: %{}, channels: %{}, mounts: %{}, runtimes: %{}}
+    %{profiles: [], providers: %{}, llm_routes: %{}, channels: %{}, mounts: %{}, runtimes: %{}}
   end
 
   @spec load(keyword()) :: {:ok, map()} | {:error, term()}
@@ -31,6 +31,7 @@ defmodule Prehen.UserConfig do
     %{
       profiles: normalize_profiles(fetch_attr(data, :profiles)),
       providers: normalize_named_map(fetch_attr(data, :providers)),
+      llm_routes: normalize_named_map(fetch_attr(data, :llm_routes)),
       channels: normalize_named_map(fetch_attr(data, :channels)),
       mounts: normalize_mounts(fetch_attr(data, :mounts)),
       runtimes: normalize_runtimes(fetch_attr(data, :runtimes))
@@ -51,6 +52,7 @@ defmodule Prehen.UserConfig do
       label: normalize_optional_string(fetch_attr(profile, :label)),
       description: normalize_optional_string(fetch_attr(profile, :description)),
       runtime: normalize_optional_string(fetch_attr(profile, :runtime)),
+      default_llm: normalize_llm_reference(fetch_attr(profile, :default_llm)),
       default_provider: normalize_optional_string(fetch_attr(profile, :default_provider)),
       default_model: normalize_optional_string(fetch_attr(profile, :default_model)),
       enabled: normalize_enabled(fetch_attr(profile, :enabled)),
@@ -64,6 +66,7 @@ defmodule Prehen.UserConfig do
       label: nil,
       description: nil,
       runtime: nil,
+      default_llm: nil,
       default_provider: nil,
       default_model: nil,
       enabled: true,
@@ -138,6 +141,19 @@ defmodule Prehen.UserConfig do
 
   defp normalize_runtime_args(values) when is_list(values), do: Enum.map(values, &to_string/1)
   defp normalize_runtime_args(_values), do: nil
+
+  defp normalize_llm_reference(value) when is_map(value) do
+    provider = normalize_optional_string(fetch_attr(value, :provider))
+    model = normalize_optional_string(fetch_attr(value, :model))
+
+    if provider && model do
+      %{"provider" => provider, "model" => model}
+    else
+      nil
+    end
+  end
+
+  defp normalize_llm_reference(_value), do: nil
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)

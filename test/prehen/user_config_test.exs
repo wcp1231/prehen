@@ -17,7 +17,7 @@ defmodule Prehen.UserConfigTest do
     :ok
   end
 
-  test "loads profiles providers and channels from config.yaml" do
+  test "loads profiles providers llm_routes and channels from config.yaml" do
     root =
       Path.join(System.tmp_dir!(), "prehen_user_config_#{System.unique_integer([:positive])}")
 
@@ -29,12 +29,23 @@ defmodule Prehen.UserConfigTest do
         label: Coder
         description: Writes and reviews code
         runtime: pi
+        default_llm:
+          provider: prehen
+          model: coder_default
         default_provider: github-copilot
         default_model: gpt-5.4-mini
         enabled: true
     providers:
       github-copilot:
         type: openai_compatible
+    llm_routes:
+      coder_default:
+        primary:
+          provider: github-copilot
+          model: gpt-5.4-mini
+        fallbacks:
+          - provider: github-copilot
+            model: gpt-5.4-mini-legacy
     channels:
       web:
         enabled: true
@@ -55,13 +66,22 @@ defmodule Prehen.UserConfigTest do
                  label: "Coder",
                  description: "Writes and reviews code",
                  runtime: "pi",
+                 default_llm: %{"provider" => "prehen", "model" => "coder_default"},
                  default_provider: "github-copilot",
-                  default_model: "gpt-5.4-mini",
+                 default_model: "gpt-5.4-mini",
                  enabled: true,
                  mounts: []
                }
              ],
              providers: %{"github-copilot" => %{"type" => "openai_compatible"}},
+             llm_routes: %{
+               "coder_default" => %{
+                 "primary" => %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"},
+                 "fallbacks" => [
+                   %{"provider" => "github-copilot", "model" => "gpt-5.4-mini-legacy"}
+                 ]
+               }
+             },
              channels: %{"web" => %{"enabled" => true}},
              mounts: %{},
              runtimes: %{
@@ -103,14 +123,16 @@ defmodule Prehen.UserConfigTest do
                  label: "Reviewer",
                  description: nil,
                  runtime: "pi",
+                 default_llm: nil,
                  default_provider: "github-copilot",
-                  default_model: "gpt-5.4-mini",
+                 default_model: "gpt-5.4-mini",
                  enabled: false,
                  mounts: []
                }
              ],
              mounts: %{},
              providers: %{},
+             llm_routes: %{},
              channels: %{},
              runtimes: %{}
            }
