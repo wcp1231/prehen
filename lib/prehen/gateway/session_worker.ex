@@ -84,7 +84,8 @@ defmodule Prehen.Gateway.SessionWorker do
            SessionAuth.issue(
              gateway_session_id,
              session_config.profile_name,
-             capabilities: mcp_capabilities()
+             capabilities: mcp_capabilities(),
+             mount_table: session_config.mount_table
            ) do
       case wrapper_module.open_session(
              wrapper,
@@ -133,7 +134,8 @@ defmodule Prehen.Gateway.SessionWorker do
                mcp_context: %{
                  session_id: gateway_session_id,
                  profile_id: session_config.profile_name,
-                 capabilities: mcp_capabilities()
+                 capabilities: mcp_capabilities(),
+                 mount_table: session_config.mount_table
                }
              }}
           else
@@ -419,7 +421,12 @@ defmodule Prehen.Gateway.SessionWorker do
 
   defp fetch_agent_session_id(_opened), do: {:error, :missing_agent_session_id}
 
-  defp open_session_attrs(%SessionConfig{} = session_config, gateway_session_id, mcp_url, mcp_token) do
+  defp open_session_attrs(
+         %SessionConfig{} = session_config,
+         gateway_session_id,
+         mcp_url,
+         mcp_token
+       ) do
     %{
       gateway_session_id: gateway_session_id,
       agent: session_config.profile_name,
@@ -476,8 +483,16 @@ defmodule Prehen.Gateway.SessionWorker do
   end
 
   defp mcp_capabilities do
-    ["skills.search", "skills.load"]
-    |> Enum.sort()
+    [
+      "fs.edit",
+      "fs.find",
+      "fs.grep",
+      "fs.ls",
+      "fs.read",
+      "fs.write",
+      "skills.load",
+      "skills.search"
+    ]
   end
 
   defp mcp_url do

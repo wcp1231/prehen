@@ -79,6 +79,7 @@ defmodule Prehen.Client.SurfaceTest do
           Map.get(attrs, :workspace) || Map.get(attrs, "workspace") || session_config.workspace,
         prompt_profile: session_config.prompt_profile,
         profile_dir: Map.get(session_config, :profile_dir),
+        mount_table: Map.get(session_config, :mount_table),
         system_prompt: Map.get(session_config, :system_prompt),
         prompt: Map.get(attrs, :prompt) || Map.get(attrs, "prompt")
       }
@@ -177,13 +178,24 @@ defmodule Prehen.Client.SurfaceTest do
     def stop(wrapper), do: GenServer.stop(wrapper)
 
     @impl true
-    def init(_opts) do
-      {:ok, %{gateway_session_id: nil, queue: :queue.new(), recv_from: nil}}
+    def init(opts) do
+      {:ok,
+       %{
+         gateway_session_id: nil,
+         queue: :queue.new(),
+         recv_from: nil,
+         session_config: Keyword.get(opts, :session_config),
+         test_pid: Keyword.get(opts, :test_pid)
+       }}
     end
 
     @impl true
     def handle_call({:open_session, attrs}, _from, state) do
       gateway_session_id = Map.fetch!(attrs, :gateway_session_id)
+
+      if is_pid(state.test_pid) do
+        send(state.test_pid, {:wrapper_opened, opened_payload(state.session_config, attrs)})
+      end
 
       {:reply, {:ok, %{agent_session_id: "agent_#{gateway_session_id}"}},
        %{state | gateway_session_id: gateway_session_id}}
@@ -230,6 +242,21 @@ defmodule Prehen.Client.SurfaceTest do
     end
 
     defp enqueue(state, frame), do: %{state | queue: :queue.in(frame, state.queue)}
+
+    defp opened_payload(session_config, attrs) do
+      %{
+        profile_name: session_config.profile_name,
+        provider: session_config.provider,
+        model: session_config.model,
+        workspace:
+          Map.get(attrs, :workspace) || Map.get(attrs, "workspace") || session_config.workspace,
+        prompt_profile: session_config.prompt_profile,
+        profile_dir: Map.get(session_config, :profile_dir),
+        mount_table: Map.get(session_config, :mount_table),
+        system_prompt: Map.get(session_config, :system_prompt),
+        prompt: Map.get(attrs, :prompt) || Map.get(attrs, "prompt")
+      }
+    end
   end
 
   alias Prehen.Agents.Implementation
@@ -237,6 +264,7 @@ defmodule Prehen.Client.SurfaceTest do
   alias Prehen.Client.Surface
   alias Prehen.Gateway.Router
   alias Prehen.Gateway.SessionRegistry
+  alias Prehen.MCP.SessionAuth
   alias Prehen.TestSupport.PiAgentFixture
 
   setup_all do
@@ -250,6 +278,18 @@ defmodule Prehen.Client.SurfaceTest do
     previous_prehen_home = System.get_env("PREHEN_HOME")
 
     System.put_env("PREHEN_HOME", prehen_home)
+
+    write_config!(prehen_home, """
+    mounts:
+      repo_main:
+        type: local
+        source: /tmp/repo_main
+        access: read_write
+    profiles: []
+    providers: {}
+    channels: {}
+    """)
+
     write_profile_home!(prehen_home, "coder")
     write_profile_home!(prehen_home, "inspecting")
     write_profile_home!(prehen_home, "correlated_agent")
@@ -286,10 +326,34 @@ defmodule Prehen.Client.SurfaceTest do
     assert :ok = Surface.stop_session(gateway_session_id)
   end
 
+  test "SessionAuth.issue/3 defaults to the expanded Task 6 MCP capabilities" do
+    assert {:ok, token} = SessionAuth.issue("gw_default_caps", "coder")
+    on_exit(fn -> SessionAuth.invalidate(token) end)
+
+    assert {:ok,
+            %{
+              session_id: "gw_default_caps",
+              profile_id: "coder",
+              capabilities: capabilities,
+              mount_table: nil
+            }} = SessionAuth.lookup(token)
+
+    assert capabilities == expected_mcp_capabilities()
+  end
+
   test "create_session resolves provider model prompt and workspace before wrapper startup", %{
     prehen_home: prehen_home
   } do
     expected_workspace = profile_workspace(prehen_home, "inspecting")
+
+    user_config = %{
+      profiles: [],
+      mounts: %{
+        "repo_main" => %{type: "local", source: "/tmp/repo_main", access: "read_write"}
+      },
+      providers: %{},
+      channels: %{}
+    }
 
     assert {:ok, %{session_id: session_id, agent: "inspecting"}} =
              Surface.create_session(
@@ -297,6 +361,7 @@ defmodule Prehen.Client.SurfaceTest do
                provider: "anthropic",
                model: "claude-sonnet",
                prehen_home: prehen_home,
+               user_config: user_config,
                test_pid: self()
              )
 
@@ -308,6 +373,7 @@ defmodule Prehen.Client.SurfaceTest do
                       workspace: ^expected_workspace,
                       prompt_profile: "coder_default",
                       profile_dir: ^expected_workspace,
+                      mount_table: mount_table,
                       system_prompt: system_prompt,
                       prompt: %{
                         prompt_profile: "coder_default",
@@ -326,15 +392,74 @@ defmodule Prehen.Client.SurfaceTest do
                       }
                     }}
 
-    assert Enum.sort(skills) == ["skills.load", "skills.search"]
+    assert mount_table.cwd == "/workspace"
+    assert mount_table.home == "/home/user"
+    assert mount_table.tmp_dir == "/tmp"
+    assert mount_table.mounts["/workspace"].source == expected_workspace
+    assert mount_table.mounts["/mounts/repo_main"].source == "/tmp/repo_main"
+    assert mount_table.mounts["/mounts/notes"].source == "/tmp/notes"
+
+    assert Enum.sort(skills) == expected_mcp_capabilities()
 
     assert system_prompt =~ "SOUL for inspecting."
     assert system_prompt =~ "AGENTS for inspecting."
     assert system_prompt =~ "workspace: #{expected_workspace}"
+    assert system_prompt =~ "fs.edit"
+    assert system_prompt =~ "fs.find"
+    assert system_prompt =~ "fs.grep"
+    assert system_prompt =~ "fs.ls"
+    assert system_prompt =~ "fs.read"
+    assert system_prompt =~ "fs.write"
     assert system_prompt =~ "skills.search"
     assert system_prompt =~ "skills.load"
 
     assert is_binary(session_id)
+    assert :ok = Surface.stop_session(session_id)
+  end
+
+  test "create_session uses one config-backed profile snapshot for defaults and mounts", %{
+    prehen_home: prehen_home
+  } do
+    user_config = %{
+      profiles: [
+        %{
+          id: "inspecting",
+          label: "Inspecting From Config",
+          runtime: "pi",
+          default_provider: "anthropic",
+          default_model: "claude-3-7-sonnet",
+          mounts: [
+            %{ref: "repo_main", target: "/mounts/from_config"}
+          ]
+        }
+      ],
+      mounts: %{
+        "repo_main" => %{type: "local", source: "/tmp/repo_from_config", access: "read_write"}
+      },
+      providers: %{},
+      channels: %{}
+    }
+
+    assert {:ok, %{session_id: session_id, agent: "inspecting"}} =
+             Surface.create_session(
+               agent: "inspecting",
+               prehen_home: prehen_home,
+               user_config: user_config,
+               test_pid: self()
+             )
+
+    assert_receive {:wrapper_opened,
+                    %{
+                      profile_name: "inspecting",
+                      provider: "anthropic",
+                      model: "claude-3-7-sonnet",
+                      prompt_profile: "inspecting_default",
+                      mount_table: mount_table
+                    }}
+
+    assert mount_table.mounts["/mounts/from_config"].source == "/tmp/repo_from_config"
+    refute Map.has_key?(mount_table.mounts, "/mounts/notes")
+
     assert :ok = Surface.stop_session(session_id)
   end
 
@@ -344,7 +469,11 @@ defmodule Prehen.Client.SurfaceTest do
     expected_workspace = profile_workspace(prehen_home, "inspecting")
 
     assert {:ok, %{session_id: session_id, agent: "inspecting"}} =
-             Surface.create_session(agent: "inspecting", prehen_home: prehen_home, test_pid: self())
+             Surface.create_session(
+               agent: "inspecting",
+               prehen_home: prehen_home,
+               test_pid: self()
+             )
 
     assert_receive {:wrapper_opened,
                     %{
@@ -466,6 +595,44 @@ defmodule Prehen.Client.SurfaceTest do
              "match:#{result.request_id}"
   end
 
+  test "run/2 builds the frozen mount table from one config snapshot", %{
+    prehen_home: prehen_home
+  } do
+    config_path = Path.join(prehen_home, "config.yaml")
+    soul_path = Path.join(profile_workspace(prehen_home, "correlated_agent"), "SOUL.md")
+
+    write_config!(prehen_home, mount_config_yaml("/tmp/config_snapshot_a"))
+    File.rm!(soul_path)
+    assert {"", 0} = System.cmd("mkfifo", [soul_path])
+
+    writer =
+      spawn(fn ->
+        {:ok, fifo} = File.open(soul_path, [:write])
+        File.write!(config_path, mount_config_yaml("/tmp/config_snapshot_b"))
+        IO.binwrite(fifo, "SOUL for correlated_agent.\n")
+        File.close(fifo)
+      end)
+
+    on_exit(fn ->
+      if Process.alive?(writer) do
+        Process.exit(writer, :kill)
+      end
+    end)
+
+    assert {:ok, result} =
+             Surface.run("do task",
+               agent: "correlated_agent",
+               prehen_home: prehen_home,
+               test_pid: self(),
+               timeout_ms: 1_000
+             )
+
+    assert result.answer == "match:#{result.request_id}"
+
+    assert_receive {:wrapper_opened, %{mount_table: mount_table}}, 1_000
+    assert mount_table.mounts["/mounts/repo_main"].source == "/tmp/config_snapshot_a"
+  end
+
   test "run/2 returns a structured error when attaching a missing gateway session" do
     assert {:error, %{type: :runtime_failed, reason: {:gateway_session_not_found, "missing"}}} =
              Surface.run("do task", session_id: "missing", timeout_ms: 100)
@@ -474,12 +641,7 @@ defmodule Prehen.Client.SurfaceTest do
   defp registry_state do
     profiles = [
       PiAgentFixture.profile("coder"),
-      PiAgentFixture.profile("inspecting",
-        label: "Inspecting",
-        description: "Inspecting profile",
-        implementation: "inspecting_impl",
-        prompt_profile: "coder_default"
-      ),
+      inspecting_profile(),
       PiAgentFixture.profile("correlated_agent",
         label: "Correlated Agent",
         description: "correlated_agent profile",
@@ -523,6 +685,11 @@ defmodule Prehen.Client.SurfaceTest do
     File.write!(Path.join(profile_dir, "AGENTS.md"), "AGENTS for #{profile_name}.\n")
   end
 
+  defp write_config!(prehen_home, contents) do
+    File.mkdir_p!(prehen_home)
+    File.write!(Path.join(prehen_home, "config.yaml"), contents)
+  end
+
   defp profile_workspace(prehen_home, profile_name) do
     Path.join([prehen_home, "profiles", profile_name])
   end
@@ -536,4 +703,51 @@ defmodule Prehen.Client.SurfaceTest do
 
   defp restore_prehen_home(nil), do: System.delete_env("PREHEN_HOME")
   defp restore_prehen_home(value), do: System.put_env("PREHEN_HOME", value)
+
+  defp mount_config_yaml(source) do
+    """
+    mounts:
+      repo_main:
+        type: local
+        source: #{source}
+        access: read_write
+    profiles: []
+    providers: {}
+    channels: {}
+    """
+  end
+
+  defp inspecting_profile do
+    PiAgentFixture.profile("inspecting",
+      label: "Inspecting",
+      description: "Inspecting profile",
+      implementation: "inspecting_impl",
+      prompt_profile: "coder_default"
+    )
+    |> Map.put(:metadata, %{
+      mounts: [
+        %{ref: "repo_main", target: "/mounts/repo_main"},
+        %{
+          id: "notes",
+          type: "local",
+          source: "/tmp/notes",
+          target: "/mounts/notes",
+          access: "read_write"
+        }
+      ]
+    })
+  end
+
+  defp expected_mcp_capabilities do
+    [
+      "fs.edit",
+      "fs.find",
+      "fs.grep",
+      "fs.ls",
+      "fs.read",
+      "fs.write",
+      "skills.load",
+      "skills.search"
+    ]
+  end
 end

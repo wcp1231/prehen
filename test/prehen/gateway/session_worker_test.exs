@@ -9,6 +9,7 @@ defmodule Prehen.Gateway.SessionWorkerTest do
   alias Prehen.Gateway.SessionWorker
   alias Prehen.MCP.SessionAuth
   alias Prehen.TestSupport.PiAgentFixture
+  alias Prehen.VFS.MountTable
 
   defmodule BrokenOpenWrapper do
     use GenServer
@@ -247,12 +248,21 @@ defmodule Prehen.Gateway.SessionWorkerTest do
     assert {:error, :not_found} = SessionRegistry.fetch_worker("gw_stop")
   end
 
-  test "session lifecycle recovers MCP auth after auth server restart and tears it down on stop", %{
-    workspace: workspace
-  } do
+  test "session lifecycle recovers MCP auth after auth server restart and tears it down on stop",
+       %{
+         workspace: workspace
+       } do
+    mount_table = mount_table_for(workspace)
+
     assert {:ok, %{worker_pid: pid, gateway_session_id: "gw_mcp"}} =
              SessionWorker.start_session(
-               session_config(workspace),
+               session_config(
+                 workspace,
+                 mount_table: mount_table,
+                 cwd: mount_table.cwd,
+                 home: mount_table.home,
+                 tmp_dir: mount_table.tmp_dir
+               ),
                gateway_session_id: "gw_mcp",
                test_pid: self()
              )
@@ -260,10 +270,16 @@ defmodule Prehen.Gateway.SessionWorkerTest do
     state = :sys.get_state(pid)
     token = Map.fetch!(state, :mcp_token)
 
-    assert {:ok, %{session_id: "gw_mcp", profile_id: "coder", capabilities: capabilities}} =
+    assert {:ok,
+            %{
+              session_id: "gw_mcp",
+              profile_id: "coder",
+              capabilities: capabilities,
+              mount_table: ^mount_table
+            }} =
              SessionAuth.lookup(token)
 
-    assert Enum.sort(capabilities) == ["skills.load", "skills.search"]
+    assert capabilities == expected_mcp_capabilities()
 
     auth_pid = Process.whereis(SessionAuth)
     auth_ref = Process.monitor(auth_pid)
@@ -281,10 +297,16 @@ defmodule Prehen.Gateway.SessionWorkerTest do
 
     assert Process.alive?(restarted_auth_pid)
 
-    assert {:ok, %{session_id: "gw_mcp", profile_id: "coder", capabilities: recovered_capabilities}} =
+    assert {:ok,
+            %{
+              session_id: "gw_mcp",
+              profile_id: "coder",
+              capabilities: recovered_capabilities,
+              mount_table: ^mount_table
+            }} =
              SessionAuth.lookup(token)
 
-    assert Enum.sort(recovered_capabilities) == ["skills.load", "skills.search"]
+    assert recovered_capabilities == expected_mcp_capabilities()
 
     monitor_ref = Process.monitor(pid)
     assert :ok = DynamicSupervisor.terminate_child(Prehen.Gateway.SessionWorkerSupervisor, pid)
@@ -293,7 +315,46 @@ defmodule Prehen.Gateway.SessionWorkerTest do
     assert {:error, :not_found} = SessionAuth.lookup(token)
   end
 
-  test "passes session-scoped MCP metadata into wrapper open_session attrs", %{workspace: workspace} do
+  test "mcp_context exposes the frozen mount table from session config", %{workspace: workspace} do
+    mount_table = mount_table_for(workspace)
+
+    assert {:ok, %{worker_pid: pid, gateway_session_id: "gw_context"}} =
+             SessionWorker.start_session(
+               session_config(
+                 workspace,
+                 mount_table: mount_table,
+                 cwd: mount_table.cwd,
+                 home: mount_table.home,
+                 tmp_dir: mount_table.tmp_dir
+               ),
+               gateway_session_id: "gw_context",
+               test_pid: self()
+             )
+
+    on_exit(fn ->
+      if Process.alive?(pid) do
+        DynamicSupervisor.terminate_child(Prehen.Gateway.SessionWorkerSupervisor, pid)
+      end
+    end)
+
+    assert {:ok,
+            %{
+              token: token,
+              context: %{
+                session_id: "gw_context",
+                profile_id: "coder",
+                capabilities: capabilities,
+                mount_table: ^mount_table
+              }
+            }} = SessionWorker.mcp_context(pid)
+
+    assert is_binary(token) and token != ""
+    assert capabilities == expected_mcp_capabilities()
+  end
+
+  test "passes session-scoped MCP metadata into wrapper open_session attrs", %{
+    workspace: workspace
+  } do
     assert {:ok, %{worker_pid: pid, gateway_session_id: "gw_capture"}} =
              SessionWorker.start_session(
                session_config(
@@ -359,4 +420,39 @@ defmodule Prehen.Gateway.SessionWorkerTest do
   end
 
   defp wait_until(_fun, 0), do: {:error, :timeout}
+
+  defp mount_table_for(workspace) do
+    assert {:ok, mount_table} =
+             MountTable.build(
+               %{
+                 id: "coder",
+                 workspace_dir: workspace,
+                 mounts: [
+                   %{
+                     id: "notes",
+                     type: "local",
+                     source: "/tmp/notes",
+                     target: "/mounts/notes",
+                     access: "read_write"
+                   }
+                 ]
+               },
+               %{}
+             )
+
+    mount_table
+  end
+
+  defp expected_mcp_capabilities do
+    [
+      "fs.edit",
+      "fs.find",
+      "fs.grep",
+      "fs.ls",
+      "fs.read",
+      "fs.write",
+      "skills.load",
+      "skills.search"
+    ]
+  end
 end

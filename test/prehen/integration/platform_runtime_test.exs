@@ -5,6 +5,8 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
 
   alias Prehen.Client.Surface
   alias Prehen.Gateway.InboxProjection
+  alias Prehen.Gateway.SessionWorker
+  alias Prehen.MCP.SessionAuth
   alias Prehen.TestSupport.PiAgentFixture
 
   @endpoint PrehenWeb.Endpoint
@@ -203,6 +205,52 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
            ]
   end
 
+  test "session startup freezes configured mounts into MCP auth context", %{
+    prehen_home: prehen_home
+  } do
+    original =
+      set_registry(
+        [coder_profile_with_mounts()],
+        [coder_implementation()]
+      )
+
+    on_exit(fn -> PiAgentFixture.restore_registry!(original) end)
+
+    write_config!(prehen_home, """
+    mounts:
+      repo_main:
+        type: local
+        source: /tmp/runtime_repo_main
+        access: read_write
+    profiles: []
+    providers: {}
+    channels: {}
+    """)
+
+    conn = post(build_conn(), "/sessions", %{"agent" => "coder"})
+    assert %{"session_id" => session_id} = json_response(conn, 201)
+
+    on_exit(fn -> Surface.stop_session(session_id) end)
+
+    assert {:ok, worker_pid} = Prehen.Gateway.SessionRegistry.fetch_worker(session_id)
+
+    assert {:ok, %{token: token, context: context}} = SessionWorker.mcp_context(worker_pid)
+    assert is_binary(token) and token != ""
+    assert context.session_id == session_id
+    assert context.profile_id == "coder"
+    assert context.capabilities == expected_mcp_capabilities()
+
+    assert context.mount_table.mounts["/workspace"].source ==
+             profile_workspace(prehen_home, "coder")
+
+    assert context.mount_table.mounts["/mounts/repo_main"].source == "/tmp/runtime_repo_main"
+    assert context.mount_table.mounts["/mounts/notes"].source == "/tmp/runtime_notes"
+
+    assert {:ok, auth_context} = SessionAuth.lookup(token)
+    assert auth_context.mount_table == context.mount_table
+    assert auth_context.capabilities == expected_mcp_capabilities()
+  end
+
   defp wait_until(fun, attempts \\ 20)
 
   defp wait_until(fun, attempts) when attempts > 0 do
@@ -236,6 +284,11 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     Path.join([prehen_home, "profiles", profile_name])
   end
 
+  defp write_config!(prehen_home, contents) do
+    File.mkdir_p!(prehen_home)
+    File.write!(Path.join(prehen_home, "config.yaml"), contents)
+  end
+
   defp tmp_prehen_home(label) do
     Path.join(
       System.tmp_dir!(),
@@ -245,4 +298,33 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
 
   defp restore_prehen_home(nil), do: System.delete_env("PREHEN_HOME")
   defp restore_prehen_home(value), do: System.put_env("PREHEN_HOME", value)
+
+  defp coder_profile_with_mounts do
+    coder_profile()
+    |> Map.put(:metadata, %{
+      mounts: [
+        %{ref: "repo_main", target: "/mounts/repo_main"},
+        %{
+          id: "notes",
+          type: "local",
+          source: "/tmp/runtime_notes",
+          target: "/mounts/notes",
+          access: "read_write"
+        }
+      ]
+    })
+  end
+
+  defp expected_mcp_capabilities do
+    [
+      "fs.edit",
+      "fs.find",
+      "fs.grep",
+      "fs.ls",
+      "fs.read",
+      "fs.write",
+      "skills.load",
+      "skills.search"
+    ]
+  end
 end

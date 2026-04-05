@@ -24,6 +24,7 @@ defmodule Prehen.Client.Surface do
   alias Prehen.Gateway.SessionWorker
   alias Prehen.ProfileEnvironment
   alias Prehen.PromptBuilder
+  alias Prehen.VFS.MountTable
 
   @doc """
   创建会话并返回客户端需要的最小标识信息。
@@ -31,8 +32,10 @@ defmodule Prehen.Client.Surface do
   """
   @spec create_session(keyword()) :: {:ok, map()} | {:error, map()}
   def create_session(opts \\ []) do
-    with {:ok, profile} <- Router.select_agent(opts),
-         {:ok, session_config} <- resolve_session_config(profile, opts),
+    config = Config.load(opts)
+
+    with {:ok, profile} <- resolve_profile_snapshot(config, opts),
+         {:ok, session_config} <- resolve_session_config(profile, config, opts),
          {:ok, session} <- SessionWorker.start_session(session_config, opts) do
       {:ok,
        %{
@@ -286,11 +289,12 @@ defmodule Prehen.Client.Surface do
 
   defp normalize_session_id(session_id), do: to_string(session_id)
 
-  defp resolve_session_config(%Profile{} = profile, opts) do
+  defp resolve_session_config(%Profile{} = profile, config, opts) do
     with :ok <- reject_workspace_override(opts),
          {:ok, profile_environment} <-
            ProfileEnvironment.load(profile, prehen_home: Keyword.get(opts, :prehen_home)),
-         {:ok, implementation} <- implementation_from_profile(profile) do
+         {:ok, implementation} <- implementation_from_profile(profile),
+         {:ok, mount_table} <- build_mount_table(profile, profile_environment, config) do
       provider =
         normalize_optional_string(Keyword.get(opts, :provider)) || profile.default_provider
 
@@ -314,11 +318,51 @@ defmodule Prehen.Client.Surface do
          prompt_profile: prompt_profile,
          workspace_policy: profile.workspace_policy,
          implementation: implementation,
+         mount_table: mount_table,
+         cwd: mount_table.cwd,
+         home: mount_table.home,
+         tmp_dir: mount_table.tmp_dir,
          workspace: profile_environment.workspace_dir,
          profile_dir: profile_environment.profile_dir,
          system_prompt: system_prompt
        }}
     end
+  end
+
+  defp resolve_profile_snapshot(config, opts) when is_map(config) do
+    with {:ok, live_profile} <- Router.select_agent(opts) do
+      {:ok, merge_profile_override(live_profile, config_profile_override(config, live_profile.name))}
+    end
+  end
+
+  defp config_profile_override(config, profile_name) when is_map(config) and is_binary(profile_name) do
+    config
+    |> Map.get(:agent_profiles, [])
+    |> Enum.find(fn
+      %Profile{name: ^profile_name} -> true
+      _profile -> false
+    end)
+  end
+
+  defp merge_profile_override(%Profile{} = live_profile, nil), do: live_profile
+
+  defp merge_profile_override(%Profile{} = live_profile, %Profile{} = override) do
+    %Profile{
+      live_profile
+      | label: override.label || live_profile.label,
+        description: override.description || live_profile.description,
+        implementation: override.implementation || live_profile.implementation,
+        default_provider: override.default_provider || live_profile.default_provider,
+        default_model: override.default_model || live_profile.default_model,
+        prompt_profile: override.prompt_profile || live_profile.prompt_profile,
+        workspace_policy: override.workspace_policy || live_profile.workspace_policy,
+        command: normalize_override_command(override.command, live_profile.command),
+        args: normalize_override_args(override.command, override.args, live_profile.args),
+        env: normalize_override_env(override.command, override.env, live_profile.env),
+        transport: normalize_override_transport(override.transport, live_profile.transport),
+        wrapper: override.wrapper || live_profile.wrapper,
+        metadata: Map.merge(live_profile.metadata || %{}, override.metadata || %{})
+    }
   end
 
   defp reject_workspace_override(opts) do
@@ -360,6 +404,25 @@ defmodule Prehen.Client.Surface do
   defp normalize_env(env) when is_map(env), do: env
   defp normalize_env(_env), do: %{}
 
+  defp normalize_override_command(command, _fallback) when is_binary(command), do: command
+  defp normalize_override_command([command | _rest] = argv, _fallback) when is_binary(command), do: argv
+  defp normalize_override_command(_command, fallback), do: fallback
+
+  defp normalize_override_args(command, args, _fallback)
+       when (is_binary(command) or is_list(command)) and is_list(args),
+       do: args
+
+  defp normalize_override_args(_command, _args, fallback), do: fallback
+
+  defp normalize_override_env(command, env, _fallback)
+       when (is_binary(command) or is_list(command)) and is_map(env),
+       do: env
+
+  defp normalize_override_env(_command, _env, fallback), do: fallback
+
+  defp normalize_override_transport(nil, fallback), do: fallback
+  defp normalize_override_transport(transport, _fallback), do: transport
+
   defp normalize_optional_string(value) when is_binary(value) do
     case String.trim(value) do
       "" -> nil
@@ -369,8 +432,35 @@ defmodule Prehen.Client.Surface do
 
   defp normalize_optional_string(_value), do: nil
 
+  defp build_mount_table(%Profile{} = profile, profile_environment, config) when is_map(config) do
+    profile_mounts = Profile.mounts(profile)
+    global_mounts = Map.get(config, :mounts, %{})
+
+    MountTable.build(
+      %{
+        id: Profile.id(profile),
+        workspace_dir: profile_environment.workspace_dir,
+        mounts: profile_mounts
+      },
+      global_mounts
+    )
+  end
+
   defp default_capabilities do
-    %{skills: ["skills.search", "skills.load"]}
+    %{skills: mcp_capabilities()}
+  end
+
+  defp mcp_capabilities do
+    [
+      "fs.edit",
+      "fs.find",
+      "fs.grep",
+      "fs.ls",
+      "fs.read",
+      "fs.write",
+      "skills.load",
+      "skills.search"
+    ]
   end
 
   defp error_payload(type, reason) do

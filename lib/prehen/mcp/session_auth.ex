@@ -6,12 +6,22 @@ defmodule Prehen.MCP.SessionAuth do
   alias Prehen.Gateway.SessionRegistry
   alias Prehen.Gateway.SessionWorker
 
-  @default_capabilities ["skills.search", "skills.load"]
+  @default_capabilities [
+    "fs.edit",
+    "fs.find",
+    "fs.grep",
+    "fs.ls",
+    "fs.read",
+    "fs.write",
+    "skills.load",
+    "skills.search"
+  ]
 
   @type context :: %{
-          session_id: String.t(),
-          profile_id: String.t(),
-          capabilities: [String.t()]
+          required(:session_id) => String.t(),
+          required(:profile_id) => String.t(),
+          required(:capabilities) => [String.t()],
+          optional(:mount_table) => map() | struct() | nil
         }
 
   def start_link(opts \\ []) do
@@ -21,13 +31,16 @@ defmodule Prehen.MCP.SessionAuth do
 
   @spec issue(String.t(), String.t(), keyword()) :: {:ok, String.t()}
   def issue(session_id, profile_id, opts \\ [])
-      when is_binary(session_id) and session_id != "" and is_binary(profile_id) and profile_id != "" do
+      when is_binary(session_id) and session_id != "" and is_binary(profile_id) and
+             profile_id != "" do
     capabilities =
       opts
       |> Keyword.get(:capabilities, @default_capabilities)
       |> normalize_capabilities()
 
-    GenServer.call(__MODULE__, {:issue, session_id, profile_id, capabilities})
+    mount_table = Keyword.get(opts, :mount_table)
+
+    GenServer.call(__MODULE__, {:issue, session_id, profile_id, capabilities, mount_table})
   end
 
   @spec lookup(String.t()) :: {:ok, context()} | {:error, :not_found}
@@ -52,9 +65,15 @@ defmodule Prehen.MCP.SessionAuth do
   def init(state), do: {:ok, state}
 
   @impl true
-  def handle_call({:issue, session_id, profile_id, capabilities}, _from, state) do
+  def handle_call({:issue, session_id, profile_id, capabilities, mount_table}, _from, state) do
     token = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
-    context = %{session_id: session_id, profile_id: profile_id, capabilities: capabilities}
+
+    context = %{
+      session_id: session_id,
+      profile_id: profile_id,
+      capabilities: capabilities,
+      mount_table: mount_table
+    }
 
     {:reply, {:ok, token}, Map.put(state, token, context)}
   end

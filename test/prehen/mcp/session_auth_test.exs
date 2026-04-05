@@ -21,7 +21,17 @@ defmodule Prehen.MCP.SessionAuthTest do
             %{
               session_id: "gw_1",
               profile_id: "coder",
-              capabilities: ["skills.load", "skills.search"]
+              capabilities: [
+                "fs.edit",
+                "fs.find",
+                "fs.grep",
+                "fs.ls",
+                "fs.read",
+                "fs.write",
+                "skills.load",
+                "skills.search"
+              ],
+              mount_table: nil
             }} = SessionAuth.lookup(token)
     assert :ok = SessionAuth.invalidate(token)
     assert {:error, :not_found} = SessionAuth.lookup(token)
