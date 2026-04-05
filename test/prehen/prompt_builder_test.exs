@@ -16,7 +16,10 @@ defmodule Prehen.PromptBuilderTest do
       model: "gpt-5.4-mini"
     }
 
-    prompt = PromptBuilder.build(env, session, %{skills: ["skills.search", "skills.load"]})
+    prompt =
+      PromptBuilder.build(env, session, %{
+        skills: ["skills.search", "skills.load", "fs.ls", "fs.read"]
+      })
 
     assert prompt =~ "PREHEN GLOBAL"
     assert prompt =~ "SOUL"
@@ -27,6 +30,12 @@ defmodule Prehen.PromptBuilderTest do
     assert prompt =~ "workspace: /tmp/prehen/profiles/coder"
     assert prompt =~ "skills.search"
     assert prompt =~ "skills.load"
+    assert prompt =~ "fs.ls"
+    assert prompt =~ "fs.read"
+    assert prompt =~ "fs.edit"
+    assert prompt =~ "fs.write"
+    assert prompt =~ "Use `fs.ls` and `fs.read` before falling back to assumptions about files."
+    assert prompt =~ "Use `fs.edit` for targeted changes and `fs.write` for full-file creation or replacement when available."
     assert String.contains?(prompt, "PREHEN GLOBAL")
     assert String.contains?(prompt, "SOUL\n\nAGENTS")
 

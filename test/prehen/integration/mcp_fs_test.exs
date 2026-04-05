@@ -1,0 +1,139 @@
+defmodule Prehen.Integration.MCPFSTest do
+  use ExUnit.Case, async: false
+
+  import Phoenix.ConnTest
+  import Plug.Conn
+
+  alias Prehen.MCP.SessionAuth
+  alias Prehen.VFS.Mount
+  alias Prehen.VFS.MountTable
+
+  @endpoint PrehenWeb.Endpoint
+
+  setup do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_mcp_fs_http_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(Path.join([root, "lib"]))
+    File.write!(Path.join([root, "README.md"]), "# Hello from MCP\n")
+    File.write!(Path.join([root, "lib", "app.ex"]), "defmodule App do\nend\n")
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    table = %MountTable{
+      cwd: "/workspace",
+      mounts: %{
+        "/workspace" => %Mount{
+          id: "workspace",
+          type: :local,
+          target: "/workspace",
+          source: root,
+          access: :read_write
+        }
+      }
+    }
+
+    {:ok, table: table}
+  end
+
+  test "POST /mcp lists and calls filesystem tools for an authorized session", %{table: table} do
+    assert {:ok, token} = SessionAuth.issue("gw_fs", "coder", mount_table: table)
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "list-1",
+        "method" => "tools/list",
+        "params" => %{}
+      })
+
+    assert %{"jsonrpc" => "2.0", "id" => "list-1", "result" => %{"tools" => tools}} =
+             json_response(conn, 200)
+
+    assert Enum.any?(tools, &(&1["name"] == "fs.ls"))
+    assert Enum.any?(tools, &(&1["name"] == "fs.read"))
+    assert Enum.any?(tools, &(&1["name"] == "fs.find"))
+    assert Enum.any?(tools, &(&1["name"] == "fs.grep"))
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "ls-1",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => "fs.ls",
+          "arguments" => %{"path" => "/workspace"}
+        }
+      })
+
+    assert %{"jsonrpc" => "2.0", "id" => "ls-1", "result" => %{"entries" => entries}} =
+             json_response(conn, 200)
+
+    assert Enum.any?(entries, &(&1["name"] == "README.md" and &1["kind"] == "file"))
+    assert Enum.any?(entries, &(&1["name"] == "lib" and &1["kind"] == "dir"))
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "read-1",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => "fs.read",
+          "arguments" => %{"path" => "/workspace/README.md"}
+        }
+      })
+
+    assert %{
+             "jsonrpc" => "2.0",
+             "id" => "read-1",
+             "result" => %{"path" => "/workspace/README.md", "content" => content}
+           } = json_response(conn, 200)
+
+    assert content =~ "Hello from MCP"
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "find-1",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => "fs.find",
+          "arguments" => %{"path" => "/workspace", "pattern" => "**/*.ex"}
+        }
+      })
+
+    assert %{"jsonrpc" => "2.0", "id" => "find-1", "result" => %{"paths" => paths}} =
+             json_response(conn, 200)
+
+    assert paths == ["/workspace/lib/app.ex"]
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "grep-1",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => "fs.grep",
+          "arguments" => %{"path" => "/workspace", "pattern" => "defmodule"}
+        }
+      })
+
+    assert %{"jsonrpc" => "2.0", "id" => "grep-1", "result" => %{"matches" => matches}} =
+             json_response(conn, 200)
+
+    assert matches == [%{"path" => "/workspace/lib/app.ex", "line" => 1}]
+  end
+end

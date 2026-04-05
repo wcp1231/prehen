@@ -1,0 +1,107 @@
+defmodule Prehen.MCP.Tools.FSTest do
+  use ExUnit.Case, async: true
+
+  alias Prehen.MCP.ToolDispatch
+  alias Prehen.VFS.Mount
+  alias Prehen.VFS.MountTable
+
+  setup do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_mcp_fs_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(Path.join([root, "lib"]))
+    File.write!(Path.join([root, "README.md"]), "# Hello\n")
+    File.write!(Path.join([root, "lib", "app.ex"]), "defmodule App do\nend\n")
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    table = %MountTable{
+      cwd: "/workspace",
+      mounts: %{
+        "/workspace" => %Mount{
+          id: "workspace",
+          type: :local,
+          target: "/workspace",
+          source: root,
+          access: :read_write
+        }
+      }
+    }
+
+    {:ok, table: table}
+  end
+
+  test "dispatches read-only fs tools through ToolDispatch", %{table: table} do
+    context = %{mount_table: table, capabilities: ["fs.ls", "fs.read", "fs.find", "fs.grep"]}
+
+    assert {:ok, %{"tools" => tools}} = ToolDispatch.call(context, %{"method" => "tools/list"})
+    assert Enum.any?(tools, &(&1["name"] == "fs.ls"))
+    assert Enum.any?(tools, &(&1["name"] == "fs.read"))
+    assert Enum.any?(tools, &(&1["name"] == "fs.find"))
+    assert Enum.any?(tools, &(&1["name"] == "fs.grep"))
+
+    assert {:ok, %{"entries" => entries}} =
+             ToolDispatch.call(context, %{
+               "method" => "tools/call",
+               "params" => %{
+                 "name" => "fs.ls",
+                 "arguments" => %{"path" => "/workspace"}
+               }
+             })
+
+    assert Enum.any?(entries, &(&1["name"] == "README.md" and &1["kind"] == "file"))
+    assert Enum.any?(entries, &(&1["name"] == "lib" and &1["kind"] == "dir"))
+
+    assert {:ok, %{"path" => "/workspace/README.md", "content" => content}} =
+             ToolDispatch.call(context, %{
+               "method" => "tools/call",
+               "params" => %{
+                 "name" => "fs.read",
+                 "arguments" => %{"path" => "/workspace/README.md"}
+               }
+             })
+
+    assert content =~ "# Hello"
+
+    assert {:ok, %{"paths" => paths}} =
+             ToolDispatch.call(context, %{
+               "method" => "tools/call",
+               "params" => %{
+                 "name" => "fs.find",
+                 "arguments" => %{"path" => "/workspace", "pattern" => "**/*.ex"}
+               }
+             })
+
+    assert paths == ["/workspace/lib/app.ex"]
+
+    assert {:ok, %{"matches" => matches}} =
+             ToolDispatch.call(context, %{
+               "method" => "tools/call",
+               "params" => %{
+                 "name" => "fs.grep",
+                 "arguments" => %{"path" => "/workspace", "pattern" => "defmodule"}
+               }
+             })
+
+    assert matches == [%{"path" => "/workspace/lib/app.ex", "line" => 1}]
+  end
+
+  test "fs write and edit calls do not crash the dispatch layer", %{table: table} do
+    context = %{mount_table: table, capabilities: ["fs.write", "fs.edit"]}
+
+    assert {:error, :method_not_found} =
+             ToolDispatch.call(context, %{
+               "method" => "tools/call",
+               "params" => %{"name" => "fs.write", "arguments" => %{"path" => "/workspace/x"}}
+             })
+
+    assert {:error, :method_not_found} =
+             ToolDispatch.call(context, %{
+               "method" => "tools/call",
+               "params" => %{"name" => "fs.edit", "arguments" => %{"path" => "/workspace/x"}}
+             })
+  end
+end
