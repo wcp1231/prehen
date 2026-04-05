@@ -23,7 +23,8 @@ defmodule Prehen.Gateway.Supervisor do
   def registry_opts(opts) do
     [
       profiles: Keyword.get(opts, :agent_profiles, []),
-      implementations: Keyword.get(opts, :agent_implementations, [])
+      implementations: Keyword.get(opts, :agent_implementations, []),
+      prehen_home: Keyword.get(opts, :prehen_home)
     ]
   end
 end

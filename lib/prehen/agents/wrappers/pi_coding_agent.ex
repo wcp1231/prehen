@@ -647,7 +647,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
              close_stdin_after_bootstrap: true
            ) do
       try do
-        await_support_probe(host, %{buffer: "", header_seen_at: nil})
+        await_support_probe(host, %{buffer: "", stderr: "", header_seen_at: nil, auth_failed?: false})
       after
         maybe_stop_host(host)
       end
@@ -667,17 +667,17 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
             {:error, reason} -> {:error, reason}
           end
 
-        {:executable_host, ^host, {:stderr, _data}} ->
-          await_support_probe(host, probe_state)
+        {:executable_host, ^host, {:stderr, data}} ->
+          await_support_probe(host, consume_support_stderr(probe_state, data))
 
         {:executable_host, ^host, {:exit_status, 0}} ->
           if support_probe_header_seen?(probe_state), do: :ok, else: {:error, :contract_failed}
 
         {:executable_host, ^host, {:exit_status, _status}} ->
-          {:error, :contract_failed}
+          if support_probe_accepts_nonzero_exit?(probe_state), do: :ok, else: {:error, :contract_failed}
 
         {:executable_host, ^host, {:exit, _reason}} ->
-          {:error, :contract_failed}
+          if support_probe_accepts_nonzero_exit?(probe_state), do: :ok, else: {:error, :contract_failed}
       after
         support_probe_timeout_ms(probe_state) ->
           if support_probe_stable?(probe_state), do: :ok, else: {:error, :contract_failed}
@@ -696,6 +696,13 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
       end
     end)
   end
+
+  defp consume_support_stderr(probe_state, data) when is_binary(data) do
+    stderr = probe_state.stderr <> data
+    %{probe_state | stderr: stderr, auth_failed?: support_probe_auth_failure?(stderr)}
+  end
+
+  defp consume_support_stderr(probe_state, _data), do: probe_state
 
   defp consume_support_line(probe_state, line) do
     trimmed = String.trim(line)
@@ -754,6 +761,16 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
 
   defp support_probe_event_type?(<<"tool_execution_", _rest::binary>>), do: true
   defp support_probe_event_type?(_type), do: false
+
+  defp support_probe_accepts_nonzero_exit?(probe_state) do
+    support_probe_header_seen?(probe_state) and Map.get(probe_state, :auth_failed?, false)
+  end
+
+  defp support_probe_auth_failure?(stderr) when is_binary(stderr) do
+    String.contains?(stderr, "No API key found") or
+      String.contains?(stderr, "Use /login") or
+      String.contains?(stderr, "set an API key environment variable")
+  end
 
   defp support_probe_timeout_ms(%{header_seen_at: seen_at}) when is_integer(seen_at) do
     remaining = @support_check_grace_ms - (now_ms() - seen_at)

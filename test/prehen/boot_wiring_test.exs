@@ -30,7 +30,8 @@ defmodule Prehen.BootWiringTest do
 
     assert [
              agent_profiles: [%Profile{name: "coder"}],
-             agent_implementations: [%Implementation{name: "pi_coding_agent"}]
+             agent_implementations: [%Implementation{name: "pi_coding_agent"}],
+             prehen_home: _
            ] = Prehen.Application.gateway_opts(config)
   end
 
@@ -53,10 +54,11 @@ defmodule Prehen.BootWiringTest do
       wrapper: Prehen.Agents.Wrappers.PiCodingAgent
     }
 
-    assert [profiles: [^profile], implementations: [^implementation]] =
+    assert [profiles: [^profile], implementations: [^implementation], prehen_home: _] =
              Prehen.Gateway.Supervisor.registry_opts(
                agent_profiles: [profile],
-               agent_implementations: [implementation]
+               agent_implementations: [implementation],
+               prehen_home: "/tmp/prehen"
              )
   end
 end

@@ -826,6 +826,15 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     assert {:error, :contract_failed} = PiCodingAgent.support_check(session_config)
   end
 
+  test "support_check ignores provider auth failure after a valid session header" do
+    session_config =
+      session_config(tmp_workspace_path("support_check_auth_error"),
+        implementation: fake_pi_implementation(%{"FAKE_PI_MODE" => "auth_error_then_nonzero"})
+      )
+
+    assert :ok = PiCodingAgent.support_check(session_config)
+  end
+
   test "support_check rejects arbitrary JSON after the header" do
     session_config =
       session_config(tmp_workspace_path("support_check_unknown_event"),

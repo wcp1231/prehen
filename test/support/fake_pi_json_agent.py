@@ -20,6 +20,11 @@ def emit_raw(line):
     sys.stdout.flush()
 
 
+def emit_stderr(line):
+    sys.stderr.write(line)
+    sys.stderr.flush()
+
+
 def turn_text():
     args = sys.argv[1:]
     filtered = []
@@ -162,6 +167,11 @@ def main():
 
     if mode == "unknown_event_then_nonzero":
         emit({"foo": "bar"})
+        sys.exit(17)
+
+    if mode == "auth_error_then_nonzero":
+        emit_stderr("Error: No API key found for github-copilot.\n")
+        emit_stderr("Use /login or set an API key environment variable.\n")
         sys.exit(17)
 
     if mode == "malformed_after_header":

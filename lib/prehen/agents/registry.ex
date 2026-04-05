@@ -7,6 +7,10 @@ defmodule Prehen.Agents.Registry do
   alias Prehen.Agents.Implementation
   alias Prehen.Agents.Profile
   alias Prehen.Agents.SessionConfig
+  alias Prehen.ProfileEnvironment
+  alias Prehen.PromptBuilder
+
+  @default_capabilities %{skills: ["fs.edit", "fs.find", "fs.grep", "fs.ls", "fs.read", "fs.write", "skills.load", "skills.search"]}
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   def all, do: GenServer.call(__MODULE__, :all)
@@ -31,8 +35,9 @@ defmodule Prehen.Agents.Registry do
   def init(opts) do
     profiles = Keyword.get(opts, :profiles, [])
     implementations = Keyword.get(opts, :implementations, [])
+    prehen_home = Keyword.get(opts, :prehen_home)
 
-    {:ok, build_state(profiles, implementations)}
+    {:ok, build_state(profiles, implementations, prehen_home)}
   end
 
   @impl true
@@ -48,7 +53,7 @@ defmodule Prehen.Agents.Registry do
     {:reply, Map.fetch(state.implementations_by_name, to_string(name)), state}
   end
 
-  defp build_state(profiles, implementations) do
+  defp build_state(profiles, implementations, prehen_home) do
     implementations_by_name =
       Map.new(implementations, fn
         %Implementation{name: name} = implementation -> {name, implementation}
@@ -58,7 +63,7 @@ defmodule Prehen.Agents.Registry do
     supported_profiles =
       profiles
       |> Enum.reduce([], fn profile, acc ->
-        case supported_profile(profile, implementations_by_name) do
+        case supported_profile(profile, implementations_by_name, prehen_home) do
           {:ok, supported_profile} ->
             [supported_profile | acc]
 
@@ -80,16 +85,18 @@ defmodule Prehen.Agents.Registry do
     }
   end
 
-  defp supported_profile(%Profile{} = profile, implementations_by_name) do
+  defp supported_profile(%Profile{} = profile, implementations_by_name, prehen_home) do
     with {:ok, implementation} <- implementation_for_profile(profile, implementations_by_name),
          {:ok, wrapper} <- wrapper_module(implementation),
          :ok <- export_support_check(wrapper),
-         :ok <- wrapper.support_check(support_check_session_config(profile, implementation)) do
+         {:ok, session_config} <- support_check_session_config(profile, implementation, prehen_home),
+         :ok <- wrapper.support_check(session_config) do
       {:ok, profile}
     end
   end
 
-  defp supported_profile(_profile, _implementations_by_name), do: {:error, :invalid_profile}
+  defp supported_profile(_profile, _implementations_by_name, _prehen_home),
+    do: {:error, :invalid_profile}
 
   defp export_support_check(wrapper) do
     case Code.ensure_loaded(wrapper) do
@@ -133,20 +140,28 @@ defmodule Prehen.Agents.Registry do
 
   defp implementation_for_profile(_profile, _implementations_by_name), do: {:error, :not_found}
 
-  defp support_check_session_config(%Profile{} = profile, %Implementation{} = implementation) do
-    %SessionConfig{
-      profile_name: profile.name,
-      provider: profile.default_provider,
-      model: profile.default_model,
-      prompt_profile: profile.prompt_profile,
-      workspace_policy: profile.workspace_policy,
-      implementation: implementation,
-      workspace: support_check_workspace()
-    }
-  end
-
-  defp support_check_workspace do
-    System.tmp_dir() || File.cwd!()
+  defp support_check_session_config(%Profile{} = profile, %Implementation{} = implementation, prehen_home) do
+    with {:ok, profile_environment} <-
+           ProfileEnvironment.load(profile, prehen_home: prehen_home),
+         system_prompt <-
+           PromptBuilder.build(
+             profile_environment,
+             %{profile_name: profile.name, provider: profile.default_provider, model: profile.default_model},
+             @default_capabilities
+           ) do
+      {:ok,
+       %SessionConfig{
+         profile_name: profile.name,
+         provider: profile.default_provider,
+         model: profile.default_model,
+         prompt_profile: profile.prompt_profile,
+         workspace_policy: profile.workspace_policy,
+         implementation: implementation,
+         workspace: profile_environment.workspace_dir,
+         profile_dir: profile_environment.profile_dir,
+         system_prompt: system_prompt
+       }}
+    end
   end
 
   defp wrapper_module(%Implementation{wrapper: wrapper}), do: wrapper_module(%{wrapper: wrapper})

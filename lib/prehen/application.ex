@@ -42,7 +42,8 @@ defmodule Prehen.Application do
   def gateway_opts(config) when is_map(config) do
     [
       agent_profiles: Map.get(config, :agent_profiles, []),
-      agent_implementations: Map.get(config, :agent_implementations, [])
+      agent_implementations: Map.get(config, :agent_implementations, []),
+      prehen_home: Prehen.Home.root()
     ]
   end
 
