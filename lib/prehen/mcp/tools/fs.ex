@@ -15,11 +15,11 @@ defmodule Prehen.MCP.Tools.FS do
   @spec grep(map(), map()) :: {:ok, map()} | {:error, :method_not_found | :not_found}
   def grep(context, args), do: dispatch(context, args, :grep)
 
-  @spec write(map(), map()) :: {:error, :method_not_found}
-  def write(_context, _args), do: {:error, :method_not_found}
+  @spec write(map(), map()) :: {:ok, map()} | {:error, :method_not_found | :not_found}
+  def write(context, args), do: dispatch(context, args, :write_text)
 
-  @spec edit(map(), map()) :: {:error, :method_not_found}
-  def edit(_context, _args), do: {:error, :method_not_found}
+  @spec edit(map(), map()) :: {:ok, map()} | {:error, :method_not_found | :not_found}
+  def edit(context, args), do: dispatch(context, args, :edit_text)
 
   defp dispatch(context, args, operation) when is_map(context) and is_map(args) do
     case mount_table(context) do

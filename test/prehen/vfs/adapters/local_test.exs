@@ -55,6 +55,81 @@ defmodule Prehen.VFS.Adapters.LocalTest do
     assert [%{"path" => "/workspace/lib/app.ex", "line" => 1}] = matches
   end
 
+  test "write creates parent directories under a writable mount", %{root: root} do
+    table = writable_table(root)
+
+    assert {:ok, %{path: "/workspace/tmp/out.txt", bytes_written: 11}} =
+             VFS.write_text(table, %{
+               "path" => "/workspace/tmp/out.txt",
+               "content" => "hello world"
+             })
+
+    assert File.read!(Path.join(root, "tmp/out.txt")) == "hello world"
+  end
+
+  test "edit replaces matching text in a writable file", %{root: root} do
+    table = writable_table(root)
+
+    assert {:ok, %{path: "/workspace/README.md", bytes_written: 10, replaced: true}} =
+             VFS.edit_text(table, %{
+               "path" => "/workspace/README.md",
+               "oldText" => "# Hello",
+               "newText" => "# Updated"
+             })
+
+    assert File.read!(Path.join(root, "README.md")) == "# Updated\n"
+  end
+
+  test "edit replaces the whole file when oldText is absent", %{root: root} do
+    table = writable_table(root)
+
+    assert {:ok, %{path: "/workspace/README.md", bytes_written: 10, replaced: false}} =
+             VFS.edit_text(table, %{
+               "path" => "/workspace/README.md",
+               "newText" => "fresh text"
+             })
+
+    assert File.read!(Path.join(root, "README.md")) == "fresh text"
+  end
+
+  test "edit can replace the whole file without read permission when oldText is absent", %{
+    root: root
+  } do
+    table = writable_table(root)
+    path = Path.join(root, "README.md")
+
+    File.chmod!(path, 0o200)
+
+    on_exit(fn ->
+      File.chmod(path, 0o600)
+    end)
+
+    assert {:ok, %{path: "/workspace/README.md", bytes_written: 10, replaced: false}} =
+             VFS.edit_text(table, %{
+               "path" => "/workspace/README.md",
+               "newText" => "fresh text"
+             })
+
+    File.chmod!(path, 0o600)
+    assert File.read!(path) == "fresh text"
+  end
+
+  test "edit rejects non-binary oldText values", %{root: root} do
+    table = writable_table(root)
+
+    assert {:error, :invalid_args} =
+             VFS.edit_text(table, %{
+               "path" => "/workspace/README.md",
+               "oldText" => nil,
+               "newText" => "fresh text"
+             })
+  end
+
+  test "write rejects read-only mounts", %{table: table} do
+    assert {:error, :read_only_mount} =
+             VFS.write_text(table, %{"path" => "/workspace/tmp/out.txt", "content" => "hello"})
+  end
+
   test "find returns virtual paths for matching files", %{table: table} do
     assert {:ok, %{paths: paths}} =
              VFS.find(table, %{"path" => "/workspace", "pattern" => "**/*.ex"})
@@ -119,5 +194,20 @@ defmodule Prehen.VFS.Adapters.LocalTest do
     fun.()
   rescue
     exception -> {:raised, exception}
+  end
+
+  defp writable_table(root) do
+    %MountTable{
+      cwd: "/workspace",
+      mounts: %{
+        "/workspace" => %Mount{
+          id: "workspace",
+          type: :local,
+          target: "/workspace",
+          source: root,
+          access: :read_write
+        }
+      }
+    }
   end
 end

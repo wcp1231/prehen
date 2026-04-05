@@ -89,19 +89,66 @@ defmodule Prehen.MCP.Tools.FSTest do
     assert matches == [%{"path" => "/workspace/lib/app.ex", "line" => 1}]
   end
 
-  test "fs write and edit calls do not crash the dispatch layer", %{table: table} do
+  test "fs write and edit calls reach the vfs layer", %{table: table} do
     context = %{mount_table: table, capabilities: ["fs.write", "fs.edit"]}
 
-    assert {:error, :method_not_found} =
+    assert {:ok, %{"path" => "/workspace/out.txt", "bytes_written" => 11}} =
              ToolDispatch.call(context, %{
                "method" => "tools/call",
-               "params" => %{"name" => "fs.write", "arguments" => %{"path" => "/workspace/x"}}
+               "params" => %{
+                 "name" => "fs.write",
+                 "arguments" => %{"path" => "/workspace/out.txt", "content" => "hello world"}
+               }
              })
 
-    assert {:error, :method_not_found} =
+    assert {:ok, %{"path" => "/workspace/README.md", "bytes_written" => 10, "replaced" => true}} =
              ToolDispatch.call(context, %{
                "method" => "tools/call",
-               "params" => %{"name" => "fs.edit", "arguments" => %{"path" => "/workspace/x"}}
+               "params" => %{
+                 "name" => "fs.edit",
+                 "arguments" => %{
+                   "path" => "/workspace/README.md",
+                   "oldText" => "# Hello",
+                   "newText" => "# Updated"
+                 }
+               }
+             })
+  end
+
+  test "fs write and edit calls shape vfs errors safely", %{table: table} do
+    context = %{mount_table: table, capabilities: ["fs.write", "fs.edit"]}
+
+    read_only_table = %{
+      table
+      | mounts:
+          Map.put(table.mounts, "/mounts/docs", %{
+            table.mounts["/workspace"]
+            | target: "/mounts/docs",
+              access: :read_only
+          })
+    }
+
+    context = %{context | mount_table: read_only_table}
+
+    assert {:error, :not_found} =
+             ToolDispatch.call(context, %{
+               "method" => "tools/call",
+               "params" => %{
+                 "name" => "fs.write",
+                 "arguments" => %{"path" => "/mounts/docs/out.txt", "content" => "nope"}
+               }
+             })
+
+    assert {:error, :not_found} =
+             ToolDispatch.call(context, %{
+               "method" => "tools/call",
+               "params" => %{
+                 "name" => "fs.edit",
+                 "arguments" => %{
+                   "path" => "/mounts/docs/out.txt",
+                   "newText" => "nope"
+                 }
+               }
              })
   end
 end

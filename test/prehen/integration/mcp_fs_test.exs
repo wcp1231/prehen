@@ -20,6 +20,7 @@ defmodule Prehen.Integration.MCPFSTest do
     File.mkdir_p!(Path.join([root, "lib"]))
     File.write!(Path.join([root, "README.md"]), "# Hello from MCP\n")
     File.write!(Path.join([root, "lib", "app.ex"]), "defmodule App do\nend\n")
+    File.mkdir_p!(Path.join([root, "docs"]))
 
     on_exit(fn -> File.rm_rf(root) end)
 
@@ -32,6 +33,13 @@ defmodule Prehen.Integration.MCPFSTest do
           target: "/workspace",
           source: root,
           access: :read_write
+        },
+        "/mounts/docs" => %Mount{
+          id: "docs",
+          type: :local,
+          target: "/mounts/docs",
+          source: Path.join(root, "docs"),
+          access: :read_only
         }
       }
     }
@@ -135,5 +143,86 @@ defmodule Prehen.Integration.MCPFSTest do
              json_response(conn, 200)
 
     assert matches == [%{"path" => "/workspace/lib/app.ex", "line" => 1}]
+  end
+
+  test "POST /mcp writes and edits files through the VFS", %{table: table} do
+    assert {:ok, token} = SessionAuth.issue("gw_fs_write", "coder", mount_table: table)
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "write-1",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => "fs.write",
+          "arguments" => %{"path" => "/workspace/tmp/out.txt", "content" => "hello world"}
+        }
+      })
+
+    assert %{
+             "jsonrpc" => "2.0",
+             "id" => "write-1",
+             "result" => %{"path" => "/workspace/tmp/out.txt", "bytes_written" => 11}
+           } =
+             json_response(conn, 200)
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "edit-1",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => "fs.edit",
+          "arguments" => %{
+            "path" => "/workspace/README.md",
+            "oldText" => "# Hello from MCP",
+            "newText" => "# Updated from MCP"
+          }
+        }
+      })
+
+    assert %{
+             "jsonrpc" => "2.0",
+             "id" => "edit-1",
+             "result" => %{
+               "path" => "/workspace/README.md",
+               "bytes_written" => 19,
+               "replaced" => true
+             }
+           } = json_response(conn, 200)
+
+    assert File.read!(Path.join(table.mounts["/workspace"].source, "README.md")) ==
+             "# Updated from MCP\n"
+
+    assert File.read!(Path.join(table.mounts["/workspace"].source, "tmp/out.txt")) ==
+             "hello world"
+  end
+
+  test "POST /mcp shapes read-only write failures safely", %{table: table} do
+    assert {:ok, token} = SessionAuth.issue("gw_fs_write_ro", "coder", mount_table: table)
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "write-ro-1",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => "fs.write",
+          "arguments" => %{"path" => "/mounts/docs/out.txt", "content" => "nope"}
+        }
+      })
+
+    assert %{
+             "jsonrpc" => "2.0",
+             "id" => "write-ro-1",
+             "error" => %{"code" => -32004, "message" => "not_found"}
+           } =
+             json_response(conn, 200)
   end
 end

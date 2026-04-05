@@ -81,10 +81,53 @@ defmodule Prehen.VFS.Adapters.Local do
   end
 
   @impl true
-  def write_text(_request, _args), do: {:error, :unsupported_operation}
+  def write_text(%{mount: mount, relative_path: relative_path}, %{"content" => content})
+      when is_binary(content) do
+    with {:ok, path} <- resolve_local_path(mount.source, relative_path),
+         :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(path, content) do
+      {:ok, %{path: virtual_path(relative_path, mount.target), bytes_written: byte_size(content)}}
+    end
+  end
+
+  def write_text(_request, _args), do: {:error, :invalid_args}
 
   @impl true
-  def edit_text(_request, _args), do: {:error, :unsupported_operation}
+  def edit_text(
+        %{mount: mount, relative_path: relative_path},
+        %{"oldText" => old_text, "newText" => new_text}
+      )
+      when is_binary(old_text) and old_text != "" and is_binary(new_text) do
+    with {:ok, path} <- resolve_local_path(mount.source, relative_path),
+         {:ok, original} <- File.read(path),
+         {:ok, updated} <- replace_first_match(original, old_text, new_text),
+         :ok <- File.write(path, updated) do
+      {:ok,
+       %{
+         path: virtual_path(relative_path, mount.target),
+         bytes_written: byte_size(updated),
+         replaced: true
+       }}
+    end
+  end
+
+  def edit_text(_request, %{"oldText" => _old_text, "newText" => _new_text}),
+    do: {:error, :invalid_args}
+
+  def edit_text(%{mount: mount, relative_path: relative_path}, %{"newText" => new_text})
+      when is_binary(new_text) do
+    with {:ok, path} <- resolve_local_path(mount.source, relative_path),
+         :ok <- File.write(path, new_text) do
+      {:ok,
+       %{
+         path: virtual_path(relative_path, mount.target),
+         bytes_written: byte_size(new_text),
+         replaced: false
+       }}
+    end
+  end
+
+  def edit_text(_request, _args), do: {:error, :invalid_args}
 
   defp grep_files(path, source_root) do
     cond do
@@ -233,4 +276,11 @@ defmodule Prehen.VFS.Adapters.Local do
 
   defp normalize_path("/"), do: "/"
   defp normalize_path(path), do: String.trim_trailing(path, "/")
+
+  defp replace_first_match(original, old_text, new_text) do
+    case String.split(original, old_text, parts: 2) do
+      [before, after_part] -> {:ok, before <> new_text <> after_part}
+      _ -> {:error, :not_found}
+    end
+  end
 end
