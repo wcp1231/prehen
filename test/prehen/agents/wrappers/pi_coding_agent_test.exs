@@ -24,6 +24,8 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     assert launch.cwd == profile_dir
     assert launch.env["PREHEN_PROVIDER"] == "github-copilot"
     assert launch.env["PREHEN_MODEL"] == "gpt-5.4-mini"
+    assert launch.env["OPENAI_BASE_URL"] == llm_gateway_base_url("github-copilot")
+    assert launch.env["OPENAI_API_KEY"] == "prehen-local-gateway"
     refute Map.has_key?(launch.env, "PREHEN_PROMPT")
     assert launch.mcp_status == :contract_unavailable
 
@@ -37,7 +39,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
              "--mode",
              "json",
              "--provider",
-             "github-copilot",
+             "openai",
              "--model",
              "gpt-5.4-mini",
              "--append-system-prompt",
@@ -45,7 +47,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
            ]
   end
 
-  test "build_launch_spec enforces json mode and session-selected provider model" do
+  test "build_launch_spec routes route-backed sessions through the local gateway" do
     implementation = %Implementation{
       name: "pi_coding_agent",
       command: "pi",
@@ -58,8 +60,8 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
       %SessionConfig{
         profile_name: "coder",
         implementation: implementation,
-        provider: "openai",
-        model: "gpt-5",
+        provider: "prehen",
+        model: "coder_default",
         prompt_profile: "coder_default",
         workspace: "/tmp/prehen_pi_workspace",
         profile_dir: "/tmp/prehen_pi_workspace",
@@ -79,12 +81,17 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
              "--provider",
              "openai",
              "--model",
-             "gpt-5",
+             "coder_default",
              "--sandbox",
              "workspace-write",
              "--append-system-prompt",
              "You are Prehen coder."
            ]
+
+    assert launch.env["PREHEN_PROVIDER"] == "prehen"
+    assert launch.env["PREHEN_MODEL"] == "coder_default"
+    assert launch.env["OPENAI_BASE_URL"] == llm_gateway_base_url("prehen")
+    assert launch.env["OPENAI_API_KEY"] == "prehen-local-gateway"
   end
 
   test "build_launch_spec injects MCP HTTP flags when pi advertises flag-based ingestion" do
@@ -288,6 +295,10 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     assert {:ok, capture} = capture_launch(capture_path)
     assert capture["cwd"] in [workspace, "/private" <> workspace]
     assert capture["system_prompt"] == "PREHEN GLOBAL\n\nSOUL\n\nAGENTS"
+    assert capture["provider_arg"] == "openai"
+    assert capture["model_arg"] == "gpt-5"
+    assert capture["openai_base_url_env"] == llm_gateway_base_url("openai")
+    assert capture["openai_api_key_env"] == "prehen-local-gateway"
     assert capture["mcp_url_arg"] == "http://127.0.0.1:4040/mcp"
     assert capture["mcp_token_arg"] == "token_capture"
   end
@@ -956,6 +967,17 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     with {:ok, body} <- File.read(path),
          {:ok, payload} <- Jason.decode(body) do
       {:ok, payload}
+    end
+  end
+
+  defp llm_gateway_base_url(provider) do
+    endpoint_config = Application.get_env(:prehen, PrehenWeb.Endpoint, [])
+    http = Keyword.get(endpoint_config, :http, [])
+    port = Keyword.get(http, :port, 4000)
+
+    case provider do
+      "prehen" -> "http://127.0.0.1:#{port}/llm/openai/v1"
+      provider -> "http://127.0.0.1:#{port}/llm/openai/v1/providers/#{provider}"
     end
   end
 end

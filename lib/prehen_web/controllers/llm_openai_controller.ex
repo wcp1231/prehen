@@ -11,9 +11,11 @@ defmodule PrehenWeb.LLMOpenAIController do
 
   def create_chat_completion(conn, %{"model" => model, "messages" => messages} = params) do
     config = Config.load()
+    request_provider = Map.get(params, "provider", "prehen")
 
     with %Catalog{} = catalog <- Map.get(config, :llm_catalog),
-         {:ok, attempts} <- RouteResolver.resolve(catalog, provider: "prehen", model: model),
+         {:ok, attempts} <-
+           RouteResolver.resolve(catalog, provider: request_provider, model: model),
          {:ok, response, _meta} <-
            Gateway.dispatch(attempts, %{"model" => model, "messages" => messages},
              adapter: fn attempt, _payload ->

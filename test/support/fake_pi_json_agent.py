@@ -101,11 +101,15 @@ def write_launch_capture():
     payload = {
         "cwd": os.getcwd(),
         "argv": sys.argv[1:],
+        "provider_arg": option_value("--provider"),
+        "model_arg": option_value("--model"),
         "system_prompt": option_value("--append-system-prompt"),
         "mcp_url_arg": option_value("--mcp-url"),
         "mcp_token_arg": option_value("--mcp-bearer-token"),
         "mcp_url_env": os.environ.get("PREHEN_MCP_URL"),
         "mcp_token_env": os.environ.get("PREHEN_MCP_TOKEN"),
+        "openai_base_url_env": os.environ.get("OPENAI_BASE_URL"),
+        "openai_api_key_env": os.environ.get("OPENAI_API_KEY"),
     }
 
     with open(capture_path, "w", encoding="utf-8") as handle:

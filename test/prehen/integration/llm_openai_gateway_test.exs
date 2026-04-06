@@ -90,4 +90,41 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
 
     assert %{"choices" => [%{"message" => %{"content" => "ok"}}]} = json_response(conn, 200)
   end
+
+  test "POST /llm/openai/v1/providers/:provider/chat/completions preserves explicit provider intent",
+       %{
+         conn: conn,
+         bypass: bypass
+       } do
+    Bypass.expect_once(bypass, "POST", "/chat/completions", fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      decoded = Jason.decode!(body)
+
+      assert decoded["model"] == "gpt-4.1-mini"
+
+      Plug.Conn.resp(
+        conn,
+        200,
+        Jason.encode!(%{
+          "id" => "chatcmpl_explicit",
+          "object" => "chat.completion",
+          "choices" => [
+            %{
+              "index" => 0,
+              "message" => %{"role" => "assistant", "content" => "explicit"},
+              "finish_reason" => "stop"
+            }
+          ]
+        })
+      )
+    end)
+
+    conn =
+      post(conn, "/llm/openai/v1/providers/openai/chat/completions", %{
+        "model" => "gpt-4.1-mini",
+        "messages" => [%{"role" => "user", "content" => "hello"}]
+      })
+
+    assert %{"choices" => [%{"message" => %{"content" => "explicit"}}]} = json_response(conn, 200)
+  end
 end

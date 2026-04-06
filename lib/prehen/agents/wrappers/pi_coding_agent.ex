@@ -17,6 +17,8 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
   @support_check_grace_ms 200
   @support_check_timeout_ms 5_000
   @rejected_workspace_policy_modes ~w(disabled off unmanaged)
+  @local_gateway_provider "openai"
+  @local_gateway_api_key "prehen-local-gateway"
 
   @impl Wrapper
   def start_link(opts) do
@@ -71,11 +73,16 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
          :ok <- ensure_workspace(workspace),
          {:ok, system_prompt} <- system_prompt(session_config),
          {:ok, command, args, env} <- implementation_command_spec(session_config) do
+      gateway_launch = gateway_launch(provider, model)
       {launcher_prefix, _option_args} = split_pi_launcher_prefix(args)
       mcp_launch = mcp_launch(command, launcher_prefix, env, session_config)
 
       runtime_launch_args =
-        normalize_pi_launch_args(args, provider, model) ++
+        normalize_pi_launch_args(
+          args,
+          gateway_launch.runtime_provider,
+          gateway_launch.runtime_model
+        ) ++
           ["--append-system-prompt", system_prompt] ++
           mcp_launch.args
 
@@ -99,6 +106,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
              "PREHEN_PROMPT_PROFILE" => prompt_profile,
              "PREHEN_WORKSPACE" => workspace
            })
+           |> Map.merge(gateway_launch.env)
            |> Map.merge(mcp_launch.env)
            |> normalize_env()
        }}
@@ -884,6 +892,31 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
   defp runtime_command(command, args, workspace) do
     {@shell_command,
      ["-lc", "cd \"$1\" && shift && exec \"$@\"", "prehen-pi", workspace, command | args]}
+  end
+
+  defp gateway_launch(provider, model) do
+    %{
+      runtime_provider: @local_gateway_provider,
+      runtime_model: model,
+      env: %{
+        "OPENAI_BASE_URL" => local_llm_gateway_base_url(provider),
+        "OPENAI_API_KEY" => @local_gateway_api_key
+      }
+    }
+  end
+
+  defp local_llm_gateway_base_url("prehen") do
+    "http://127.0.0.1:#{endpoint_port()}/llm/openai/v1"
+  end
+
+  defp local_llm_gateway_base_url(provider) when is_binary(provider) do
+    "http://127.0.0.1:#{endpoint_port()}/llm/openai/v1/providers/#{provider}"
+  end
+
+  defp endpoint_port do
+    endpoint_config = Application.get_env(:prehen, PrehenWeb.Endpoint, [])
+    http = Keyword.get(endpoint_config, :http, [])
+    Keyword.get(http, :port, 4000)
   end
 
   defp normalize_pi_launch_args(args, provider, model) do
