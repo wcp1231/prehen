@@ -7,6 +7,26 @@ defmodule PrehenWeb.ErrorJSON do
     %{error: %{type: "not_found", message: "Resource not found"}}
   end
 
+  def render("400.json", %{reason: :invalid_model_ref}) do
+    %{
+      error: %{
+        type: "invalid_request_error",
+        message: "Invalid model reference",
+        code: "invalid_model_ref"
+      }
+    }
+  end
+
+  def render("400.json", %{reason: :invalid_request}) do
+    %{
+      error: %{
+        type: "invalid_request_error",
+        message: "Invalid request",
+        code: "invalid_request"
+      }
+    }
+  end
+
   def render("400.json", _assigns) do
     %{error: %{type: "bad_request", message: "Bad request"}}
   end

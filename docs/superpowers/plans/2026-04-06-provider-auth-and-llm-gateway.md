@@ -2,6 +2,12 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Superseded in part by:
+- `docs/superpowers/specs/2026-04-06-llm-gateway-openai-contract-design.md`
+- `docs/superpowers/plans/2026-04-06-llm-gateway-openai-contract.md`
+
+This original Phase 1 plan remains correct for provider config, credential storage, and route concepts, but its OpenAI-compatible endpoint and direct override examples are no longer the canonical contract.
+
 **Goal:** Build the first shippable Prehen LLM Gateway slice: user config can define `providers`, `llm_routes`, and route-backed profile defaults; Prehen stores API-key provider credentials under `~/.prehen/providers`; Prehen exposes provider status APIs plus a local OpenAI-compatible chat completions endpoint with ordered fallback resolution.
 
 **Architecture:** Keep the current gateway/session/runtime shape, but introduce a new `Prehen.LLM` control-plane layer and a `Prehen.Providers` credential store. Profiles stop hard-coding one provider/model pair as the long-term contract and instead default to `provider=prehen` plus a virtual model backed by an `llm_route`; the new local Gateway resolves that route, applies the built-in fallback policy, and proxies the request to concrete upstream providers through thin adapters. Those adapters should use `req_llm` as the default provider invocation backend, including its custom-provider support, while preserving a Prehen-owned adapter boundary so the backend remains replaceable if `req_llm` eventually proves insufficient.

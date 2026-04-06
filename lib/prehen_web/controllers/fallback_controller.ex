@@ -1,6 +1,20 @@
 defmodule PrehenWeb.FallbackController do
   use Phoenix.Controller, formats: [:json]
 
+  def call(conn, {:error, :invalid_model_ref}) do
+    conn
+    |> put_status(:bad_request)
+    |> put_view(json: PrehenWeb.ErrorJSON)
+    |> render("400.json", reason: :invalid_model_ref)
+  end
+
+  def call(conn, {:error, :invalid_request}) do
+    conn
+    |> put_status(:bad_request)
+    |> put_view(json: PrehenWeb.ErrorJSON)
+    |> render("400.json", reason: :invalid_request)
+  end
+
   def call(conn, {:error, %{type: :session_create_failed} = error}) do
     conn
     |> put_status(:unprocessable_entity)

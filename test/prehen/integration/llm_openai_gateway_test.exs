@@ -58,10 +58,11 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     %{conn: build_conn(), bypass: bypass}
   end
 
-  test "POST /llm/openai/v1/chat/completions proxies a route-backed request", %{
-    conn: conn,
-    bypass: bypass
-  } do
+  test "POST /compat/openai/v1/chat/completions routes prehen/coder_default through the configured route",
+       %{
+         conn: conn,
+         bypass: bypass
+       } do
     Bypass.expect_once(bypass, "POST", "/chat/completions", fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
       decoded = Jason.decode!(body)
@@ -86,15 +87,15 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     end)
 
     conn =
-      post(conn, "/llm/openai/v1/chat/completions", %{
-        "model" => "coder_default",
+      post(conn, "/compat/openai/v1/chat/completions", %{
+        "model" => "prehen/coder_default",
         "messages" => [%{"role" => "user", "content" => "hello"}]
       })
 
     assert %{"choices" => [%{"message" => %{"content" => "ok"}}]} = json_response(conn, 200)
   end
 
-  test "POST /llm/openai/v1/providers/:provider/chat/completions preserves explicit provider intent",
+  test "POST /compat/openai/v1/chat/completions accepts direct provider/model refs",
        %{
          conn: conn,
          bypass: bypass
@@ -109,12 +110,12 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
         conn,
         200,
         Jason.encode!(%{
-          "id" => "chatcmpl_explicit",
+          "id" => "chatcmpl_direct",
           "object" => "chat.completion",
           "choices" => [
             %{
               "index" => 0,
-              "message" => %{"role" => "assistant", "content" => "explicit"},
+              "message" => %{"role" => "assistant", "content" => "direct"},
               "finish_reason" => "stop"
             }
           ]
@@ -123,63 +124,45 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     end)
 
     conn =
-      post(conn, "/llm/openai/v1/providers/openai/chat/completions", %{
-        "model" => "gpt-4.1-mini",
+      post(conn, "/compat/openai/v1/chat/completions", %{
+        "model" => "openai/gpt-4.1-mini",
         "messages" => [%{"role" => "user", "content" => "hello"}]
       })
 
-    assert %{"choices" => [%{"message" => %{"content" => "explicit"}}]} = json_response(conn, 200)
+    assert %{"choices" => [%{"message" => %{"content" => "direct"}}]} = json_response(conn, 200)
   end
 
-  test "POST /llm/openai/v1/providers/:provider/chat/completions works for a custom openai-compatible provider",
-       %{
-         conn: conn,
-         bypass: bypass
-       } do
+  test "POST /compat/openai/v1/chat/completions rejects bare model ids", %{conn: conn} do
     conn =
-      put(conn, "/providers/acme-openai/credentials", %{
-        "type" => "api_key",
-        "api_key" => "sk-acme"
+      post(conn, "/compat/openai/v1/chat/completions", %{
+        "model" => "gpt-4.1-mini",
+        "messages" => [%{"role" => "user", "content" => "hello"}]
       })
 
     assert %{
-             "provider" => %{
-               "name" => "acme-openai",
-               "auth_ref" => "acme-openai",
-               "status" => "configured"
+             "error" => %{
+               "code" => "invalid_model_ref",
+               "type" => "invalid_request_error",
+               "message" => "Invalid model reference"
              }
-           } = json_response(conn, 200)
+           } = json_response(conn, 400)
+  end
 
-    Bypass.expect_once(bypass, "POST", "/chat/completions", fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      decoded = Jason.decode!(body)
-
-      assert decoded["model"] == "gpt-4.1-mini"
-
-      Plug.Conn.resp(
-        conn,
-        200,
-        Jason.encode!(%{
-          "id" => "chatcmpl_custom_provider",
-          "object" => "chat.completion",
-          "choices" => [
-            %{
-              "index" => 0,
-              "message" => %{"role" => "assistant", "content" => "custom provider ok"},
-              "finish_reason" => "stop"
-            }
-          ]
-        })
-      )
-    end)
-
+  test "POST /compat/openai/v1/chat/completions rejects malformed payloads with 400", %{
+    conn: conn
+  } do
     conn =
-      post(conn, "/llm/openai/v1/providers/acme-openai/chat/completions", %{
-        "model" => "gpt-4.1-mini",
-        "messages" => [%{"role" => "user", "content" => "hello"}]
+      post(conn, "/compat/openai/v1/chat/completions", %{
+        "model" => "openai/gpt-4.1-mini",
+        "messages" => "not-a-list"
       })
 
-    assert %{"choices" => [%{"message" => %{"content" => "custom provider ok"}}]} =
-             json_response(conn, 200)
+    assert %{
+             "error" => %{
+               "code" => "invalid_request",
+               "type" => "invalid_request_error",
+               "message" => "Invalid request"
+             }
+           } = json_response(conn, 400)
   end
 end

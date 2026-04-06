@@ -62,7 +62,7 @@ defmodule Prehen.Integration.PiGatewaySmokeTest do
     session_config = %SessionConfig{
       profile_name: "coder",
       provider: "prehen",
-      model: "coder_default",
+      model: "prehen/coder_default",
       llm_route: "coder_default",
       prompt_profile: "coder_default",
       workspace_policy: %{mode: "scoped"},
@@ -78,7 +78,7 @@ defmodule Prehen.Integration.PiGatewaySmokeTest do
              PiCodingAgent.open_session(wrapper, %{
                gateway_session_id: "gw_pi_gateway_smoke",
                provider: "prehen",
-               model: "coder_default",
+               model: "prehen/coder_default",
                prompt_profile: "coder_default"
              })
 

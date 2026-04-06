@@ -897,21 +897,27 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
   defp gateway_launch(provider, model) do
     %{
       runtime_provider: @local_gateway_provider,
-      runtime_model: model,
+      runtime_model: gateway_model(provider, model),
       env: %{
-        "OPENAI_BASE_URL" => local_llm_gateway_base_url(provider),
+        "OPENAI_BASE_URL" => local_llm_gateway_base_url(),
         "OPENAI_API_KEY" => @local_gateway_api_key
       }
     }
   end
 
-  defp local_llm_gateway_base_url("prehen") do
-    "http://127.0.0.1:#{endpoint_port()}/llm/openai/v1"
+  defp gateway_model("prehen", <<"prehen/", _::binary>> = model), do: model
+
+  defp gateway_model("prehen", model) when is_binary(model), do: "prehen/" <> model
+
+  defp gateway_model(provider, model) when is_binary(provider) and is_binary(model) do
+    if String.starts_with?(model, provider <> "/") do
+      model
+    else
+      provider <> "/" <> model
+    end
   end
 
-  defp local_llm_gateway_base_url(provider) when is_binary(provider) do
-    "http://127.0.0.1:#{endpoint_port()}/llm/openai/v1/providers/#{provider}"
-  end
+  defp local_llm_gateway_base_url, do: "http://127.0.0.1:#{endpoint_port()}/compat/openai/v1"
 
   defp endpoint_port do
     endpoint_config = Application.get_env(:prehen, PrehenWeb.Endpoint, [])

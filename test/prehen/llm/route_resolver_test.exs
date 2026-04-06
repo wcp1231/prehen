@@ -30,8 +30,7 @@ defmodule Prehen.LLM.RouteResolverTest do
   end
 
   test "resolves virtual model through llm_route", %{catalog: catalog} do
-    assert {:ok, attempts} =
-             RouteResolver.resolve(catalog, provider: "prehen", model: "coder_default")
+    assert {:ok, attempts} = RouteResolver.resolve(catalog, {:route, "coder_default"})
 
     assert Enum.map(attempts, &{&1.provider, &1.model}) == [
              {"openai", "gpt-4.1-mini"},
@@ -39,8 +38,7 @@ defmodule Prehen.LLM.RouteResolverTest do
            ]
   end
 
-  test "keeps explicit provider/model as a single attempt", %{catalog: catalog} do
-    assert {:ok, attempts} = RouteResolver.resolve(catalog, provider: "openai", model: "gpt-4.1")
-    assert Enum.map(attempts, &{&1.provider, &1.model}) == [{"openai", "gpt-4.1"}]
+  test "returns unknown_route when the route is missing", %{catalog: catalog} do
+    assert {:error, :unknown_route} = RouteResolver.resolve(catalog, {:route, "missing"})
   end
 end
