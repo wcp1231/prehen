@@ -3,6 +3,7 @@
 
   const state = {
     agents: [],
+    providers: [],
     sessions: [],
     selectedSessionId: null,
     selectedSession: null,
@@ -42,6 +43,12 @@
     dom.composerButton = dom.composer.querySelector('button[type="submit"]');
     dom.createButton = document.querySelector('[data-role="create-session"]');
     dom.createError = document.querySelector('[data-role="create-error"]');
+    dom.providerForm = document.querySelector('[data-role="provider-form"]');
+    dom.providerList = document.querySelector('[data-role="provider-list"]');
+    dom.providerError = document.querySelector('[data-role="provider-error"]');
+    dom.providerNameInput = dom.providerForm.querySelector('input[name="name"]');
+    dom.providerBaseUrlInput = dom.providerForm.querySelector('input[name="base_url"]');
+    dom.providerApiKeyInput = dom.providerForm.querySelector('input[name="api_key"]');
     dom.connectionState = document.querySelector('[data-role="connection-state"]');
     dom.sessionStatus = document.querySelector('[data-role="session-status"]');
   }
@@ -50,6 +57,14 @@
     dom.createButton.addEventListener("click", function () {
       createSession().catch(function (error) {
         renderCreateError(extractErrorMessage(error));
+      });
+    });
+
+    dom.providerForm.addEventListener("submit", function (event) {
+      event.preventDefault();
+
+      createProvider().catch(function (error) {
+        renderProviderError(extractErrorMessage(error));
       });
     });
 
@@ -86,16 +101,23 @@
   }
 
   async function loadAgentsAndSessions(options) {
-    const result = await Promise.all([fetchJson("/agents"), fetchJson("/inbox/sessions")]);
+    const result = await Promise.all([
+      fetchJson("/agents"),
+      fetchJson("/providers"),
+      fetchJson("/inbox/sessions")
+    ]);
     const agentsResponse = result[0];
-    const sessionsResponse = result[1];
+    const providersResponse = result[1];
+    const sessionsResponse = result[2];
     const previousSelection = state.selectedSessionId;
 
     state.agents = Array.isArray(agentsResponse.agents) ? agentsResponse.agents : [];
+    state.providers = Array.isArray(providersResponse.providers) ? providersResponse.providers : [];
     state.sessions = Array.isArray(sessionsResponse.sessions) ? sessionsResponse.sessions : [];
     sortSessionsByActivity();
 
     renderAgentSelect();
+    renderProviderList();
     renderSessionList();
 
     const requestedSelection = options && options.selectSessionId;
@@ -119,6 +141,7 @@
       renderEmptyHistory("No sessions yet. Create one to start the inbox.");
       renderSelectedSessionStatus("No session selected");
       renderCreateError("");
+      renderProviderError("");
       setConnectionState("");
       setComposerDisabled(true);
     }
@@ -140,6 +163,29 @@
     });
 
     await loadAgentsAndSessions({ selectSessionId: response.session_id });
+  }
+
+  async function createProvider() {
+    const payload = {
+      name: dom.providerNameInput.value.trim(),
+      base_url: dom.providerBaseUrlInput.value.trim(),
+      api_key: dom.providerApiKeyInput.value.trim()
+    };
+
+    renderProviderError("");
+
+    const response = await fetchJson("/providers", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+
+    dom.providerApiKeyInput.value = "";
+    await loadAgentsAndSessions();
+
+    if (response && response.provider && response.provider.name) {
+      dom.providerNameInput.value = response.provider.name;
+      dom.providerBaseUrlInput.value = response.provider.base_url || "";
+    }
   }
 
   async function selectSession(sessionId) {
@@ -390,6 +436,41 @@
     });
   }
 
+  function renderProviderList() {
+    dom.providerList.innerHTML = "";
+
+    if (state.providers.length === 0) {
+      const item = document.createElement("li");
+      item.className = "placeholder";
+      item.textContent = "No providers configured";
+      dom.providerList.appendChild(item);
+      return;
+    }
+
+    state.providers.forEach(function (provider) {
+      const item = document.createElement("li");
+      const title = document.createElement("div");
+      const meta = document.createElement("div");
+
+      item.className = "provider-row";
+
+      title.className = "provider-row-title";
+      title.innerHTML =
+        "<span>" +
+        escapeHtml(provider.name || "unknown") +
+        "</span><span>" +
+        escapeHtml(provider.status || "unknown") +
+        "</span>";
+
+      meta.className = "provider-meta";
+      meta.textContent = provider.base_url || "";
+
+      item.appendChild(title);
+      item.appendChild(meta);
+      dom.providerList.appendChild(item);
+    });
+  }
+
   function renderHistory() {
     dom.history.innerHTML = "";
 
@@ -424,6 +505,10 @@
 
   function renderCreateError(message) {
     dom.createError.textContent = message || "";
+  }
+
+  function renderProviderError(message) {
+    dom.providerError.textContent = message || "";
   }
 
   function renderSelectedSessionStatus(status) {

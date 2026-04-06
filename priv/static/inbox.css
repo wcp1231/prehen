@@ -12,6 +12,7 @@ body {
 }
 
 button,
+input,
 select,
 textarea {
   font: inherit;
@@ -77,6 +78,7 @@ button {
 }
 
 select,
+input,
 textarea,
 button {
   border-radius: 14px;
@@ -85,6 +87,7 @@ button {
 }
 
 select,
+input,
 textarea {
   width: 100%;
   padding: 12px 14px;
@@ -112,6 +115,48 @@ button:disabled {
 .sessions-card {
   flex: 1;
   min-height: 0;
+}
+
+.providers-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.provider-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.provider-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.provider-row {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #f8f2e4;
+  border: 1px solid rgba(21, 39, 58, 0.08);
+}
+
+.provider-row-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.provider-meta {
+  color: #52606d;
+  font-size: 0.9rem;
+  word-break: break-all;
 }
 
 .section-heading {

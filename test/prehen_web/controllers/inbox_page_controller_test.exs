@@ -17,6 +17,9 @@ defmodule PrehenWeb.InboxPageControllerTest do
     assert body =~ "data-role=\"composer\""
     assert body =~ "data-role=\"create-error\""
     assert body =~ "data-role=\"connection-state\""
+    assert body =~ "data-role=\"provider-form\""
+    assert body =~ "data-role=\"provider-list\""
+    assert body =~ "data-role=\"provider-error\""
     assert body =~ ~s(<script src="/inbox.js")
   end
 
@@ -106,5 +109,8 @@ defmodule PrehenWeb.InboxPageControllerTest do
              "rejectPendingRepliesForSession(state.activeChannel.sessionId, \"Channel closed\")"
 
     assert source =~ ~r/function rejectPendingRepliesForSession\(sessionId, message\) \{/
+    assert source =~ "fetchJson(\"/providers\")"
+    assert source =~ "function createProvider()"
+    assert source =~ "function renderProviderList()"
   end
 end

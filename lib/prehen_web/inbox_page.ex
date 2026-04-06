@@ -26,6 +26,43 @@ defmodule PrehenWeb.InboxPage do
               <div class="create-error" data-role="create-error" aria-live="polite"></div>
             </div>
 
+            <div class="sidebar-card providers-card">
+              <div class="section-heading">
+                <h2>Providers</h2>
+              </div>
+
+              <form class="provider-form" data-role="provider-form">
+                <label class="field-label" for="provider-name-input">Provider Name</label>
+                <input
+                  id="provider-name-input"
+                  name="name"
+                  type="text"
+                  placeholder="acme-openai"
+                />
+
+                <label class="field-label" for="provider-base-url-input">Base URL</label>
+                <input
+                  id="provider-base-url-input"
+                  name="base_url"
+                  type="text"
+                  placeholder="https://llm.example/v1"
+                />
+
+                <label class="field-label" for="provider-api-key-input">API Key</label>
+                <input
+                  id="provider-api-key-input"
+                  name="api_key"
+                  type="password"
+                  placeholder="sk-..."
+                />
+
+                <button type="submit">Save Provider</button>
+              </form>
+
+              <div class="create-error" data-role="provider-error" aria-live="polite"></div>
+              <ul class="provider-list" data-role="provider-list"></ul>
+            </div>
+
             <div class="sidebar-card sessions-card">
               <div class="section-heading">
                 <h2>Sessions</h2>

@@ -106,4 +106,84 @@ defmodule PrehenWeb.ProviderControllerTest do
 
     assert body =~ "\"api_key\":\"sk-acme\""
   end
+
+  test "creates a custom provider and persists it into config.yaml", %{
+    conn: conn,
+    prehen_home: prehen_home
+  } do
+    conn =
+      post(conn, "/providers", %{
+        "name" => "moonshot",
+        "base_url" => "https://moonshot.example/v1",
+        "api_key" => "sk-moonshot"
+      })
+
+    assert %{
+             "provider" => %{
+               "name" => "moonshot",
+               "adapter" => "openai_compatible",
+               "base_url" => "https://moonshot.example/v1",
+               "auth_ref" => "moonshot",
+               "status" => "configured"
+             },
+             "overwritten" => false,
+             "cleared_auth_ref" => nil
+           } = json_response(conn, 200)
+
+    assert {:ok, body} = File.read(Path.join(prehen_home, "config.yaml"))
+    assert body =~ "moonshot:"
+    assert body =~ "https://moonshot.example/v1"
+
+    conn = get(build_conn(), "/providers")
+    assert %{"providers" => providers} = json_response(conn, 200)
+    assert Enum.any?(providers, &(&1["name"] == "moonshot" and &1["status"] == "configured"))
+  end
+
+  test "overwriting a custom provider clears the old credential association", %{
+    conn: conn,
+    prehen_home: prehen_home
+  } do
+    File.write!(Path.join(prehen_home, "config.yaml"), """
+    providers:
+      moonshot:
+        adapter: openai_compatible
+        base_url: https://old.moonshot.example/v1
+        auth_ref: legacy-moonshot
+    profiles: []
+    llm_routes: {}
+    channels: {}
+    mounts: {}
+    runtimes: {}
+    """)
+
+    File.mkdir_p!(Path.join([prehen_home, "providers", "legacy-moonshot"]))
+
+    File.write!(
+      Path.join([prehen_home, "providers", "legacy-moonshot", "credentials.json"]),
+      Jason.encode!(%{type: "api_key", api_key: "sk-legacy"})
+    )
+
+    conn =
+      post(conn, "/providers", %{
+        "name" => "moonshot",
+        "base_url" => "https://new.moonshot.example/v1",
+        "api_key" => "sk-new"
+      })
+
+    assert %{
+             "provider" => %{
+               "name" => "moonshot",
+               "auth_ref" => "moonshot",
+               "status" => "configured"
+             },
+             "overwritten" => true,
+             "cleared_auth_ref" => "legacy-moonshot"
+           } = json_response(conn, 200)
+
+    refute File.exists?(
+             Path.join([prehen_home, "providers", "legacy-moonshot", "credentials.json"])
+           )
+
+    assert File.exists?(Path.join([prehen_home, "providers", "moonshot", "credentials.json"]))
+  end
 end

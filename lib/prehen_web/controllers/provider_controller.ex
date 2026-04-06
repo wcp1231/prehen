@@ -5,6 +5,7 @@ defmodule PrehenWeb.ProviderController do
   alias Prehen.Home
   alias Prehen.LLM.Catalog
   alias Prehen.Providers.CredentialStore
+  alias Prehen.UserConfigStore
 
   action_fallback(PrehenWeb.FallbackController)
 
@@ -64,6 +65,16 @@ defmodule PrehenWeb.ProviderController do
   end
 
   def put_credentials(_conn, _params), do: {:error, :invalid_credential}
+
+  def create(conn, %{"name" => _name, "base_url" => _base_url, "api_key" => _api_key} = params) do
+    with {:ok, result} <- UserConfigStore.upsert_openai_compatible_provider(Home.root(), params) do
+      json(conn, result)
+    else
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def create(_conn, _params), do: {:error, :invalid_provider}
 
   defp provider_status(root, auth_ref) do
     root
