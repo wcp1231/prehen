@@ -4,7 +4,7 @@
 
 **Goal:** Replace the current MVP LLM Gateway edge with one canonical OpenAI-compatible endpoint that accepts only namespaced model refs (`<provider>/<model>` or `prehen/<route>`), moves resolution logic into `Prehen.LLM.Gateway`, and removes provider-override HTTP paths.
 
-**Architecture:** Add a small `Prehen.LLM.ModelRef` parser, make `Prehen.LLM.Gateway.chat_completion/3` the single orchestration entrypoint, slim the OpenAI controller down to transport adaptation, and update Pi plus all integration tests to use the canonical `/compat/openai/v1/chat/completions` path. Fallback remains route-only and is enforced in Gateway rather than at the controller edge.
+**Architecture:** Add a small `Prehen.LLM.ModelRef` parser, make `Prehen.LLM.Gateway.chat_completion/3` the single orchestration entrypoint, slim the OpenAI controller down to OpenAI-compatible request and response bridging, and update Pi plus all integration tests to use the canonical `/compat/openai/v1/chat/completions` path. Provider execution should uniformly flow through `req_llm`, including `openai_compatible` upstreams, and fallback remains route-only and is enforced in Gateway rather than at the controller edge.
 
 **Tech Stack:** Elixir 1.19, OTP, Phoenix 1.8, ExUnit, Bypass, ReqLLM, Bandit
 

@@ -107,6 +107,12 @@ Invalid examples:
 
 Success responses remain OpenAI-compatible chat completion payloads.
 
+Important clarification:
+
+- OpenAI-compatible does not mean raw upstream passthrough
+- Prehen is allowed to decode upstream provider responses and re-encode them into OpenAI-compatible responses
+- this is required so the same endpoint can serve `openai_compatible`, `github_copilot`, and future non-OpenAI providers through one stable contract
+
 Failure responses remain JSON errors, but Prehen should map its internal failure reasons into stable HTTP semantics:
 
 - `400` for malformed request payloads or malformed model refs
@@ -155,8 +161,9 @@ This should live in a small dedicated module such as `Prehen.LLM.ModelRef`, not 
 `PrehenWeb.LLMOpenAIController` should only:
 
 - validate that request body shape is minimally acceptable
-- call the Gateway with the original request payload
-- render the returned OpenAI-compatible success or error response
+- decode OpenAI-compatible request payload into the internal chat request shape
+- call the Gateway with that normalized request
+- encode the returned normalized success or error response back into OpenAI-compatible JSON or SSE
 
 It should not:
 
@@ -174,9 +181,9 @@ Its responsibilities:
 1. parse the model ref
 2. resolve ordered attempts
 3. fetch provider config and credentials
-4. invoke the provider adapter
+4. invoke the provider adapter through the shared execution backend
 5. apply fallback policy when the request is route-backed
-6. return normalized result metadata
+6. return normalized result metadata plus enough response data for the OpenAI encoder
 
 Recommended entrypoint:
 
@@ -187,7 +194,7 @@ Gateway.chat_completion(config, payload, adapter: adapter_override)
 Return shape:
 
 ```elixir
-{:ok, openai_response, meta}
+{:ok, normalized_response, meta}
 {:error, reason}
 ```
 
@@ -201,7 +208,7 @@ Recommended `meta` fields:
 
 ### 5.3 Provider Adapter
 
-The adapter remains responsible only for upstream invocation.
+The adapter remains responsible only for upstream invocation through `req_llm`.
 
 It should receive a concrete provider config, credential material, and concrete model id.
 
@@ -210,6 +217,18 @@ It should not know about:
 - route names
 - `prehen/...` model refs
 - fallback policy
+
+It should normalize provider-specific configuration into the shape needed by `req_llm`, for example:
+
+- `openai_compatible` with `base_url`
+- `github_copilot` with its auth and provider-specific options
+- future adapters for Anthropic-compatible or other providers
+
+The important rule is:
+
+- all provider adapters use one execution path
+- that execution path is `req_llm`
+- OpenAI-compatible HTTP is only the external client surface, not the upstream transport contract
 
 ## 6. Failure Semantics
 
@@ -271,6 +290,8 @@ Keep a small number of `Bypass`-backed integration tests for:
 - `POST /compat/openai/v1/chat/completions` with `model=openai/gpt-4.1-mini`
 - malformed bare `model` returning `400`
 - route fallback across two upstream attempts
+- response encoding preserving OpenAI-compatible fields expected by clients
+- streaming requests encoded back as OpenAI-compatible SSE
 
 These tests prove the full HTTP edge is working without over-testing controller internals.
 
@@ -284,6 +305,8 @@ The existing LLM Gateway work should be adjusted in these ways:
 
 - remove provider override HTTP paths
 - move route resolution and credential lookup out of the controller and into the Gateway
+- move request and response protocol bridging into a dedicated OpenAI compatibility layer
+- make provider execution uniformly flow through `req_llm`, including `openai_compatible` providers
 - update Pi launch integration to use only the canonical OpenAI-compatible endpoint
 - update tests to use namespaced model refs
 

@@ -192,10 +192,11 @@ Prehen should separate its internal LLM contract from its external compatibility
 
 Recommended rule:
 
-- internal contract is Prehen-native
+- internal execution contract is Prehen-native
 - external phase-1 compatibility surface is OpenAI-compatible HTTP
+- all provider execution flows go through one Prehen-owned bridge onto `req_llm`
 
-This avoids hard-binding the core gateway state machine to one third-party API shape.
+This avoids hard-binding the core gateway state machine to one third-party API shape while still keeping provider execution unified.
 
 ### 6.2 Internal Gateway Concepts
 
@@ -211,8 +212,29 @@ The internal Gateway should reason about:
 - finish reason
 - failure classification
 - attempt index
+- provider adapter options
 
 This contract is the stable control-plane boundary inside Prehen.
+
+### 6.2.1 Bridge Rule
+
+Prehen should not treat OpenAI-compatible HTTP as a raw upstream proxy contract.
+
+Instead:
+
+- callers speak OpenAI-compatible HTTP to Prehen
+- Prehen decodes that request into an internal LLM request
+- Prehen resolves route, provider, credentials, and fallback
+- Prehen executes the chosen provider through `req_llm`
+- Prehen encodes the normalized result back into OpenAI-compatible JSON or SSE
+
+This same bridge rule applies to:
+
+- `openai_compatible` providers
+- `github_copilot` style providers
+- future provider adapters
+
+The external protocol stays stable even when the upstream provider protocol differs.
 
 ### 6.3 Runtime-Facing Usage
 
@@ -252,8 +274,7 @@ Illustrative shape:
 ```yaml
 providers:
   github-copilot:
-    adapter: openai_compatible
-    base_url: https://example.invalid/copilot
+    adapter: github_copilot
     auth_ref: github-copilot
 
   openai:
@@ -270,6 +291,14 @@ providers:
 Provider config references credential storage indirectly through `auth_ref`.
 
 Secrets must not live inline in the main config file.
+
+`adapter` names represent provider execution adapters, not external HTTP edge shapes.
+
+That means:
+
+- the caller-facing edge remains OpenAI-compatible
+- the provider adapter may still be `github_copilot`, `openai_compatible`, `anthropic_compatible`, or another adapter
+- all of them are executed through the same Prehen -> `req_llm` bridge path
 
 ### 7.2 LLM Routes
 
@@ -391,6 +420,7 @@ Phase 2 introduces:
 - OpenAI-compatible local Gateway API from Prehen to runtimes
 - route-backed virtual model usage through `provider=prehen`
 - explicit real provider/model overrides through the same Gateway
+- request and response bridge logic between OpenAI-compatible HTTP and normalized `req_llm` execution
 
 This phase makes Gateway a formal runtime dependency rather than only an internal resolver.
 

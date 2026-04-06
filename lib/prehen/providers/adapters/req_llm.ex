@@ -3,8 +3,10 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
 
   @behaviour Prehen.Providers.Adapter
 
+  require Logger
+
   alias Prehen.LLM.Provider
-  alias ReqLLM.Response
+  alias ReqLLM.{Response, StreamResponse, Tool}
 
   @default_receive_timeout 5_000
 
@@ -13,18 +15,35 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
       when is_binary(api_key) and is_map(payload) do
     model_id = fetch_payload(payload, "model")
     messages = fetch_payload(payload, "messages", [])
+    timeout = fetch_payload(payload, "receive_timeout", @default_receive_timeout)
 
     with {:ok, model_spec} <- build_model_spec(provider, model_id),
          {:ok, normalized_messages} <- normalize_messages(messages),
-         {:ok, response} <-
-           ReqLLM.generate_text(model_spec, normalized_messages,
-             api_key: api_key,
-             base_url: provider.base_url,
-             receive_timeout: fetch_payload(payload, "receive_timeout", @default_receive_timeout)
-           ) do
-      {:ok, normalize_response(response, model_id)}
+         {:ok, request_opts} <- build_request_opts(api_key, timeout, payload) do
+      Logger.debug(fn ->
+        "req_llm chat_completion provider=#{provider.name} model=#{model_id} stream=#{stream_request?(payload)} messages=#{length(normalized_messages)} tools=#{request_tool_count(request_opts)} tool_choice=#{inspect(Keyword.get(request_opts, :tool_choice))}"
+      end)
+
+      if stream_request?(payload) do
+        case ReqLLM.stream_text(model_spec, normalized_messages, request_opts) do
+          {:ok, %StreamResponse{} = response} ->
+            {:ok, %{mode: :stream, model: model_id, response: response}}
+
+          {:error, reason} ->
+            {:error, classify_req_llm_error(reason)}
+        end
+      else
+        case ReqLLM.generate_text(model_spec, normalized_messages, request_opts) do
+          {:ok, %Response{} = response} ->
+            {:ok, %{mode: :non_stream, model: model_id, response: response}}
+
+          {:error, reason} ->
+            {:error, classify_req_llm_error(reason)}
+        end
+      end
     else
-      {:error, reason} -> {:error, classify_req_llm_error(reason)}
+      {:error, reason} ->
+        {:error, classify_req_llm_error(reason)}
     end
   end
 
@@ -37,6 +56,7 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
        id: model_id,
        model: model_id,
        provider_model_id: model_id,
+       base_url: provider.base_url,
        capabilities: %{chat: true},
        extra: model_extra(provider)
      }}
@@ -68,28 +88,103 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
 
   defp normalize_messages(_messages), do: {:error, :invalid_request}
 
-  defp normalize_message(%{"role" => role, "content" => content}),
-    do: normalize_role_message(role, content)
+  defp normalize_message(%{"role" => role} = message), do: normalize_role_message(role, message)
 
-  defp normalize_message(%{role: role, content: content}),
-    do: normalize_role_message(role, content)
+  defp normalize_message(%{role: role} = message), do: normalize_role_message(role, message)
 
   defp normalize_message(_message), do: {:error, :invalid_request}
 
-  defp normalize_role_message(role, content) do
-    case normalize_content(content) do
-      nil ->
-        {:error, :invalid_request}
-
-      normalized ->
-        case to_string(role) do
-          "system" -> {:ok, ReqLLM.Context.system(normalized)}
-          "user" -> {:ok, ReqLLM.Context.user(normalized)}
-          "assistant" -> {:ok, ReqLLM.Context.assistant(normalized)}
-          _ -> {:error, :invalid_request}
+  defp normalize_role_message(role, message) do
+    case to_string(role) do
+      "system" ->
+        with {:ok, content} <- normalize_required_content(fetch_field(message, "content")) do
+          {:ok, ReqLLM.Context.system(content)}
         end
+
+      "user" ->
+        with {:ok, content} <- normalize_required_content(fetch_field(message, "content")) do
+          {:ok, ReqLLM.Context.user(content)}
+        end
+
+      "assistant" ->
+        normalize_assistant_message(message)
+
+      "tool" ->
+        normalize_tool_message(message)
+
+      _ ->
+        {:error, :invalid_request}
     end
   end
+
+  defp normalize_assistant_message(message) do
+    tool_calls = fetch_field(message, "tool_calls", [])
+
+    with {:ok, content} <- normalize_assistant_content(fetch_field(message, "content")),
+         {:ok, normalized_tool_calls} <- normalize_tool_calls(tool_calls) do
+      {:ok, ReqLLM.Context.assistant(content, tool_calls: normalized_tool_calls)}
+    end
+  end
+
+  defp normalize_tool_message(message) do
+    with tool_call_id when is_binary(tool_call_id) and tool_call_id != "" <-
+           fetch_field(message, "tool_call_id"),
+         {:ok, content} <- normalize_required_content(fetch_field(message, "content")) do
+      case fetch_field(message, "name") do
+        name when is_binary(name) and name != "" ->
+          {:ok, ReqLLM.Context.tool_result(tool_call_id, name, content)}
+
+        _ ->
+          {:ok, ReqLLM.Context.tool_result(tool_call_id, content)}
+      end
+    else
+      _ -> {:error, :invalid_request}
+    end
+  end
+
+  defp normalize_tool_calls(tool_calls) when is_list(tool_calls) do
+    tool_calls
+    |> Enum.reduce_while({:ok, []}, fn tool_call, {:ok, acc} ->
+      case normalize_tool_call(tool_call) do
+        {:ok, normalized} -> {:cont, {:ok, [normalized | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, normalized} -> {:ok, Enum.reverse(normalized)}
+      other -> other
+    end
+  end
+
+  defp normalize_tool_calls(_tool_calls), do: {:error, :invalid_request}
+
+  defp normalize_tool_call(%{
+         "id" => id,
+         "function" => %{"name" => name, "arguments" => arguments}
+       })
+       when is_binary(id) and is_binary(name) and is_binary(arguments) do
+    {:ok, ReqLLM.ToolCall.new(id, name, arguments)}
+  end
+
+  defp normalize_tool_call(%{
+         id: id,
+         function: %{name: name, arguments: arguments}
+       })
+       when is_binary(id) and is_binary(name) and is_binary(arguments) do
+    {:ok, ReqLLM.ToolCall.new(id, name, arguments)}
+  end
+
+  defp normalize_tool_call(_tool_call), do: {:error, :invalid_request}
+
+  defp normalize_required_content(content) do
+    case normalize_content(content) do
+      nil -> {:error, :invalid_request}
+      normalized -> {:ok, normalized}
+    end
+  end
+
+  defp normalize_assistant_content(nil), do: {:ok, ""}
+  defp normalize_assistant_content(content), do: normalize_required_content(content)
 
   defp normalize_content(content) when is_binary(content), do: content
 
@@ -109,52 +204,118 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
 
   defp normalize_content(_content), do: nil
 
-  defp normalize_response(%Response{} = response, model_id) do
-    finish_reason =
-      response.finish_reason
-      |> normalize_finish_reason()
-
-    response_map = %{
-      "id" => response.id || "chatcmpl_prehen",
-      "object" => "chat.completion",
-      "model" => model_id,
-      "choices" => [
-        %{
-          "index" => 0,
-          "message" => %{
-            "role" => "assistant",
-            "content" => Response.text(response) || ""
-          },
-          "finish_reason" => finish_reason
-        }
-      ]
-    }
-
-    case normalize_usage(response.usage) do
-      nil -> response_map
-      usage -> Map.put(response_map, "usage", usage)
+  defp build_request_opts(api_key, timeout, payload) do
+    with {:ok, tools} <- normalize_tools(fetch_payload(payload, "tools", [])),
+         {:ok, tool_choice} <- normalize_tool_choice(fetch_payload(payload, "tool_choice")),
+         {:ok, parallel_tool_calls} <-
+           normalize_optional_boolean(fetch_payload(payload, "parallel_tool_calls")) do
+      {:ok,
+       [api_key: api_key, receive_timeout: timeout]
+       |> maybe_put_opt(:tools, tools)
+       |> maybe_put_opt(:tool_choice, tool_choice)
+       |> maybe_put_opt(:parallel_tool_calls, parallel_tool_calls)}
     end
   end
 
-  defp normalize_finish_reason(nil), do: "stop"
-  defp normalize_finish_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp normalize_finish_reason(reason) when is_binary(reason), do: reason
-  defp normalize_finish_reason(_reason), do: "stop"
+  defp normalize_tools(nil), do: {:ok, []}
+  defp normalize_tools([]), do: {:ok, []}
 
-  defp normalize_usage(usage) when is_map(usage) do
-    prompt_tokens = Map.get(usage, :input_tokens, Map.get(usage, "input_tokens"))
-    completion_tokens = Map.get(usage, :output_tokens, Map.get(usage, "output_tokens"))
-
-    if is_integer(prompt_tokens) and is_integer(completion_tokens) do
-      %{
-        "prompt_tokens" => prompt_tokens,
-        "completion_tokens" => completion_tokens,
-        "total_tokens" => prompt_tokens + completion_tokens
-      }
+  defp normalize_tools(tools) when is_list(tools) do
+    tools
+    |> Enum.reduce_while({:ok, []}, fn tool, {:ok, acc} ->
+      case normalize_tool(tool) do
+        {:ok, normalized} -> {:cont, {:ok, [normalized | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, normalized} -> {:ok, Enum.reverse(normalized)}
+      other -> other
     end
   end
 
-  defp normalize_usage(_usage), do: nil
+  defp normalize_tools(_tools), do: {:error, :invalid_request}
+
+  defp normalize_tool(%{
+         "type" => "function",
+         "function" =>
+           %{
+             "name" => name,
+             "description" => description,
+             "parameters" => parameters
+           } = function
+       })
+       when is_binary(name) and is_binary(description) and is_map(parameters) do
+    {:ok,
+     Tool.new!(
+       name: name,
+       description: description,
+       parameter_schema: parameters,
+       strict: Map.get(function, "strict", false) == true,
+       callback: fn _args -> {:ok, %{}} end
+     )}
+  end
+
+  defp normalize_tool(%{
+         type: "function",
+         function:
+           %{
+             name: name,
+             description: description,
+             parameters: parameters
+           } = function
+       })
+       when is_binary(name) and is_binary(description) and is_map(parameters) do
+    {:ok,
+     Tool.new!(
+       name: name,
+       description: description,
+       parameter_schema: parameters,
+       strict: Map.get(function, :strict, false) == true,
+       callback: fn _args -> {:ok, %{}} end
+     )}
+  end
+
+  defp normalize_tool(_tool), do: {:error, :invalid_request}
+
+  defp normalize_tool_choice(nil), do: {:ok, nil}
+  defp normalize_tool_choice(choice) when choice in [:auto, :none, :required], do: {:ok, choice}
+
+  defp normalize_tool_choice(choice) when choice in ["auto", "none", "required"],
+    do: {:ok, choice}
+
+  defp normalize_tool_choice(%{"type" => "function", "function" => %{"name" => name}})
+       when is_binary(name),
+       do: {:ok, %{type: "tool", name: name}}
+
+  defp normalize_tool_choice(%{type: "function", function: %{name: name}}) when is_binary(name),
+    do: {:ok, %{type: "tool", name: name}}
+
+  defp normalize_tool_choice(%{"type" => "tool", "name" => name}) when is_binary(name),
+    do: {:ok, %{type: "tool", name: name}}
+
+  defp normalize_tool_choice(%{type: "tool", name: name}) when is_binary(name),
+    do: {:ok, %{type: "tool", name: name}}
+
+  defp normalize_tool_choice(_choice), do: {:error, :invalid_request}
+
+  defp normalize_optional_boolean(nil), do: {:ok, nil}
+  defp normalize_optional_boolean(value) when is_boolean(value), do: {:ok, value}
+  defp normalize_optional_boolean(_value), do: {:error, :invalid_request}
+
+  defp stream_request?(payload) do
+    fetch_payload(payload, "stream", false) == true
+  end
+
+  defp maybe_put_opt(opts, _key, nil), do: opts
+  defp maybe_put_opt(opts, _key, []), do: opts
+  defp maybe_put_opt(opts, key, value), do: Keyword.put(opts, key, value)
+
+  defp request_tool_count(opts), do: opts |> Keyword.get(:tools, []) |> length()
+
+  defp fetch_field(map, key, default \\ nil) when is_map(map) do
+    Map.get(map, key, Map.get(map, String.to_atom(key), default))
+  end
 
   defp classify_req_llm_error(%Req.TransportError{reason: :timeout}), do: :timeout
   defp classify_req_llm_error(%Req.TransportError{}), do: :network_error
