@@ -631,6 +631,40 @@ defmodule Prehen.ConfigTest do
     assert log =~ "Failed to build Prehen LLM catalog"
   end
 
+  test "defaults provider auth_ref to the provider name when omitted" do
+    config =
+      Config.load(
+        user_config: %{
+          profiles: [
+            %{
+              id: "coder",
+              label: "Coder",
+              runtime: "pi",
+              default_provider: "acme-openai",
+              default_model: "gpt-4.1-mini"
+            }
+          ],
+          providers: %{
+            "acme-openai" => %{
+              "adapter" => "openai_compatible",
+              "base_url" => "https://llm.acme.test/v1"
+            }
+          },
+          llm_routes: %{
+            "coder_default" => %{
+              "primary" => %{"provider" => "acme-openai", "model" => "gpt-4.1-mini"}
+            }
+          },
+          channels: %{},
+          mounts: %{}
+        }
+      )
+
+    assert config.llm_catalog_status == :valid
+    assert config.llm_catalog.providers["acme-openai"].auth_ref == "acme-openai"
+    assert config.llm_catalog.providers["acme-openai"].base_url == "https://llm.acme.test/v1"
+  end
+
   test "rejects route-backed defaults when the configured llm route is missing from the catalog" do
     config =
       Config.load(

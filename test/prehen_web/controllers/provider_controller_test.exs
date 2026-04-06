@@ -19,6 +19,9 @@ defmodule PrehenWeb.ProviderControllerTest do
 
     File.write!(Path.join(prehen_home, "config.yaml"), """
     providers:
+      acme-openai:
+        adapter: openai_compatible
+        base_url: https://llm.acme.test/v1
       openai:
         adapter: openai_compatible
         base_url: https://api.openai.com/v1
@@ -46,7 +49,22 @@ defmodule PrehenWeb.ProviderControllerTest do
     conn = get(conn, "/providers")
 
     assert %{"providers" => providers} = json_response(conn, 200)
-    assert [%{"name" => "openai", "status" => "missing"}] = providers
+
+    assert Enum.find(providers, &(&1["name"] == "acme-openai")) == %{
+             "name" => "acme-openai",
+             "adapter" => "openai_compatible",
+             "base_url" => "https://llm.acme.test/v1",
+             "auth_ref" => "acme-openai",
+             "status" => "missing"
+           }
+
+    assert Enum.find(providers, &(&1["name"] == "openai")) == %{
+             "name" => "openai",
+             "adapter" => "openai_compatible",
+             "base_url" => "https://api.openai.com/v1",
+             "auth_ref" => "openai",
+             "status" => "missing"
+           }
   end
 
   test "stores api key credentials", %{conn: conn, prehen_home: prehen_home} do
@@ -63,5 +81,29 @@ defmodule PrehenWeb.ProviderControllerTest do
              File.read(Path.join([prehen_home, "providers", "openai", "credentials.json"]))
 
     assert body =~ "\"api_key\":\"sk-test\""
+  end
+
+  test "stores api key credentials for a custom provider that omits auth_ref", %{
+    conn: conn,
+    prehen_home: prehen_home
+  } do
+    conn =
+      put(conn, "/providers/acme-openai/credentials", %{
+        "type" => "api_key",
+        "api_key" => "sk-acme"
+      })
+
+    assert %{
+             "provider" => %{
+               "name" => "acme-openai",
+               "auth_ref" => "acme-openai",
+               "status" => "configured"
+             }
+           } = json_response(conn, 200)
+
+    assert {:ok, body} =
+             File.read(Path.join([prehen_home, "providers", "acme-openai", "credentials.json"]))
+
+    assert body =~ "\"api_key\":\"sk-acme\""
   end
 end

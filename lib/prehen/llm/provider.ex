@@ -13,12 +13,14 @@ defmodule Prehen.LLM.Provider do
         }
 
   def build(name, attrs) when is_map(attrs) do
+    provider_name = to_string(name)
+
     with {:ok, adapter} <- normalize_adapter(fetch_attr(attrs, :adapter)),
          {:ok, base_url} <- required_string(fetch_attr(attrs, :base_url), :base_url),
-         {:ok, auth_ref} <- required_string(fetch_attr(attrs, :auth_ref), :auth_ref) do
+         {:ok, auth_ref} <- auth_ref(attrs, provider_name) do
       {:ok,
        %__MODULE__{
-         name: to_string(name),
+         name: provider_name,
          adapter: adapter,
          base_url: base_url,
          auth_ref: auth_ref
@@ -56,6 +58,25 @@ defmodule Prehen.LLM.Provider do
   defp required_string(value, _field) when is_atom(value), do: {:ok, to_string(value)}
   defp required_string(nil, _field), do: {:error, :missing_field}
   defp required_string(_value, _field), do: {:error, :invalid_string}
+
+  defp auth_ref(attrs, provider_name) do
+    case normalize_optional_string(fetch_attr(attrs, :auth_ref)) do
+      nil -> {:ok, provider_name}
+      auth_ref -> required_string(auth_ref, :auth_ref)
+    end
+  end
+
+  defp normalize_optional_string(nil), do: nil
+
+  defp normalize_optional_string(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_optional_string(value) when is_atom(value), do: to_string(value)
+  defp normalize_optional_string(_value), do: nil
 
   defp fetch_attr(attrs, key) do
     Map.get(attrs, key, Map.get(attrs, Atom.to_string(key)))
