@@ -16,12 +16,13 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
     model_id = fetch_payload(payload, "model")
     messages = fetch_payload(payload, "messages", [])
     timeout = fetch_payload(payload, "receive_timeout", @default_receive_timeout)
+    wire_protocol = requested_wire_protocol(payload)
 
-    with {:ok, model_spec} <- build_model_spec(provider, model_id),
+    with {:ok, model_spec} <- build_model_spec(provider, model_id, wire_protocol),
          {:ok, normalized_messages} <- normalize_messages(messages),
-         {:ok, request_opts} <- build_request_opts(api_key, timeout, payload) do
+         {:ok, request_opts} <- build_request_opts(api_key, timeout, payload, wire_protocol) do
       Logger.debug(fn ->
-        "req_llm chat_completion provider=#{provider.name} model=#{model_id} stream=#{stream_request?(payload)} messages=#{length(normalized_messages)} tools=#{request_tool_count(request_opts)} tool_choice=#{inspect(Keyword.get(request_opts, :tool_choice))}"
+        "req_llm chat_completion provider=#{provider.name} model=#{model_id} protocol=#{wire_protocol || "default"} stream=#{stream_request?(payload)} messages=#{length(normalized_messages)} tools=#{request_tool_count(request_opts)} tool_choice=#{inspect(Keyword.get(request_opts, :tool_choice))}"
       end)
 
       if stream_request?(payload) do
@@ -49,7 +50,8 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
 
   def chat_completion(_provider, _credential, _payload), do: {:error, :invalid_credentials}
 
-  defp build_model_spec(provider, model_id) when is_binary(model_id) and model_id != "" do
+  defp build_model_spec(provider, model_id, wire_protocol)
+       when is_binary(model_id) and model_id != "" do
     {:ok,
      %{
        provider: req_llm_provider(provider),
@@ -58,19 +60,25 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
        provider_model_id: model_id,
        base_url: provider.base_url,
        capabilities: %{chat: true},
-       extra: model_extra(provider)
+       extra: model_extra(provider, wire_protocol)
      }}
   end
 
-  defp build_model_spec(_provider, _model_id), do: {:error, :invalid_request}
+  defp build_model_spec(_provider, _model_id, _wire_protocol), do: {:error, :invalid_request}
 
   defp req_llm_provider(%Provider{adapter: :openai_compatible}), do: :openai
   defp req_llm_provider(%Provider{adapter: :anthropic_compatible}), do: :anthropic
 
-  defp model_extra(%Provider{adapter: :openai_compatible}),
+  defp model_extra(%Provider{adapter: :openai_compatible}, nil),
     do: %{wire: %{protocol: "openai_chat"}}
 
-  defp model_extra(%Provider{adapter: :anthropic_compatible}), do: %{}
+  defp model_extra(%Provider{adapter: :openai_compatible}, "openai_chat"),
+    do: %{wire: %{protocol: "openai_chat"}}
+
+  defp model_extra(%Provider{adapter: :openai_compatible}, "openai_responses"),
+    do: %{wire: %{protocol: "openai_responses"}}
+
+  defp model_extra(%Provider{adapter: :anthropic_compatible}, _wire_protocol), do: %{}
 
   defp normalize_messages(messages) when is_list(messages) do
     messages
@@ -204,9 +212,10 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
 
   defp normalize_content(_content), do: nil
 
-  defp build_request_opts(api_key, timeout, payload) do
-    with {:ok, tools} <- normalize_tools(fetch_payload(payload, "tools", [])),
-         {:ok, tool_choice} <- normalize_tool_choice(fetch_payload(payload, "tool_choice")),
+  defp build_request_opts(api_key, timeout, payload, wire_protocol) do
+    with {:ok, tools} <- normalize_tools(fetch_payload(payload, "tools", []), wire_protocol),
+         {:ok, tool_choice} <-
+           normalize_tool_choice(fetch_payload(payload, "tool_choice"), wire_protocol),
          {:ok, parallel_tool_calls} <-
            normalize_optional_boolean(fetch_payload(payload, "parallel_tool_calls")) do
       {:ok,
@@ -217,13 +226,13 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
     end
   end
 
-  defp normalize_tools(nil), do: {:ok, []}
-  defp normalize_tools([]), do: {:ok, []}
+  defp normalize_tools(nil, _wire_protocol), do: {:ok, []}
+  defp normalize_tools([], _wire_protocol), do: {:ok, []}
 
-  defp normalize_tools(tools) when is_list(tools) do
+  defp normalize_tools(tools, wire_protocol) when is_list(tools) do
     tools
     |> Enum.reduce_while({:ok, []}, fn tool, {:ok, acc} ->
-      case normalize_tool(tool) do
+      case normalize_tool(tool, wire_protocol) do
         {:ok, normalized} -> {:cont, {:ok, [normalized | acc]}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -234,17 +243,20 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
     end
   end
 
-  defp normalize_tools(_tools), do: {:error, :invalid_request}
+  defp normalize_tools(_tools, _wire_protocol), do: {:error, :invalid_request}
 
-  defp normalize_tool(%{
-         "type" => "function",
-         "function" =>
-           %{
-             "name" => name,
-             "description" => description,
-             "parameters" => parameters
-           } = function
-       })
+  defp normalize_tool(
+         %{
+           "type" => "function",
+           "function" =>
+             %{
+               "name" => name,
+               "description" => description,
+               "parameters" => parameters
+             } = function
+         },
+         _wire_protocol
+       )
        when is_binary(name) and is_binary(description) and is_map(parameters) do
     {:ok,
      Tool.new!(
@@ -256,15 +268,18 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
      )}
   end
 
-  defp normalize_tool(%{
-         type: "function",
-         function:
-           %{
-             name: name,
-             description: description,
-             parameters: parameters
-           } = function
-       })
+  defp normalize_tool(
+         %{
+           type: "function",
+           function:
+             %{
+               name: name,
+               description: description,
+               parameters: parameters
+             } = function
+         },
+         _wire_protocol
+       )
        when is_binary(name) and is_binary(description) and is_map(parameters) do
     {:ok,
      Tool.new!(
@@ -276,28 +291,102 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
      )}
   end
 
-  defp normalize_tool(_tool), do: {:error, :invalid_request}
+  defp normalize_tool(
+         %{
+           "type" => "function",
+           "name" => name,
+           "description" => description,
+           "parameters" => parameters
+         },
+         "openai_responses"
+       )
+       when is_binary(name) and is_binary(description) and is_map(parameters) do
+    {:ok,
+     Tool.new!(
+       name: name,
+       description: description,
+       parameter_schema: parameters,
+       strict: true,
+       callback: fn _args -> {:ok, %{}} end
+     )}
+  end
 
-  defp normalize_tool_choice(nil), do: {:ok, nil}
-  defp normalize_tool_choice(choice) when choice in [:auto, :none, :required], do: {:ok, choice}
+  defp normalize_tool(
+         %{
+           type: "function",
+           name: name,
+           description: description,
+           parameters: parameters
+         },
+         "openai_responses"
+       )
+       when is_binary(name) and is_binary(description) and is_map(parameters) do
+    {:ok,
+     Tool.new!(
+       name: name,
+       description: description,
+       parameter_schema: parameters,
+       strict: true,
+       callback: fn _args -> {:ok, %{}} end
+     )}
+  end
 
-  defp normalize_tool_choice(choice) when choice in ["auto", "none", "required"],
+  defp normalize_tool(_tool, _wire_protocol), do: {:error, :invalid_request}
+
+  defp normalize_tool_choice(nil, _wire_protocol), do: {:ok, nil}
+
+  defp normalize_tool_choice(choice, _wire_protocol) when choice in [:auto, :none, :required],
     do: {:ok, choice}
 
-  defp normalize_tool_choice(%{"type" => "function", "function" => %{"name" => name}})
+  defp normalize_tool_choice(choice, _wire_protocol) when choice in ["auto", "none", "required"],
+    do: {:ok, choice}
+
+  defp normalize_tool_choice(
+         %{"type" => "function", "function" => %{"name" => name}} = choice,
+         "openai_responses"
+       )
+       when is_binary(name),
+       do: {:ok, %{type: "function", function: %{name: name_from_tool_choice(choice)}}}
+
+  defp normalize_tool_choice(
+         %{type: "function", function: %{name: name}} = choice,
+         "openai_responses"
+       )
+       when is_binary(name),
+       do: {:ok, %{type: "function", function: %{name: name_from_tool_choice(choice)}}}
+
+  defp normalize_tool_choice(%{"type" => "function", "name" => name}, "openai_responses")
+       when is_binary(name),
+       do: {:ok, %{type: "function", function: %{name: name}}}
+
+  defp normalize_tool_choice(%{type: "function", name: name}, "openai_responses")
+       when is_binary(name),
+       do: {:ok, %{type: "function", function: %{name: name}}}
+
+  defp normalize_tool_choice(
+         %{"type" => "function", "function" => %{"name" => name}},
+         _wire_protocol
+       )
        when is_binary(name),
        do: {:ok, %{type: "tool", name: name}}
 
-  defp normalize_tool_choice(%{type: "function", function: %{name: name}}) when is_binary(name),
+  defp normalize_tool_choice(%{type: "function", function: %{name: name}}, _wire_protocol)
+       when is_binary(name),
+       do: {:ok, %{type: "tool", name: name}}
+
+  defp normalize_tool_choice(%{"type" => "tool", "name" => name}, _wire_protocol)
+       when is_binary(name),
+       do: {:ok, %{type: "tool", name: name}}
+
+  defp normalize_tool_choice(%{type: "tool", name: name}, _wire_protocol) when is_binary(name),
     do: {:ok, %{type: "tool", name: name}}
 
-  defp normalize_tool_choice(%{"type" => "tool", "name" => name}) when is_binary(name),
-    do: {:ok, %{type: "tool", name: name}}
+  defp normalize_tool_choice(_choice, _wire_protocol), do: {:error, :invalid_request}
 
-  defp normalize_tool_choice(%{type: "tool", name: name}) when is_binary(name),
-    do: {:ok, %{type: "tool", name: name}}
-
-  defp normalize_tool_choice(_choice), do: {:error, :invalid_request}
+  defp name_from_tool_choice(choice) when is_map(choice) do
+    get_in(choice, ["function", "name"]) ||
+      get_in(choice, [:function, :name])
+  end
 
   defp normalize_optional_boolean(nil), do: {:ok, nil}
   defp normalize_optional_boolean(value) when is_boolean(value), do: {:ok, value}
@@ -312,6 +401,10 @@ defmodule Prehen.Providers.Adapters.ReqLLM do
   defp maybe_put_opt(opts, key, value), do: Keyword.put(opts, key, value)
 
   defp request_tool_count(opts), do: opts |> Keyword.get(:tools, []) |> length()
+
+  defp requested_wire_protocol(payload) do
+    fetch_payload(payload, "_prehen_wire_protocol")
+  end
 
   defp fetch_field(map, key, default \\ nil) when is_map(map) do
     Map.get(map, key, Map.get(map, String.to_atom(key), default))

@@ -900,7 +900,8 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
       runtime_model: gateway_model(provider, model),
       env: %{
         "OPENAI_BASE_URL" => local_llm_gateway_base_url(),
-        "OPENAI_API_KEY" => @local_gateway_api_key
+        "OPENAI_API_KEY" => @local_gateway_api_key,
+        "PREHEN_OPENAI_PROTOCOL" => "responses"
       }
     }
   end

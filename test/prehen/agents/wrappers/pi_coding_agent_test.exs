@@ -26,6 +26,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     assert launch.env["PREHEN_MODEL"] == "gpt-5.4-mini"
     assert launch.env["OPENAI_BASE_URL"] == llm_gateway_base_url()
     assert launch.env["OPENAI_API_KEY"] == "prehen-local-gateway"
+    assert launch.env["PREHEN_OPENAI_PROTOCOL"] == "responses"
     refute Map.has_key?(launch.env, "PREHEN_PROMPT")
     assert launch.mcp_status == :contract_unavailable
 
@@ -92,6 +93,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     assert launch.env["PREHEN_MODEL"] == "prehen/coder_default"
     assert launch.env["OPENAI_BASE_URL"] == llm_gateway_base_url()
     assert launch.env["OPENAI_API_KEY"] == "prehen-local-gateway"
+    assert launch.env["PREHEN_OPENAI_PROTOCOL"] == "responses"
   end
 
   test "build_launch_spec injects MCP HTTP flags when pi advertises flag-based ingestion" do

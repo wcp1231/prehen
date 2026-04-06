@@ -22,6 +22,7 @@ defmodule PrehenWeb.Router do
 
     post("/mcp", MCPController, :handle)
     post("/compat/openai/v1/chat/completions", LLMOpenAIController, :create_chat_completion)
+    post("/compat/openai/v1/responses", LLMOpenAIController, :create_response)
     post("/providers", ProviderController, :create)
     get("/providers", ProviderController, :index)
     put("/providers/:provider/credentials", ProviderController, :put_credentials)

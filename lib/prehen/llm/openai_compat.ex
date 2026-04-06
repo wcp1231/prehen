@@ -5,6 +5,8 @@ defmodule Prehen.LLM.OpenAICompat do
 
   alias ReqLLM.{Response, StreamChunk, StreamResponse, ToolCall}
 
+  @wire_protocol "openai_chat"
+
   @type encoded_response :: %{
           status: non_neg_integer(),
           headers: [{binary(), binary()}],
@@ -14,7 +16,7 @@ defmodule Prehen.LLM.OpenAICompat do
   @spec normalize_chat_request(map()) :: {:ok, map()} | {:error, :invalid_request}
   def normalize_chat_request(%{"model" => model, "messages" => messages} = payload)
       when is_binary(model) and is_list(messages),
-      do: {:ok, payload}
+      do: {:ok, Map.put(payload, "_prehen_wire_protocol", @wire_protocol)}
 
   def normalize_chat_request(_payload), do: {:error, :invalid_request}
 
