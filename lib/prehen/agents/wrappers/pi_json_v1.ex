@@ -44,16 +44,10 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1 do
     buffer = state.buffer <> data
     {lines, rest} = split_lines(buffer, [])
 
-    case Enum.reduce_while(lines, {:ok, %{state | buffer: rest}, []}, fn line, {:ok, acc, events} ->
-      case consume_line(acc, line) do
-        {:ok, next_state, new_events} -> {:cont, {:ok, next_state, events ++ new_events}}
-        {:completed, next_state, new_events} -> {:halt, {:completed, next_state, events ++ new_events}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end) do
+    case consume_lines(lines, %{state | buffer: rest}, []) do
       {:ok, next_state, []} -> {:ok, next_state}
-      {:ok, next_state, events} -> {:ok, next_state, events}
-      {:completed, next_state, events} -> {:completed, %{next_state | buffer: ""}, events}
+      {:ok, next_state, events_rev} -> {:ok, next_state, Enum.reverse(events_rev)}
+      {:completed, next_state, events_rev} -> {:completed, %{next_state | buffer: ""}, Enum.reverse(events_rev)}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -126,6 +120,25 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1 do
           {:ok, event} -> consume_event(state, event)
           {:error, _reason} -> {:error, :contract_failed}
         end
+    end
+  end
+
+  defp consume_lines([], state, events_rev), do: {:ok, state, events_rev}
+
+  defp consume_lines([line | tail], state, events_rev) do
+    case consume_line(state, line) do
+      {:ok, next_state, new_events} ->
+        consume_lines(tail, next_state, Enum.reverse(new_events, events_rev))
+
+      {:completed, next_state, new_events} ->
+        if tail == [] and next_state.buffer == "" do
+          {:completed, next_state, Enum.reverse(new_events, events_rev)}
+        else
+          {:error, :contract_failed}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

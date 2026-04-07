@@ -35,6 +35,37 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1Test do
     assert state.assistant_text == "hello"
   end
 
+  test "buffers partial stdout lines across chunks and completes on the second chunk" do
+    state =
+      PiJsonV1.new_run(message_id: "msg_1")
+      |> PiJsonV1.accept_header!(~s({"type":"session","version":3,"id":"pi_1","cwd":"/tmp"}))
+
+    first_chunk =
+      ~s({"type":"message_update","message":{"role":"assistant","content":[]},"assistantMessageEvent":{"type":"text_)
+
+    assert {:ok, buffered_state} = PiJsonV1.consume_stdout(state, first_chunk)
+    assert buffered_state.buffer == first_chunk
+
+    second_chunk =
+      ~s(delta","delta":"hello"}}\n{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"hello"}]}]}\n)
+
+    assert {:completed, next_state,
+            [
+              %{
+                "type" => "session.output.delta",
+                "payload" => %{"message_id" => "msg_1", "text" => "hello"}
+              },
+              %{
+                "type" => "session.output.completed",
+                "payload" => %{"message_id" => "msg_1"}
+              }
+            ]} =
+             PiJsonV1.consume_stdout(buffered_state, second_chunk)
+
+    assert next_state.completed?
+    assert next_state.assistant_text == "hello"
+  end
+
   test "ignores documented lifecycle and queue events that do not affect output" do
     state =
       PiJsonV1.new_run(message_id: "msg_1")
@@ -51,6 +82,17 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1Test do
     assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"auto_retry_end"}\n))
     assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"tool_execution_started"}\n))
     assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"tool_execution_completed"}\n))
+  end
+
+  test "rejects post-terminal noise in the same stdout chunk" do
+    state =
+      PiJsonV1.new_run(message_id: "msg_1")
+      |> PiJsonV1.accept_header!(~s({"type":"session","version":3,"id":"pi_1","cwd":"/tmp"}))
+
+    chunk =
+      ~s({"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"done"}]}]}\n{"type":"turn_end"}\n)
+
+    assert {:error, :contract_failed} = PiJsonV1.consume_stdout(state, chunk)
   end
 
   test "rejects unknown event types after the header" do
