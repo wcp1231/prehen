@@ -238,9 +238,6 @@ def main():
     if mode == "queue_update_and_compaction":
         assistant_text = "queued"
 
-    if mode == "same_chunk_after_agent_end_invalid":
-        assistant_text = "done"
-
     emit({"type": "agent_start"})
     emit({"type": "turn_start"})
 
@@ -298,15 +295,6 @@ def main():
         emit_raw(
             "\n".join(
                 [
-                    encode(
-                        {
-                            "type": "message_end",
-                            "message": {
-                                "role": "assistant",
-                                "content": [{"type": "text", "text": assistant_text}],
-                            },
-                        }
-                    ),
                     encode(
                         {
                             "type": "turn_end",

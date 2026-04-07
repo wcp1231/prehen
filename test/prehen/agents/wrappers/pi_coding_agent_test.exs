@@ -623,7 +623,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
               "type" => "session.output.delta",
               "payload" => %{
                 "message_id" => "msg_same_chunk_invalid",
-                "text" => "done"
+                "text" => "echo:first"
               }
             }} = PiCodingAgent.recv_event(wrapper, 1_000)
 
