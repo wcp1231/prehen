@@ -173,13 +173,15 @@ Required component-level commands should look like:
   - `mix compile`
   - `mix release`
 - frontend:
-  - `npm test`
-  - `npm run build`
+  - `bun run test`
+  - `bun run build`
 - VFS:
   - `cargo test`
   - `cargo build --release`
 
 These commands should remain meaningful on their own. Product packaging must not be the only way to validate correctness.
+
+Frontend dependency management should use `bun`, not `npm`, so local development, lockfiles, and CI all stay aligned on the same package-manager workflow.
 
 ### 5.2 Integration Layer
 
@@ -208,12 +210,15 @@ The release flow should be expressed through stable entrypoints such as:
 - `make test-frontend`
 - `make test-vfs`
 - `make test-integration`
+- `make check`
 - `make build-gateway`
 - `make build-frontend`
 - `make build-vfs`
 - `make package`
 
 The exact task runner is flexible. The important part is keeping component build steps and final assembly explicit.
+
+Those entrypoints must be first-class local workflows. CI should call the same `make`, `mix`, `bun`, and `cargo` commands that a developer can run locally rather than inventing a separate CI-only build procedure.
 
 ## 6. Release Artifact Strategy
 
@@ -300,6 +305,12 @@ The product repository should use path-aware CI jobs:
   - triggered on main, release branches, and release workflows
 
 This keeps day-to-day validation efficient while preserving a full product confidence gate when it matters.
+
+CI should mirror local execution as closely as possible:
+
+- install the same toolchains used locally
+- invoke the same stable product entrypoints
+- avoid CI-only scripts that cannot be reproduced on a developer machine
 
 ### 8.2 Agent Repository CI
 

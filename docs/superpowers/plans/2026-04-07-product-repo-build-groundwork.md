@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Establish the phase-1 product-repository groundwork for Prehen by making the current repo support independent frontend and native VFS builds, wiring the React inbox into the Gateway runtime, and adding explicit product build and CI entrypoints.
+**Goal:** Establish the phase-1 product-repository groundwork for Prehen by making the current repo support independent frontend and native VFS builds, wiring the React inbox into the Gateway runtime, and adding explicit product build and CI entrypoints that work locally and in CI.
 
 **Architecture:** Keep the current repository as the product repository and limit this plan to in-repo groundwork. The plan replaces the handwritten inbox shell with the built React frontend, scaffolds `native/vfs` as a Gateway-owned native component, and introduces product build tasks plus path-aware CI without yet extracting the Rust agent into its own repository.
 
-**Tech Stack:** Elixir 1.19, Phoenix 1.8, React 19, Vite 7, Vitest, Rust/Cargo, ExUnit, GitHub Actions, Make
+**Tech Stack:** Elixir 1.19, Phoenix 1.8, React 19, Vite 7, Vitest, Bun, Rust/Cargo, ExUnit, GitHub Actions, Make
 
 ---
 
@@ -17,7 +17,7 @@ This spec spans multiple phases, but this plan intentionally implements only the
 - frontend build and test entrypoints
 - runtime serving of the built React inbox
 - native VFS scaffold and packaging path conventions
-- explicit product build entrypoints
+- explicit local-first product build entrypoints
 - path-aware CI for Gateway, frontend, VFS, integration, and packaging
 
 This plan does not cover:
@@ -71,12 +71,12 @@ Follow-on plans should cover:
 - `Makefile`
   Stable product-level build and test entrypoints.
 - `.github/workflows/product-ci.yml`
-  Path-aware product CI pipeline.
+  Path-aware product CI pipeline that reuses the same local entrypoints.
 
 ### Files to modify
 
 - `frontend/package.json`
-  Add the `test` script and testing dependencies.
+  Add the `test` script, Bun-oriented workflow, and testing dependencies.
 - `frontend/vite.config.ts`
   Emit a manifest and build into the Gateway-served static layout.
 - `frontend/index.html`
@@ -96,6 +96,7 @@ Follow-on plans should cover:
 - Build path resolution lives in a dedicated Elixir module so both Mix tasks and runtime asset loading use the same paths.
 - Frontend integration is handled in this plan because product packaging is not useful unless the packaged UI is actually served by Gateway.
 - Agent repository extraction is intentionally deferred because it is a separate release-boundary project once a Rust agent exists.
+- Local build and test commands are first-class. CI should only mirror those commands, not define a separate unreproducible workflow.
 
 ## Task 1: Add a real frontend test harness and packageable build output
 
@@ -156,7 +157,7 @@ import "@testing-library/jest-dom/vitest";
 
 - [ ] **Step 2: Run the frontend test command and verify it fails**
 
-Run: `cd frontend && npm test`
+Run: `cd frontend && bun run test`
 
 Expected: `FAIL` because `vitest`, `@testing-library/react`, and the new config/setup files do not exist yet.
 
@@ -242,7 +243,7 @@ export default defineConfig({
 
 - [ ] **Step 4: Run the frontend test and build commands and verify they pass**
 
-Run: `cd frontend && npm test && npm run build`
+Run: `cd frontend && bun run test && bun run build`
 
 Expected:
 - `PASS` for the Vitest suite
@@ -402,7 +403,7 @@ Run: `mix test test/prehen/build/artifacts_test.exs test/prehen_web/frontend_ass
 
 Expected: `PASS`
 
-Run: `cd frontend && npm run build && cd .. && mix test test/prehen_web/controllers/inbox_page_controller_test.exs`
+Run: `cd frontend && bun run build && cd .. && mix test test/prehen_web/controllers/inbox_page_controller_test.exs`
 
 Expected: `PASS` after updating or adding the inbox page controller test to assert the response contains `<div id="root"></div>` and a `/frontend/assets/` module script.
 
@@ -520,7 +521,7 @@ defmodule Mix.Tasks.Prehen.BuildFrontend do
     {opts, _argv, _invalid} = OptionParser.parse(args, switches: [skip_command: :boolean])
 
     unless opts[:skip_command] do
-      {_, 0} = System.cmd("npm", ["run", "build"], cd: Path.join(Artifacts.repo_root(), "frontend"), into: IO.stream(:stdio, :line))
+      {_, 0} = System.cmd("bun", ["run", "build"], cd: Path.join(Artifacts.repo_root(), "frontend"), into: IO.stream(:stdio, :line))
     end
 
     unless File.exists?(Artifacts.frontend_manifest_path()) do
@@ -564,19 +565,21 @@ end
 
 ```make
 # Makefile
-.PHONY: test-gateway test-frontend test-vfs test-integration build-gateway build-frontend build-vfs package
+.PHONY: test-gateway test-frontend test-vfs test-integration check build-gateway build-frontend build-vfs package
 
 test-gateway:
 	mix test
 
 test-frontend:
-	cd frontend && npm test
+	cd frontend && bun run test
 
 test-vfs:
 	cargo test --manifest-path native/vfs/Cargo.toml
 
 test-integration:
 	mix test --no-start test/prehen_web/controllers/inbox_page_controller_test.exs test/prehen/agents/wrappers/pi_json_v1_contract_test.exs
+
+check: test-gateway test-frontend test-vfs test-integration
 
 build-gateway:
 	mix compile
@@ -602,9 +605,10 @@ Run: `mix test test/mix/tasks/prehen.build_frontend_test.exs test/mix/tasks/preh
 
 Expected: `PASS`
 
-Run: `make build-frontend && make build-vfs && make package`
+Run: `make check && make build-frontend && make build-vfs && make package`
 
 Expected:
+- all local component and integration tests pass through `make check`
 - frontend build succeeds
 - cargo build succeeds
 - `mix release` succeeds with the packaged artifacts already staged
@@ -616,7 +620,7 @@ git add native/vfs/Cargo.toml native/vfs/src/main.rs native/vfs/tests/cli_smoke.
 git commit -m "build: add product build entrypoints"
 ```
 
-## Task 4: Add product-repository CI and document the new workflow
+## Task 4: Add local-first product CI and document the new workflow
 
 **Files:**
 - Create: `.github/workflows/product-ci.yml`
@@ -631,6 +635,7 @@ git commit -m "build: add product build entrypoints"
 - `make test-frontend`
 - `make test-vfs`
 - `make test-integration`
+- `make check`
 - `make build-frontend`
 - `make build-vfs`
 - `make package`
@@ -645,7 +650,7 @@ Add a README-focused test or verification note by extending the existing manual 
 
 - [ ] **Step 2: Run the available verification commands and note the missing workflow/docs**
 
-Run: `rg -n "make test-gateway|make package|product-ci" README.md .github/workflows`
+Run: `rg -n "make check|bun run test|product-ci" README.md .github/workflows`
 
 Expected: no matches for the new product workflow yet.
 
@@ -677,10 +682,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: '22'
-      - run: cd frontend && npm ci
+          bun-version: '1.2.20'
+      - run: cd frontend && bun install --frozen-lockfile
       - run: make test-frontend
 
   vfs-test:
@@ -699,12 +704,13 @@ jobs:
         with:
           elixir-version: '1.19.0'
           otp-version: '27.0'
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: '22'
+          bun-version: '1.2.20'
       - uses: dtolnay/rust-toolchain@stable
       - run: mix deps.get
-      - run: cd frontend && npm ci
+      - run: cd frontend && bun install --frozen-lockfile
+      - run: make check
       - run: make package
 ```
 
@@ -723,6 +729,7 @@ Component-level commands:
 - `make test-frontend`
 - `make test-vfs`
 - `make test-integration`
+- `make check`
 
 Build and package commands:
 
@@ -731,6 +738,8 @@ Build and package commands:
 - `make package`
 
 The Rust agent remains a separate executable and is not packaged from this repository.
+
+CI mirrors these same local commands. If a workflow cannot be run locally through `make`, `mix`, `bun`, or `cargo`, it should not be introduced as a CI-only path.
 ```
 
 - [ ] **Step 4: Run the final targeted verification set**
@@ -738,17 +747,20 @@ The Rust agent remains a separate executable and is not packaged from this repos
 Run:
 
 ```bash
-cd frontend && npm test && npm run build
+cd frontend && bun install --frozen-lockfile && bun run test && bun run build
 cd ..
 cargo test --manifest-path native/vfs/Cargo.toml
 mix test test/prehen/build/artifacts_test.exs test/prehen_web/frontend_assets_test.exs test/mix/tasks/prehen.build_frontend_test.exs test/mix/tasks/prehen.build_vfs_test.exs
+make check
 make test-gateway
 ```
 
 Expected:
+- Bun installs frontend dependencies locally with the checked-in lockfile
 - frontend tests and build pass
 - VFS scaffold tests pass
 - Elixir build-path and mix-task tests pass
+- the aggregate local test entrypoint passes through `make check`
 - gateway test suite still passes
 
 - [ ] **Step 5: Commit CI and documentation updates**
@@ -768,6 +780,7 @@ Spec coverage check:
 - Gateway-served packaged frontend: covered by Task 2
 - native VFS scaffold and packaged path conventions: covered by Task 3
 - path-aware CI and product assembly entrypoints: covered by Tasks 3 and 4
+- Bun-based frontend dependency management and local-first workflows: covered by Tasks 1, 3, and 4
 
 Placeholder scan:
 
@@ -781,4 +794,4 @@ Type consistency check:
 - build path references consistently use `Prehen.Build.Artifacts`
 - frontend manifest rendering consistently uses `PrehenWeb.FrontendAssets`
 - native binary name is consistently `prehen-vfs`
-- product entrypoints consistently use `make` and `mix prehen.*` task names
+- product entrypoints consistently use `make`, `mix prehen.*`, `bun`, and `cargo`
