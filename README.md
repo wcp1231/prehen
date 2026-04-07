@@ -207,7 +207,7 @@ The current stable wire target is the single-shot `pi --mode json` path. Start w
 - `docs/protocols/pi-json-v1-compatibility.md`
 - `docs/protocols/testing-strategy.md`
 
-This slice is output-only on purpose, so `steer` and `followUp` are intentionally out of scope for the current protocol contract.
+This published slice is output-only, so `steer` and `followUp` are not covered by the current docs and tests for the wire contract.
 
 ## Manual Validation
 

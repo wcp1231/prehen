@@ -7,7 +7,7 @@
 - The transport is standard process stdio.
 - `pi` writes UTF-8 JSON objects as newline-delimited lines on stdout.
 - Prehen consumes the stream line by line and treats each turn as a single-shot session.
-- The protocol is output-only for this slice. Runtime input streaming is intentionally out of scope here.
+- The protocol is output-only for this published slice. Runtime input streaming is not covered by this document.
 
 ## Accepted Event Types
 

@@ -21,16 +21,16 @@ The phase-1 Rust agent compatibility target is the same stable output slice that
 
 This keeps the future Rust implementation aligned with the existing wrapper and fixture contract behavior.
 
-## Out of Scope
+## Not Covered By This Published Slice
 
-The following are intentionally not part of this wire slice:
+The current published single-shot output-only slice does not validate the following semantics:
 
 - `steer`
 - `followUp`
 - runtime input streaming
 - protocol negotiation beyond the current `pi-json-v1` contract
 
-Those capabilities can be added later, but they are not part of the current compatibility promise.
+These semantics may be discussed or added later, but they are not part of the compatibility evidence provided by this slice today.
 
 ## Breaking-Change Rules
 

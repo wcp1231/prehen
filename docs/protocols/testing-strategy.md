@@ -34,7 +34,9 @@ These tests are the best place to lock the contract shape because they stay clos
 - they are env-gated so they do not block normal test runs
 - they are meant to catch environment or upstream drift, not replace fixture coverage
 
-The gateway smoke specifically exercises the single-shot `pi-json-v1` path and does not cover runtime input streaming.
+`pi_gateway_smoke_test.exs` specifically exercises the current single-shot `pi-json-v1` round-trip path and does not cover runtime input streaming.
+
+`pi_mcp_contract_smoke_test.exs` is a nearby MCP launch-contract probe: it checks whether the installed `pi` can advertise or accept MCP wiring, but it is separate from the JSON wire-protocol checks above.
 
 ## CI Split
 
