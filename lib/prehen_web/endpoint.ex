@@ -9,7 +9,7 @@ defmodule PrehenWeb.Endpoint do
   plug(Plug.Static,
     at: "/",
     from: :prehen,
-    only: ~w(inbox.js inbox.css)
+    only: ~w(frontend)
   )
 
   plug(Plug.Parsers,

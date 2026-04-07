@@ -3,114 +3,124 @@ defmodule PrehenWeb.InboxPageControllerTest do
 
   import Phoenix.ConnTest
 
-  @endpoint PrehenWeb.Endpoint
-  @inbox_js Path.expand("../../..", __DIR__) |> Path.join("priv/static/inbox.js")
+  alias Prehen.Build.Artifacts
+  alias PrehenWeb.FrontendAssets
 
-  test "serves the inbox HTML shell with the browser hooks" do
+  @endpoint PrehenWeb.Endpoint
+
+  setup do
+    previous_manifest_path = Application.get_env(:prehen, :frontend_manifest_path)
+
+    on_exit(fn ->
+      if previous_manifest_path do
+        Application.put_env(:prehen, :frontend_manifest_path, previous_manifest_path)
+      else
+        Application.delete_env(:prehen, :frontend_manifest_path)
+      end
+    end)
+
+    :ok
+  end
+
+  test "serves the packaged inbox HTML shell" do
+    suffix = System.unique_integer([:positive])
+
+    manifest = %{
+      "index.html" => %{
+        "file" => "assets/test-#{suffix}.js",
+        "css" => ["assets/test-#{suffix}.css"]
+      }
+    }
+
+    manifest_path = write_manifest_fixture!(manifest)
+    Application.put_env(:prehen, :frontend_manifest_path, manifest_path)
+
     conn = get(build_conn(), "/inbox")
     body = html_response(conn, 200)
 
+    {:ok, loaded_manifest} = FrontendAssets.load_manifest()
+    assert {:ok, asset_tags} = FrontendAssets.render_tags(loaded_manifest)
+    entry = Map.fetch!(manifest, "index.html")
+
     assert body =~ "Prehen Inbox"
-    assert body =~ "data-role=\"agent-select\""
-    assert body =~ "data-role=\"session-list\""
-    assert body =~ "data-role=\"history\""
-    assert body =~ "data-role=\"composer\""
-    assert body =~ "data-role=\"create-error\""
-    assert body =~ "data-role=\"connection-state\""
-    assert body =~ "data-role=\"provider-form\""
-    assert body =~ "data-role=\"provider-list\""
-    assert body =~ "data-role=\"provider-error\""
-    assert body =~ ~s(<script src="/inbox.js")
+    assert body =~ ~s(<div id="root"></div>)
+    assert body =~ asset_tags
+    assert body =~ ~s(src="/frontend/#{entry["file"]}")
   end
 
-  test "serves the inbox static assets" do
-    js_conn = get(build_conn(), "/inbox.js")
-    css_conn = get(build_conn(), "/inbox.css")
+  test "serves the built frontend static assets" do
+    suffix = System.unique_integer([:positive])
+    js_path = "assets/test-#{suffix}.js"
+    css_path = "assets/test-#{suffix}.css"
 
-    assert response(js_conn, 200) =~ "DOMContentLoaded"
-    assert response(css_conn, 200) =~ ".inbox-shell"
+    manifest = %{
+      "index.html" => %{
+        "file" => js_path,
+        "css" => [css_path]
+      }
+    }
+
+    manifest_path = write_manifest_fixture!(manifest)
+    Application.put_env(:prehen, :frontend_manifest_path, manifest_path)
+
+    write_frontend_asset!(js_path, "console.log('createRoot test');")
+    write_frontend_asset!(css_path, "#root { min-height: 100vh; }")
+
+    {:ok, manifest} = FrontendAssets.load_manifest()
+    entry = Map.fetch!(manifest, "index.html")
+    [loaded_css_path | _] = Map.fetch!(entry, "css")
+
+    js_conn = get(build_conn(), "/frontend/#{entry["file"]}")
+    css_conn = get(build_conn(), "/frontend/#{loaded_css_path}")
+
+    assert response(js_conn, 200) =~ "createRoot"
+    assert response(css_conn, 200) =~ "#root"
   end
 
-  test "browser client source keeps snapshot load failures separate from live attach failures" do
-    source = File.read!(@inbox_js)
+  test "renders a fallback message when the frontend manifest is missing" do
+    Application.put_env(:prehen, :frontend_manifest_path, missing_manifest_path())
 
-    assert source =~
-             ~r/function handleSubmitError\(sessionId, response\) \{(?s:.*?)appendSystemNote\(sessionId, .*?\);(?s:.*?)setComposerDisabled\(true\);/
+    conn = get(build_conn(), "/inbox")
+    body = html_response(conn, 200)
 
-    assert source =~ "resolveJoinFailureFromHttp"
-    assert source =~ "formatSessionTimestamp"
+    assert body =~ "mix prehen.build_frontend"
+    assert body =~ "<script>"
+  end
 
-    assert source =~
-             ~r/function appendSystemNote\(sessionId, text\) \{(?s:.*?)session_id: sessionId/
+  test "renders a fallback message when the frontend manifest is malformed" do
+    manifest_path = write_manifest_fixture!(%{"index.html" => %{}})
+    Application.put_env(:prehen, :frontend_manifest_path, manifest_path)
 
-    assert source =~ "entry.session_id === sessionId"
-    assert source =~ "function updateAssistantPreview(sessionId, messageId, text)"
+    conn = get(build_conn(), "/inbox")
+    body = html_response(conn, 200)
 
-    assert source =~
-             ~r/socket\.addEventListener\("open", function \(\) \{\s*handleSocketOpen\(socket\);/
+    assert body =~ "mix prehen.build_frontend"
+    assert body =~ "<script>"
+  end
 
-    assert source =~
-             ~r/socket\.addEventListener\("close", function \(\) \{\s*handleSocketClose\(socket\);/
+  defp write_manifest_fixture!(manifest) do
+    path = Path.join(tmp_dir!(), "manifest-#{System.unique_integer([:positive])}.json")
+    File.write!(path, Jason.encode!(manifest))
+    path
+  end
 
-    assert source =~
-             ~r/socket\.addEventListener\("message", function \(event\) \{\s*handleSocketMessage\(socket, event\);/
+  defp missing_manifest_path do
+    Path.join(tmp_dir!(), "missing-#{System.unique_integer([:positive])}.json")
+  end
 
-    assert source =~
-             ~r/function handleSocketOpen\(socket\) \{(?s:.*?)if \(socket !== state\.socket\) \{\s*return;\s*\}/
+  defp write_frontend_asset!(relative_path, contents) do
+    path = Path.join(Artifacts.frontend_build_dir(), relative_path)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, contents)
 
-    assert source =~
-             ~r/function handleSocketClose\(socket\) \{(?s:.*?)if \(socket !== state\.socket\) \{\s*return;\s*\}/
+    on_exit(fn ->
+      File.rm(path)
+    end)
+  end
 
-    assert source =~
-             ~r/function handleSocketMessage\(socket, event\) \{(?s:.*?)if \(socket !== state\.socket\) \{\s*return;\s*\}/
-
-    assert source =~
-             ~r/if \(eventName === "phx_error" \|\| eventName === "phx_close"\) \{(?s:.*?)joinRef === state\.activeChannel\.joinRef/
-
-    assert source =~ "sortSessionsByActivity()"
-    assert source =~ ~r/function sortSessionsByActivity\(\) \{/
-    assert source =~ "renderCreateError(extractErrorMessage(error))"
-    assert source =~ "clearSelectedSessionView(sessionId);"
-    assert source =~ "friendlySubmitErrorMessage(response)"
-    assert source =~ "Session is read-only."
-
-    assert source =~
-             ~r/applySelectedSessionSnapshot\(sessionId, detail, history\);(?s:.*?)if \(state\.selectedSessionId !== sessionId\) \{\s*return;\s*\}/
-
-    assert source =~
-             ~r/const detail = result\[0\]\.session;(?s:.*?)const history = result\[1\]\.history;(?s:.*?)applySelectedSessionSnapshot\(sessionId, detail, history\);(?s:.*?)try \{\s*await attachChannel\(sessionId\);/
-
-    assert source =~
-             ~r/try \{\s*await attachChannel\(sessionId\);\s*\} catch \(error\) \{\s*const handledError = handleLiveAttachError\(sessionId, error\);(?s:.*?)if \(handledError && handledError\.handled\) \{\s*return;\s*\}/
-
-    assert source =~
-             ~r/Promise\.all\(\[\s*fetchJson\(\"\/inbox\/sessions\/\" \+ encodeURIComponent\(sessionId\)\),\s*fetchJson\(\"\/inbox\/sessions\/\" \+ encodeURIComponent\(sessionId\) \+ \"\/history\"\)\s*\]\)(?s:.*?)catch \(error\) \{\s*const handledError = new Error\(extractErrorMessage\(error\)\);(?s:.*?)handleSessionSelectionError\(sessionId, handledError\);/
-
-    assert source =~
-             ~r/function handleLiveAttachError\(sessionId, error\) \{(?s:.*?)const handledError = error instanceof Error \? error : new Error\(extractErrorMessage\(error\)\);(?s:.*?)handledError\.handled = true;(?s:.*?)appendSystemNote\(sessionId, extractErrorMessage\(handledError\)\);(?s:.*?)return handledError;/
-
-    assert source =~
-             ~r/if \(body\.status === "ok"\) \{(?s:.*?)state\.activeChannel\.joinRef === ref/
-
-    assert source =~ ~r/touchActivity: false/
-
-    assert source =~
-             ~r/const sessionId = state\.selectedSessionId;(?s:.*?)submitMessage\(sessionId, text\)\.catch/
-
-    assert source =~ ~r/appendSystemNote\(sessionId, extractErrorMessage\(error\)\);/
-
-    assert source =~
-             ~r/const isStillSelected = state\.selectedSessionId === sessionId;(?s:.*?)if \(isStillSelected\) \{\s*dom\.composerInput\.value = ""/
-
-    assert source =~
-             ~r/function clearSelectedSessionView\(sessionId\) \{(?s:.*?)dom\.composerInput\.value = ""(?s:.*?)setComposerDisabled\(true\);/
-
-    assert source =~
-             "rejectPendingRepliesForSession(state.activeChannel.sessionId, \"Channel closed\")"
-
-    assert source =~ ~r/function rejectPendingRepliesForSession\(sessionId, message\) \{/
-    assert source =~ "fetchJson(\"/providers\")"
-    assert source =~ "function createProvider()"
-    assert source =~ "function renderProviderList()"
+  defp tmp_dir! do
+    path = Path.join(System.tmp_dir!(), "prehen-inbox-page-controller-test")
+    File.mkdir_p!(path)
+    path
   end
 end
