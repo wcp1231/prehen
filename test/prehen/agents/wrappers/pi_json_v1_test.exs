@@ -27,13 +27,9 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1Test do
                 "payload" => %{"message_id" => "msg_1", "text" => "hello"}
               }
             ]} =
-             PiJsonV1.consume_event(
+             PiJsonV1.consume_stdout(
                state,
-               %{
-                 "type" => "message_update",
-                 "message" => %{"role" => "assistant", "content" => []},
-                 "assistantMessageEvent" => %{"type" => "text_delta", "delta" => "hello"}
-               }
+               ~s({"type":"message_update","message":{"role":"assistant","content":[]},"assistantMessageEvent":{"type":"text_delta","delta":"hello"}}\n)
              )
 
     assert state.assistant_text == "hello"
@@ -44,14 +40,17 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1Test do
       PiJsonV1.new_run(message_id: "msg_1")
       |> PiJsonV1.accept_header!(~s({"type":"session","version":3,"id":"pi_1","cwd":"/tmp"}))
 
-    assert {:ok, _state, []} = PiJsonV1.consume_event(state, %{"type" => "agent_start"})
-    assert {:ok, _state, []} = PiJsonV1.consume_event(state, %{"type" => "turn_start"})
-
-    assert {:ok, _state, []} =
-             PiJsonV1.consume_event(state, %{"type" => "queue_update", "steering" => [], "followUp" => []})
-
-    assert {:ok, _state, []} =
-             PiJsonV1.consume_event(state, %{"type" => "compaction_start", "reason" => "threshold"})
+    assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"agent_start"}\n))
+    assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"message_start"}\n))
+    assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"turn_start"}\n))
+    assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"turn_end"}\n))
+    assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"queue_update","steering":[],"followUp":[]}\n))
+    assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"compaction_start","reason":"threshold"}\n))
+    assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"compaction_end"}\n))
+    assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"auto_retry_start"}\n))
+    assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"auto_retry_end"}\n))
+    assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"tool_execution_started"}\n))
+    assert {:ok, _state} = PiJsonV1.consume_stdout(state, ~s({"type":"tool_execution_completed"}\n))
   end
 
   test "rejects unknown event types after the header" do
@@ -69,6 +68,29 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1Test do
       |> PiJsonV1.accept_header!(~s({"type":"session","version":3,"id":"pi_1","cwd":"/tmp"}))
       |> Map.put(:assistant_text, "done")
 
+    assert {:ok, state,
+            [
+              %{
+                "type" => "session.output.delta",
+                "payload" => %{"message_id" => "msg_1", "text" => "still-working"}
+              }
+            ]} =
+             PiJsonV1.consume_stdout(
+               state,
+               ~s({"type":"message_update","message":{"role":"assistant","content":[]},"assistantMessageEvent":{"type":"text_delta","delta":"still-working"}}\n)
+             )
+
+    assert {:ok, state} =
+             PiJsonV1.consume_stdout(
+               state,
+               ~s({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}\n)
+             )
+
+    assert {:ok, _state} =
+             PiJsonV1.consume_stdout(state, ~s({"type":"turn_end"}\n))
+
+    refute state.completed?
+
     assert {:completed, state,
             [
               %{
@@ -76,12 +98,9 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1Test do
                 "payload" => %{"message_id" => "msg_1"}
               }
             ]} =
-             PiJsonV1.consume_event(
+             PiJsonV1.consume_stdout(
                state,
-               %{
-                 "type" => "agent_end",
-                 "messages" => [%{"role" => "assistant", "content" => [%{"type" => "text", "text" => "done"}]}]
-               }
+               ~s({"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"done"}]}]}\n)
              )
 
     assert state.completed?
