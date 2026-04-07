@@ -199,6 +199,16 @@ Prehen also probes whether the installed `pi` exposes a recognized MCP ingestion
 PREHEN_REAL_PI_MCP_CONTRACT=1 mix test --no-start test/prehen/integration/pi_mcp_contract_smoke_test.exs
 ```
 
+## Pi JSON Wire Protocol
+
+The current stable wire target is the single-shot `pi --mode json` path. Start with:
+
+- `docs/protocols/pi-json-v1.md`
+- `docs/protocols/pi-json-v1-compatibility.md`
+- `docs/protocols/testing-strategy.md`
+
+This slice is output-only on purpose, so `steer` and `followUp` are intentionally out of scope for the current protocol contract.
+
 ## Manual Validation
 
 1. Create `~/.prehen/config.yaml` and the profile directory shown above.

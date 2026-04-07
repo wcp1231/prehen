@@ -14,10 +14,10 @@ defmodule Prehen.Integration.PiGatewaySmokeTest do
                  @enabled?,
                  do: false,
                  else:
-                   "set #{@enable_env}=1 to run the real pi -> prehen gateway smoke with a fake upstream provider"
+                   "set #{@enable_env}=1 to run the single-shot pi-json-v1 gateway smoke with a fake upstream provider"
                )
 
-  test "real pi can answer through the local prehen gateway using a route-backed model" do
+  test "real pi can answer through the local prehen gateway via the single-shot pi-json-v1 contract path" do
     previous_prehen_home = System.get_env("PREHEN_HOME")
     prehen_home = tmp_path("pi_gateway_smoke_home")
     workspace = tmp_path("pi_gateway_smoke_workspace")
@@ -72,6 +72,7 @@ defmodule Prehen.Integration.PiGatewaySmokeTest do
       system_prompt: "You are Prehen smoke."
     }
 
+    assert real_pi_implementation().args == ["--mode", "json"]
     assert {:ok, wrapper} = PiCodingAgent.start_link(session_config: session_config)
 
     assert {:ok, %{agent_session_id: agent_session_id}} =
@@ -89,6 +90,7 @@ defmodule Prehen.Integration.PiGatewaySmokeTest do
                parts: [%{type: "text", text: "say hello"}]
              })
 
+    # This smoke validates the single-shot contract path only; it does not cover runtime input streaming.
     assert {:ok, "gateway smoke ok"} = collect_output(wrapper, "msg_pi_gateway_smoke")
     assert :ok = PiCodingAgent.stop(wrapper)
   end
