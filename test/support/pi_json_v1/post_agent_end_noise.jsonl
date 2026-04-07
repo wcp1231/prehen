@@ -1,0 +1,3 @@
+{"type":"session","version":3,"id":"pi_1","cwd":"/tmp"}
+{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"done"}]}]}
+{"type":"turn_end"}

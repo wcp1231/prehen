@@ -1,0 +1,8 @@
+{"type":"session","version":3,"id":"pi_1","cwd":"/tmp"}
+{"type":"queue_update","steering":[],"followUp":[]}
+{"type":"compaction_start","reason":"threshold"}
+{"type":"compaction_end"}
+{"type":"auto_retry_start"}
+{"type":"auto_retry_end"}
+{"type":"message_update","message":{"role":"assistant","content":[]},"assistantMessageEvent":{"type":"text_delta","delta":"queued"}}
+{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"queued"}]}]}
