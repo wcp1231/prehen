@@ -60,6 +60,20 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1ContractTest do
     assert {:error, :contract_failed, _state, _events} = run_fixture("invalid_unknown_event.jsonl")
   end
 
+  test "agent_end without assistant content fails the contract" do
+    assert {:error, :contract_failed, state, events} =
+             run_fixture("invalid_agent_end_missing_assistant.jsonl")
+
+    refute state.completed?
+
+    assert events == [
+             %{
+               "type" => "session.output.delta",
+               "payload" => %{"message_id" => "msg_1", "text" => "hello"}
+             }
+           ]
+  end
+
   test "post terminal noise fails the contract" do
     assert {:error, :contract_failed, state, events} = run_fixture("post_agent_end_noise.jsonl")
 

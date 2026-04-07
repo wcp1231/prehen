@@ -767,7 +767,12 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
               "message_update",
               "message_end",
               "turn_end",
-              "agent_end"
+              "agent_end",
+              "queue_update",
+              "compaction_start",
+              "compaction_end",
+              "auto_retry_start",
+              "auto_retry_end"
             ],
        do: true
 

@@ -268,6 +268,15 @@ def main():
         emit({"type": "auto_retry_start"})
         emit({"type": "auto_retry_end"})
 
+    if mode == "support_probe_queue_update_and_compaction":
+        emit({"type": "queue_update", "steering": [], "followUp": []})
+        emit({"type": "compaction_start", "reason": "threshold"})
+        emit({"type": "compaction_end"})
+        emit({"type": "auto_retry_start"})
+        emit({"type": "auto_retry_end"})
+        time.sleep(0.35)
+        sys.exit(17)
+
     if mode == "busy":
         time.sleep(1.5)
 

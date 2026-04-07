@@ -79,18 +79,21 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1 do
   def consume_event(%__MODULE__{} = state, %{"type" => "message_end"}), do: {:ok, state, []}
 
   def consume_event(%__MODULE__{} = state, %{"type" => "agent_end"} = event) do
-    assistant_text =
-      extract_latest_assistant_text(Map.get(event, "messages")) || state.assistant_text
+    case extract_latest_assistant_text(Map.get(event, "messages")) do
+      assistant_text when is_binary(assistant_text) ->
+        next_state = %{state | assistant_text: assistant_text, completed?: true}
 
-    next_state = %{state | assistant_text: assistant_text, completed?: true}
+        {:completed, next_state,
+         [
+           %{
+             "type" => "session.output.completed",
+             "payload" => %{"message_id" => state.message_id}
+           }
+         ]}
 
-    {:completed, next_state,
-     [
-       %{
-         "type" => "session.output.completed",
-         "payload" => %{"message_id" => state.message_id}
-       }
-     ]}
+      _other ->
+        {:error, :contract_failed}
+    end
   end
 
   def consume_event(%__MODULE__{} = state, %{"type" => <<"tool_execution_", _::binary>>}),

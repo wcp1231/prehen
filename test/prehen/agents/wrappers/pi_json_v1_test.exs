@@ -147,4 +147,17 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1Test do
 
     assert state.completed?
   end
+
+  test "rejects agent_end without assistant messages payload" do
+    state =
+      PiJsonV1.new_run(message_id: "msg_1")
+      |> PiJsonV1.accept_header!(~s({"type":"session","version":3,"id":"pi_1","cwd":"/tmp"}))
+      |> Map.put(:assistant_text, "stale")
+
+    assert {:error, :contract_failed} =
+             PiJsonV1.consume_stdout(
+               state,
+               ~s({"type":"agent_end","messages":[{"role":"user","content":[{"type":"text","text":"ignored"}]}]}\n)
+             )
+  end
 end

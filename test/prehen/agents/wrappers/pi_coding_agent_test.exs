@@ -853,6 +853,16 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     assert :ok = PiCodingAgent.support_check(session_config)
   end
 
+  test "support_check accepts documented queue and maintenance events during startup" do
+    session_config =
+      session_config(tmp_workspace_path("support_check_queue_update_and_compaction"),
+        implementation:
+          fake_pi_implementation(%{"FAKE_PI_MODE" => "support_probe_queue_update_and_compaction"})
+      )
+
+    assert :ok = PiCodingAgent.support_check(session_config)
+  end
+
   test "support_check accepts a header-only stream that remains stable through startup grace" do
     session_config =
       session_config(tmp_workspace_path("support_check_delayed_nonzero"),
