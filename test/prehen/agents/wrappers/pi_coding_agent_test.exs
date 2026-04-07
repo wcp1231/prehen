@@ -347,6 +347,51 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
              PiCodingAgent.recv_event(wrapper, 1_000)
   end
 
+  test "accepts queue update and compaction events without failing the run" do
+    workspace = tmp_workspace_path("queue_update_and_compaction")
+
+    session_config =
+      session_config(
+        workspace,
+        implementation: fake_pi_implementation(%{"FAKE_PI_MODE" => "queue_update_and_compaction"})
+      )
+
+    assert {:ok, wrapper} = PiCodingAgent.start_link(session_config: session_config)
+
+    assert {:ok, %{agent_session_id: agent_session_id}} =
+             PiCodingAgent.open_session(wrapper, %{
+               gateway_session_id: "gw_queue_update_and_compaction",
+               provider: "openai",
+               model: "gpt-5",
+               prompt_profile: "coder_default",
+               workspace: workspace
+             })
+
+    assert :ok =
+             PiCodingAgent.send_message(wrapper, %{
+               agent_session_id: agent_session_id,
+               message_id: "msg_queue_update_and_compaction",
+               parts: [%{type: "text", text: "ping"}]
+             })
+
+    assert {:ok,
+            %{
+              "type" => "session.output.delta",
+              "payload" => %{
+                "message_id" => "msg_queue_update_and_compaction",
+                "text" => "queued"
+              }
+            }} =
+             PiCodingAgent.recv_event(wrapper, 1_000)
+
+    assert {:ok,
+            %{
+              "type" => "session.output.completed",
+              "payload" => %{"message_id" => "msg_queue_update_and_compaction"}
+            }} =
+             PiCodingAgent.recv_event(wrapper, 1_000)
+  end
+
   test "streams output when pi waits for stdin EOF before emitting the header" do
     workspace = tmp_workspace_path("eof_gated_turn")
 
@@ -546,12 +591,13 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     refute File.exists?(exit_marker)
   end
 
-  test "ignores trailing stdout buffered after agent_end in the same chunk" do
-    workspace = tmp_workspace_path("same_chunk_after_agent_end")
+  test "fails the run when output continues after agent_end in the same chunk" do
+    workspace = tmp_workspace_path("same_chunk_after_agent_end_invalid")
 
     session_config =
       session_config(workspace,
-        implementation: fake_pi_implementation(%{"FAKE_PI_MODE" => "same_chunk_after_agent_end"})
+        implementation:
+          fake_pi_implementation(%{"FAKE_PI_MODE" => "same_chunk_after_agent_end_invalid"})
       )
 
     assert {:ok, wrapper} = PiCodingAgent.start_link(session_config: session_config)
@@ -568,28 +614,37 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     assert :ok =
              PiCodingAgent.send_message(wrapper, %{
                agent_session_id: agent_session_id,
-               message_id: "msg_same_chunk_1",
+               message_id: "msg_same_chunk_invalid",
                parts: [%{type: "text", text: "first"}]
              })
 
-    assert {:ok, %{"type" => "session.output.delta"}} = PiCodingAgent.recv_event(wrapper, 1_000)
+    assert {:ok,
+            %{
+              "type" => "session.output.delta",
+              "payload" => %{
+                "message_id" => "msg_same_chunk_invalid",
+                "text" => "done"
+              }
+            }} = PiCodingAgent.recv_event(wrapper, 1_000)
 
-    assert {:ok, %{"type" => "session.output.completed"}} =
+    assert {:ok,
+            %{
+              "type" => "session.error",
+              "payload" => %{
+                "message_id" => "msg_same_chunk_invalid",
+                "reason" => "contract_failed"
+              }
+            }} =
+             PiCodingAgent.recv_event(wrapper, 1_000)
+
+    assert {:ok,
+            %{
+              "type" => "session.output.completed",
+              "payload" => %{"message_id" => "msg_same_chunk_invalid"}
+            }} =
              PiCodingAgent.recv_event(wrapper, 1_000)
 
     assert %{current_run: nil, status: :idle} = :sys.get_state(wrapper)
-
-    assert :ok =
-             PiCodingAgent.send_message(wrapper, %{
-               agent_session_id: agent_session_id,
-               message_id: "msg_same_chunk_2",
-               parts: [%{type: "text", text: "second"}]
-             })
-
-    assert {:ok, %{"type" => "session.output.delta"}} = PiCodingAgent.recv_event(wrapper, 1_000)
-
-    assert {:ok, %{"type" => "session.output.completed"}} =
-             PiCodingAgent.recv_event(wrapper, 1_000)
   end
 
   test "emits error then completed when the stream becomes malformed" do

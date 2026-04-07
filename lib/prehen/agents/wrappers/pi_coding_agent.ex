@@ -8,6 +8,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
   alias Prehen.Agents.Wrapper
   alias Prehen.Agents.Wrappers.ExecutableHost
   alias Prehen.Agents.Wrappers.PiLaunchContract
+  alias Prehen.Agents.Wrappers.PiJsonV1
   alias Prehen.Config
 
   @behaviour Wrapper
@@ -183,10 +184,8 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
       run = %{
         host: host,
         message_id: message_id,
-        buffer: "",
-        header_seen?: false,
         turn_text: turn_text,
-        assistant_text: ""
+        parser_state: PiJsonV1.new_run(message_id: message_id)
       }
 
       {:reply, :ok, %{state | status: :running, current_run: run}}
@@ -334,103 +333,25 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
 
   defp build_turn_input(_conversation_state, turn_text), do: turn_text
 
-  defp consume_stdout(state, data) do
-    buffer = state.current_run.buffer <> data
-    {lines, rest} = split_lines(buffer, [])
+  defp consume_stdout(%{current_run: %{parser_state: parser_state}} = state, data) do
+    case PiJsonV1.consume_stdout(parser_state, data) do
+      {:ok, next_parser_state} ->
+        put_in(state.current_run.parser_state, next_parser_state)
 
-    state =
-      Enum.reduce_while(
-        lines,
-        %{state | current_run: %{state.current_run | buffer: rest}},
-        fn line, acc ->
-          case consume_line(acc, line) do
-            {:cont, %{current_run: nil} = next_state} -> {:halt, next_state}
-            {:cont, next_state} -> {:cont, next_state}
-            {:halt, next_state} -> {:halt, next_state}
-          end
-        end
-      )
-
-    case state.current_run do
-      nil -> state
-      current_run -> %{state | current_run: %{current_run | buffer: rest}}
-    end
-  end
-
-  defp consume_line(state, line) do
-    trimmed = String.trim(line)
-
-    cond do
-      trimmed == "" ->
-        {:cont, state}
-
-      not state.current_run.header_seen? ->
-        case Jason.decode(trimmed) do
-          {:ok, %{"type" => "session"}} ->
-            {:cont, put_in(state.current_run.header_seen?, true)}
-
-          _other ->
-            {:halt, fail_current_run(state, :contract_failed)}
-        end
-
-      true ->
-        case Jason.decode(trimmed) do
-          {:ok, event} -> {:cont, consume_pi_event(state, event)}
-          {:error, _reason} -> {:halt, fail_current_run(state, :contract_failed)}
-        end
-    end
-  end
-
-  defp consume_pi_event(state, %{"type" => "message_update"} = event) do
-    case extract_assistant_text_delta(event) do
-      nil ->
+      {:ok, next_parser_state, events} ->
         state
+        |> put_in([:current_run, :parser_state], next_parser_state)
+        |> enqueue_events(events)
 
-      delta ->
+      {:completed, next_parser_state, events} ->
         state
-        |> append_assistant_text(delta)
-        |> enqueue_event(%{
-          "type" => "session.output.delta",
-          "payload" => %{
-            "message_id" => state.current_run.message_id,
-            "text" => delta
-          }
-        })
+        |> put_in([:current_run, :parser_state], next_parser_state)
+        |> enqueue_events(events)
+        |> finalize_completed_run(next_parser_state.assistant_text)
+
+      {:error, reason} ->
+        fail_current_run(state, reason)
     end
-  end
-
-  defp consume_pi_event(state, %{"type" => "message_end", "message" => message}) do
-    put_in(
-      state.current_run.assistant_text,
-      extract_message_text(message) || state.current_run.assistant_text
-    )
-  end
-
-  defp consume_pi_event(state, %{"type" => "message_end"}), do: state
-
-  defp consume_pi_event(state, %{"type" => "agent_end"} = event) do
-    assistant_text =
-      extract_latest_assistant_text(Map.get(event, "messages")) ||
-        state.current_run.assistant_text
-
-    state
-    |> update_conversation_state(state.current_run.turn_text, assistant_text)
-    |> complete_current_run()
-  end
-
-  defp consume_pi_event(state, %{"type" => "agent_start"}), do: state
-  defp consume_pi_event(state, %{"type" => "turn_start"}), do: state
-  defp consume_pi_event(state, %{"type" => "message_start"}), do: state
-  defp consume_pi_event(state, %{"type" => "turn_end"}), do: state
-  defp consume_pi_event(state, %{"type" => <<"tool_execution_", _rest::binary>>}), do: state
-
-  defp consume_pi_event(state, %{"type" => _unknown}),
-    do: fail_current_run(state, :contract_failed)
-
-  defp consume_pi_event(state, _event), do: fail_current_run(state, :contract_failed)
-
-  defp append_assistant_text(state, delta) do
-    update_in(state.current_run.assistant_text, &((&1 || "") <> delta))
   end
 
   defp update_conversation_state(state, user_text, assistant_text) do
@@ -521,14 +442,11 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
   defp format_error_reason({:exit_status, status}), do: "exit_status:#{status}"
   defp format_error_reason(reason), do: inspect(reason)
 
-  defp complete_current_run(%{current_run: %{host: host, message_id: message_id}} = state) do
+  defp finalize_completed_run(%{current_run: %{host: host}} = state, assistant_text) do
     maybe_stop_host(host)
 
     state
-    |> enqueue_event(%{
-      "type" => "session.output.completed",
-      "payload" => %{"message_id" => message_id}
-    })
+    |> update_conversation_state(state.current_run.turn_text, assistant_text || "")
     |> clear_current_run()
   end
 
@@ -612,6 +530,10 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
 
   defp enqueue_event(%{pending_events: pending_events} = state, event) do
     %{state | pending_events: :queue.in(event, pending_events)}
+  end
+
+  defp enqueue_events(state, events) when is_list(events) do
+    Enum.reduce(events, state, fn event, acc -> enqueue_event(acc, event) end)
   end
 
   defp clear_recv_waiter(state) do
@@ -807,45 +729,6 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
       [line | remainder] -> split_lines(Enum.join(remainder, "\n"), [line | acc])
     end
   end
-
-  defp extract_assistant_text_delta(%{
-         "message" => %{"role" => "assistant"},
-         "assistantMessageEvent" => %{"type" => "text_delta", "delta" => delta}
-       })
-       when is_binary(delta),
-       do: delta
-
-  defp extract_assistant_text_delta(_event), do: nil
-
-  defp extract_latest_assistant_text(messages) when is_list(messages) do
-    messages
-    |> Enum.reverse()
-    |> Enum.find_value(fn
-      %{"role" => "assistant", "content" => content} -> extract_content_text(content)
-      _other -> nil
-    end)
-  end
-
-  defp extract_latest_assistant_text(_messages), do: nil
-
-  defp extract_message_text(%{"role" => "assistant", "content" => content}) do
-    extract_content_text(content)
-  end
-
-  defp extract_message_text(_message), do: nil
-
-  defp extract_content_text(content) when is_list(content) do
-    content
-    |> Enum.flat_map(fn
-      %{"type" => "text", "text" => text} when is_binary(text) -> [text]
-      %{type: "text", text: text} when is_binary(text) -> [text]
-      _other -> []
-    end)
-    |> Enum.join("")
-    |> normalize_optional_string()
-  end
-
-  defp extract_content_text(_content), do: nil
 
   defp extract_user_text(parts) when is_list(parts) do
     parts

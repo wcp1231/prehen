@@ -235,6 +235,12 @@ def main():
         )
         return
 
+    if mode == "queue_update_and_compaction":
+        assistant_text = "queued"
+
+    if mode == "same_chunk_after_agent_end_invalid":
+        assistant_text = "done"
+
     emit({"type": "agent_start"})
     emit({"type": "turn_start"})
 
@@ -258,6 +264,13 @@ def main():
             }
         )
 
+    if mode == "queue_update_and_compaction":
+        emit({"type": "queue_update", "steering": [], "followUp": []})
+        emit({"type": "compaction_start", "reason": "threshold"})
+        emit({"type": "compaction_end"})
+        emit({"type": "auto_retry_start"})
+        emit({"type": "auto_retry_end"})
+
     if mode == "busy":
         time.sleep(1.5)
 
@@ -280,6 +293,48 @@ def main():
             },
         }
     )
+
+    if mode == "same_chunk_after_agent_end_invalid":
+        emit_raw(
+            "\n".join(
+                [
+                    encode(
+                        {
+                            "type": "message_end",
+                            "message": {
+                                "role": "assistant",
+                                "content": [{"type": "text", "text": assistant_text}],
+                            },
+                        }
+                    ),
+                    encode(
+                        {
+                            "type": "turn_end",
+                            "message": {
+                                "role": "assistant",
+                                "content": [{"type": "text", "text": assistant_text}],
+                            },
+                            "toolResults": [],
+                        }
+                    ),
+                    encode(
+                        {
+                            "type": "agent_end",
+                            "messages": [
+                                {
+                                    "role": "assistant",
+                                    "content": [{"type": "text", "text": assistant_text}],
+                                }
+                            ],
+                        }
+                    ),
+                    encode({"type": "post_agent_end_ping"}),
+                    "",
+                ]
+            )
+        )
+        return
+
     emit(
         {
             "type": "turn_end",
