@@ -271,30 +271,29 @@ def main():
     if mode == "busy":
         time.sleep(1.5)
 
-    emit(
-        {
-            "type": "message_update",
-            "message": {"role": "assistant", "content": []},
-            "assistantMessageEvent": {
-                "type": "text_delta",
-                "delta": assistant_text,
-            },
-        }
-    )
-    emit(
-        {
-            "type": "message_end",
-            "message": {
-                "role": "assistant",
-                "content": [{"type": "text", "text": assistant_text}],
-            },
-        }
-    )
-
     if mode == "same_chunk_after_agent_end_invalid":
         emit_raw(
             "\n".join(
                 [
+                    encode(
+                        {
+                            "type": "message_update",
+                            "message": {"role": "assistant", "content": []},
+                            "assistantMessageEvent": {
+                                "type": "text_delta",
+                                "delta": assistant_text,
+                            },
+                        }
+                    ),
+                    encode(
+                        {
+                            "type": "message_end",
+                            "message": {
+                                "role": "assistant",
+                                "content": [{"type": "text", "text": assistant_text}],
+                            },
+                        }
+                    ),
                     encode(
                         {
                             "type": "turn_end",
@@ -322,6 +321,26 @@ def main():
             )
         )
         return
+
+    emit(
+        {
+            "type": "message_update",
+            "message": {"role": "assistant", "content": []},
+            "assistantMessageEvent": {
+                "type": "text_delta",
+                "delta": assistant_text,
+            },
+        }
+    )
+    emit(
+        {
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": assistant_text}],
+            },
+        }
+    )
 
     emit(
         {

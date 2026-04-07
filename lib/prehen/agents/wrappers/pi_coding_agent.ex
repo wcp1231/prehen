@@ -350,7 +350,80 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
         |> finalize_completed_run(next_parser_state.assistant_text)
 
       {:error, reason} ->
-        fail_current_run(state, reason)
+        replay_mixed_stdout_chunk(state, data, reason)
+    end
+  end
+
+  defp replay_mixed_stdout_chunk(
+         %{current_run: %{parser_state: parser_state}} = state,
+         data,
+         reason
+       ) do
+    {lines, rest} = split_lines(data, [])
+
+    replay_state = put_in(state.current_run.parser_state, parser_state)
+
+    case replay_stdout_lines(replay_state, lines, rest) do
+      {:ok, next_state} ->
+        next_state
+
+      {:error, next_state, replay_reason} ->
+        fail_current_run(next_state, replay_reason || reason)
+    end
+  end
+
+  defp replay_stdout_lines(state, [], ""), do: {:ok, state}
+
+  defp replay_stdout_lines(state, [line | tail], rest) do
+    case PiJsonV1.consume_stdout(state.current_run.parser_state, line <> "\n") do
+      {:ok, next_parser_state} ->
+        state
+        |> put_in([:current_run, :parser_state], next_parser_state)
+        |> replay_stdout_lines(tail, rest)
+
+      {:ok, next_parser_state, events} ->
+        state
+        |> put_in([:current_run, :parser_state], next_parser_state)
+        |> enqueue_events(events)
+        |> replay_stdout_lines(tail, rest)
+
+      {:completed, next_parser_state, events} ->
+        next_state = put_in(state.current_run.parser_state, next_parser_state)
+
+        if tail == [] and rest == "" do
+          {:ok,
+           next_state
+           |> enqueue_events(events)
+           |> finalize_completed_run(next_parser_state.assistant_text)}
+        else
+          replay_stdout_lines(next_state, tail, rest)
+        end
+
+      {:error, replay_reason} ->
+        {:error, state, replay_reason}
+    end
+  end
+
+  defp replay_stdout_lines(state, [], rest) do
+    case PiJsonV1.consume_stdout(state.current_run.parser_state, rest) do
+      {:ok, next_parser_state} ->
+        {:ok, put_in(state.current_run.parser_state, next_parser_state)}
+
+      {:ok, next_parser_state, events} ->
+        {:ok,
+         state
+         |> put_in([:current_run, :parser_state], next_parser_state)
+         |> enqueue_events(events)}
+
+      {:completed, next_parser_state, events} ->
+        {:ok,
+         state
+         |> put_in([:current_run, :parser_state], next_parser_state)
+         |> enqueue_events(events)
+         |> finalize_completed_run(next_parser_state.assistant_text)}
+
+      {:error, replay_reason} ->
+        {:error, state, replay_reason}
     end
   end
 
