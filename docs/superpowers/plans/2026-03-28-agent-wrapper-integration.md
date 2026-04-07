@@ -2,6 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Implementation note:
+- the main wrapper integration slice from this plan has landed
+- the checkbox list below has been updated to reflect that this implementation slice shipped
+- later plans extended this area with profile runtime environments, MCP, VFS, and gateway-backed LLM routing
+
 **Goal:** Add a Prehen-owned wrapper integration layer so supported external agent executables can run through the current Gateway while Prehen controls workspace, prompt, provider, and model selection.
 
 **Architecture:** Keep the current single-node Gateway, inbox, and Channel surfaces. Introduce user-facing agent profiles, developer-facing implementations, and an Elixir wrapper contract that sits between `SessionWorker` and a concrete executable. Preserve the current fake stdio path through a passthrough wrapper first, then add a `pi-coding-agent` wrapper and validation path.
@@ -117,7 +122,7 @@ It does not cover:
 - Modify: `lib/prehen_web/controllers/agent_controller.ex`
 - Create: `test/prehen/agents/prompt_context_test.exs`
 
-- [ ] **Step 1: Write the failing config normalization test**
+- [x] **Step 1: Write the failing config normalization test**
 
 ```elixir
 defmodule Prehen.ConfigTest do
@@ -172,12 +177,12 @@ defmodule Prehen.ConfigTest do
 end
 ```
 
-- [ ] **Step 2: Run the config test to verify it fails**
+- [x] **Step 2: Run the config test to verify it fails**
 
 Run: `mix test test/prehen/config_test.exs`
 Expected: FAIL because `Implementation`, `SessionConfig`, and `resolve_session_config!/2` do not exist yet.
 
-- [ ] **Step 3: Extend the HTTP integration tests with profile-facing semantics**
+- [x] **Step 3: Extend the HTTP integration tests with profile-facing semantics**
 
 Add assertions that:
 
@@ -199,12 +204,12 @@ profile = %Profile{
 }
 ```
 
-- [ ] **Step 4: Run the targeted integration tests to verify they fail**
+- [x] **Step 4: Run the targeted integration tests to verify they fail**
 
 Run: `mix test test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs`
 Expected: FAIL because the current controller and registry shapes only understand raw executable-style profiles.
 
-- [ ] **Step 5: Implement the new config and registry structs**
+- [x] **Step 5: Implement the new config and registry structs**
 
 Implement:
 
@@ -220,7 +225,7 @@ Normalization rules for phase 1:
 - implementation `env` defaults to `%{}`
 - missing required fields are dropped during normalization rather than half-normalized
 
-- [ ] **Step 6: Add prompt composition primitives**
+- [x] **Step 6: Add prompt composition primitives**
 
 Add a focused prompt module that can build the phase 1 wrapper prompt context from:
 
@@ -231,7 +236,7 @@ Add a focused prompt module that can build the phase 1 wrapper prompt context fr
 
 Lock it with a unit test in `test/prehen/agents/prompt_context_test.exs`.
 
-- [ ] **Step 7: Update registry, router, and `/agents` to return supported profiles**
+- [x] **Step 7: Update registry, router, and `/agents` to return supported profiles**
 
 Implementation expectations:
 
@@ -241,12 +246,12 @@ Implementation expectations:
 - `Router.route/1` continues to select a supported profile by name and expose the bound implementation metadata needed later
 - `/agents` continues to return the current shape, but the `agent` field now means profile name
 
-- [ ] **Step 8: Run the focused config and integration tests**
+- [x] **Step 8: Run the focused config and integration tests**
 
 Run: `mix test test/prehen/config_test.exs test/prehen/agents/prompt_context_test.exs test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs`
 Expected: PASS
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add lib/prehen/agents/profile.ex lib/prehen/agents/implementation.ex lib/prehen/agents/session_config.ex lib/prehen/agents/prompt_context.ex lib/prehen/config.ex lib/prehen/agents/registry.ex lib/prehen/gateway/router.ex lib/prehen_web/controllers/agent_controller.ex test/prehen/config_test.exs test/prehen/agents/prompt_context_test.exs test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs
@@ -262,7 +267,7 @@ git commit -m "feat: add profile and implementation config model"
 - Create: `test/prehen/agents/wrappers/passthrough_test.exs`
 - Modify: `lib/prehen/agents/transports/stdio.ex`
 
-- [ ] **Step 1: Write the failing passthrough wrapper test**
+- [x] **Step 1: Write the failing passthrough wrapper test**
 
 ```elixir
 defmodule Prehen.Agents.Wrappers.PassthroughTest do
@@ -298,12 +303,12 @@ defmodule Prehen.Agents.Wrappers.PassthroughTest do
 end
 ```
 
-- [ ] **Step 2: Run the wrapper test to verify it fails**
+- [x] **Step 2: Run the wrapper test to verify it fails**
 
 Run: `mix test test/prehen/agents/wrappers/passthrough_test.exs`
 Expected: FAIL because the wrapper behavior and passthrough module do not exist yet.
 
-- [ ] **Step 3: Add the wrapper behavior and executable host**
+- [x] **Step 3: Add the wrapper behavior and executable host**
 
 Define a dedicated wrapper behavior with callbacks that match the Gateway-facing contract:
 
@@ -323,7 +328,7 @@ Define a dedicated wrapper behavior with callbacks that match the Gateway-facing
 
 Do not mix agent-specific protocol translation into the host.
 
-- [ ] **Step 4: Implement the passthrough wrapper around the current stdio transport**
+- [x] **Step 4: Implement the passthrough wrapper around the current stdio transport**
 
 The passthrough wrapper should:
 
@@ -332,12 +337,12 @@ The passthrough wrapper should:
 - translate `open_session`, `send_message`, `send_control`, and `recv_event`
 - preserve the existing fake stdio contract so current tests stay meaningful
 
-- [ ] **Step 5: Run the focused wrapper tests**
+- [x] **Step 5: Run the focused wrapper tests**
 
 Run: `mix test test/prehen/agents/wrappers/passthrough_test.exs`
 Expected: PASS
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add lib/prehen/agents/wrapper.ex lib/prehen/agents/wrappers/executable_host.ex lib/prehen/agents/wrappers/passthrough.ex lib/prehen/agents/transports/stdio.ex test/prehen/agents/wrappers/passthrough_test.exs
@@ -358,7 +363,7 @@ git commit -m "feat: add wrapper contract and passthrough runtime"
 - Modify: `test/prehen/integration/platform_runtime_test.exs`
 - Modify: `test/prehen/integration/web_inbox_test.exs`
 
-- [ ] **Step 1: Write the failing session policy propagation test**
+- [x] **Step 1: Write the failing session policy propagation test**
 
 Extend `test/prehen/client/surface_test.exs` with a deterministic wrapper-backed implementation that asserts the resolved session policy reaches the wrapper:
 
@@ -385,12 +390,12 @@ test "create_session resolves provider model prompt and workspace before wrapper
 end
 ```
 
-- [ ] **Step 2: Run the surface test to verify it fails**
+- [x] **Step 2: Run the surface test to verify it fails**
 
 Run: `mix test test/prehen/client/surface_test.exs`
 Expected: FAIL because `Surface` and `SessionWorker` currently pass only agent name and workspace.
 
-- [ ] **Step 3: Extend the HTTP tests with provider and model overrides**
+- [x] **Step 3: Extend the HTTP tests with provider and model overrides**
 
 Add failing assertions that:
 
@@ -398,12 +403,12 @@ Add failing assertions that:
 - `POST /inbox/sessions` accepts the same fields
 - the created session still reports the user-facing profile name
 
-- [ ] **Step 4: Run the targeted integration tests to verify they fail**
+- [x] **Step 4: Run the targeted integration tests to verify they fail**
 
 Run: `mix test test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs`
 Expected: FAIL because the controllers discard these fields today.
 
-- [ ] **Step 5: Implement session policy threading**
+- [x] **Step 5: Implement session policy threading**
 
 Implementation expectations:
 
@@ -415,7 +420,7 @@ Implementation expectations:
 
 Do not expose `prompt_profile` override on the public HTTP surface in phase 1.
 
-- [ ] **Step 6: Strengthen `SessionWorker` tests for wrapper-backed semantics**
+- [x] **Step 6: Strengthen `SessionWorker` tests for wrapper-backed semantics**
 
 Add failing assertions that:
 
@@ -423,12 +428,12 @@ Add failing assertions that:
 - wrapper startup failures retain terminal registry metadata
 - existing normalized delta events still reach inbox projection and PubSub
 
-- [ ] **Step 7: Add the fake wrapper executable fixture and run the focused suite**
+- [x] **Step 7: Add the fake wrapper executable fixture and run the focused suite**
 
 Run: `mix test test/prehen/client/surface_test.exs test/prehen/gateway/session_worker_test.exs test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs`
 Expected: PASS
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add lib/prehen/client/surface.ex lib/prehen/gateway/session_worker.ex lib/prehen/agents/protocol/frame.ex lib/prehen_web/controllers/session_controller.ex lib/prehen_web/controllers/inbox_controller.ex test/support/fake_wrapper_agent.exs test/prehen/gateway/session_worker_test.exs test/prehen/client/surface_test.exs test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs
@@ -443,7 +448,7 @@ git commit -m "feat: thread session policy through wrapper startup"
 - Modify: `lib/prehen/config.ex`
 - Modify: `README.md`
 
-- [ ] **Step 1: Write the failing wrapper contract test for `pi-coding-agent`**
+- [x] **Step 1: Write the failing wrapper contract test for `pi-coding-agent`**
 
 Add a test that locks the expected mapping behavior without requiring the real executable yet:
 
@@ -466,12 +471,12 @@ test "maps session policy into the pi-coding-agent launch contract" do
 end
 ```
 
-- [ ] **Step 2: Run the wrapper test to verify it fails**
+- [x] **Step 2: Run the wrapper test to verify it fails**
 
 Run: `mix test test/prehen/agents/wrappers/pi_coding_agent_test.exs`
 Expected: FAIL because the wrapper module does not exist yet.
 
-- [ ] **Step 3: Implement the `pi-coding-agent` wrapper launch and event mapping**
+- [x] **Step 3: Implement the `pi-coding-agent` wrapper launch and event mapping**
 
 Implementation expectations:
 
@@ -483,7 +488,7 @@ Implementation expectations:
 - classify integrations that fundamentally violate Prehen support rules as `policy_rejected`
 - leave MCP and advanced capability bridging out of scope for this task
 
-- [ ] **Step 4: Add an env-gated executable validation test**
+- [x] **Step 4: Add an env-gated executable validation test**
 
 In the same test file, add a test guarded by `System.get_env("PI_CODING_AGENT_BIN")` that:
 
@@ -496,12 +501,12 @@ In the same test file, add a test guarded by `System.get_env("PI_CODING_AGENT_BI
 
 When the env var is absent, skip the test with a clear message rather than failing the suite.
 
-- [ ] **Step 5: Run the focused wrapper tests**
+- [x] **Step 5: Run the focused wrapper tests**
 
 Run: `mix test test/prehen/agents/wrappers/pi_coding_agent_test.exs`
 Expected: PASS, with the real executable test either passing or skipping cleanly when the binary is not configured.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add lib/prehen/agents/wrappers/pi_coding_agent.ex test/prehen/agents/wrappers/pi_coding_agent_test.exs lib/prehen/config.ex README.md
@@ -519,7 +524,7 @@ git commit -m "feat: add pi-coding-agent wrapper bridge"
 - Modify: `README.md`
 - Modify: `docs/architecture/current-system.md`
 
-- [ ] **Step 1: Write the failing profile-facing HTTP assertions**
+- [x] **Step 1: Write the failing profile-facing HTTP assertions**
 
 Extend the integration tests to require:
 
@@ -527,12 +532,12 @@ Extend the integration tests to require:
 - `POST /sessions` and `POST /inbox/sessions` continue to accept `agent`, but that value is now a supported profile name
 - unknown profile names return a structured not-found or unprocessable error rather than a KeyError
 
-- [ ] **Step 2: Run the integration tests to verify they fail**
+- [x] **Step 2: Run the integration tests to verify they fail**
 
 Run: `mix test test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs`
 Expected: FAIL on at least the unknown-profile or description expectations.
 
-- [ ] **Step 3: Implement the product-surface profile contract**
+- [x] **Step 3: Implement the product-surface profile contract**
 
 Implementation expectations:
 
@@ -542,7 +547,7 @@ Implementation expectations:
 - avoid exposing implementation names, wrapper modules, or internal support checks
 - only expose profiles that have already passed wrapper support validation in the configured environment
 
-- [ ] **Step 4: Update docs to explain the profile-facing model**
+- [x] **Step 4: Update docs to explain the profile-facing model**
 
 Document:
 
@@ -550,12 +555,12 @@ Document:
 - Prehen maps profiles to implementations internally
 - provider/model defaults live on the profile and may be overridden when the API chooses to expose them
 
-- [ ] **Step 5: Run the focused integration tests**
+- [x] **Step 5: Run the focused integration tests**
 
 Run: `mix test test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs`
 Expected: PASS
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add lib/prehen_web/controllers/agent_controller.ex lib/prehen_web/controllers/session_controller.ex lib/prehen_web/controllers/inbox_controller.ex test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs README.md docs/architecture/current-system.md
@@ -572,7 +577,7 @@ git commit -m "feat: expose supported agent profiles"
 - Modify: `test/prehen/integration/platform_runtime_test.exs`
 - Modify: `test/prehen/integration/web_inbox_test.exs`
 
-- [ ] **Step 1: Add final assertions for the red-line validation criteria**
+- [x] **Step 1: Add final assertions for the red-line validation criteria**
 
 Lock tests for:
 
@@ -582,12 +587,12 @@ Lock tests for:
 - session stop leaves no live worker route for the normal success path
 - unsupported or misconfigured implementations fail with classified errors
 
-- [ ] **Step 2: Run the targeted suite**
+- [x] **Step 2: Run the targeted suite**
 
 Run: `mix test test/prehen/config_test.exs test/prehen/agents/wrappers/passthrough_test.exs test/prehen/agents/wrappers/pi_coding_agent_test.exs test/prehen/client/surface_test.exs test/prehen/gateway/session_worker_test.exs test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs`
 Expected: PASS
 
-- [ ] **Step 3: Run full verification**
+- [x] **Step 3: Run full verification**
 
 Run: `mix test`
 Expected: `0 failures`
@@ -595,7 +600,7 @@ Expected: `0 failures`
 Run: `mix xref graph --label compile`
 Expected: succeeds without reintroducing runtime-era compile dependencies
 
-- [ ] **Step 4: Update the manual validation checklist in README**
+- [x] **Step 4: Update the manual validation checklist in README**
 
 Document:
 
@@ -604,7 +609,7 @@ Document:
 - how to verify one real conversation through `/inbox`
 - how to tell whether the integration should be rejected as unsupported
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add README.md docs/architecture/current-system.md test/prehen/gateway/session_worker_test.exs test/prehen/client/surface_test.exs test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs test/prehen/config_test.exs test/prehen/agents/wrappers/passthrough_test.exs test/prehen/agents/wrappers/pi_coding_agent_test.exs

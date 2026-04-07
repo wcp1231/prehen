@@ -1,9 +1,13 @@
 # Prehen Agent Wrapper Integration Design
 
 Date: 2026-03-28
-Status: Draft approved in brainstorming
+Status: Implemented for the original wrapper slice and later extended by the profile-runtime, VFS, and LLM-gateway work
 Bounded by:
 - `docs/superpowers/specs/2026-04-04-agent-exec-resource-architecture-design.md`
+
+Implementation note:
+- the wrapper, implementation/profile split, prompt/session config path, and `pi` integration described here have landed
+- later specs refined this design further by moving more responsibility into Prehen-managed profile environments, MCP, VFS, and the LLM gateway
 
 ## 1. Summary
 

@@ -1,11 +1,16 @@
 # Prehen Profile Runtime Environment Design
 
 Date: 2026-04-02
-Status: Draft approved in brainstorming
+Status: Partially implemented for the current MVP and later extended by the Agent VFS MCP work
 Builds on:
 - `docs/superpowers/specs/2026-03-28-agent-wrapper-integration-design.md`
 - `docs/superpowers/specs/2026-04-02-pi-native-wrapper-design.md`
 - `docs/superpowers/specs/2026-04-04-agent-vfs-mcp-design.md`
+
+Implementation note:
+- the core home/config/profile/prompt/session-scoped MCP pieces described here have landed
+- the current MCP surface is broader than this original design and now also includes `fs.read`, `fs.write`, `fs.edit`, `fs.grep`, `fs.find`, and `fs.ls`
+- the `skills.*` tool design in this document remains valid, but it is no longer the full current tool surface
 
 ## 1. Summary
 
@@ -34,6 +39,8 @@ The first MCP tools introduced by this design are:
 - `skills.load`
 
 These are exposed by Prehen through a session-scoped local HTTP MCP interface. Skills are no longer injected wholesale into the prompt.
+
+Later MVP work extended this same MCP surface with VFS-backed `fs.*` tools. That extension is specified in `2026-04-04-agent-vfs-mcp-design.md`.
 
 ## 2. Terminology
 

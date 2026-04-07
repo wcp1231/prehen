@@ -1,11 +1,18 @@
 # Prehen Provider Auth And LLM Gateway Design
 
 Date: 2026-04-06
-Status: Draft approved in brainstorming
+Status: Partially implemented; HTTP contract details were later tightened by the OpenAI-compatible contract design
 Builds on:
 - `docs/superpowers/specs/2026-04-02-profile-runtime-environment-design.md`
 - `docs/superpowers/specs/2026-04-02-pi-native-wrapper-design.md`
 - `docs/superpowers/specs/2026-04-04-agent-exec-resource-architecture-design.md`
+
+Superseded in part by:
+- `docs/superpowers/specs/2026-04-06-llm-gateway-openai-contract-design.md`
+
+Implementation note:
+- provider config, credential storage, route resolution, and gateway orchestration from this design have substantially landed
+- the HTTP edge contract in this document should be read together with the later OpenAI-compatible contract design, which defines the canonical compatibility endpoints and model-ref format
 
 ## 1. Summary
 
@@ -25,6 +32,10 @@ This keeps one clean platform rule:
 
 - Prehen is the auth owner and routing authority
 - agent runtimes consume model capability through a stable gateway contract
+
+Current contract note:
+- this document defines the control-plane ownership split and config model
+- the canonical runtime-facing HTTP compatibility contract now lives in `2026-04-06-llm-gateway-openai-contract-design.md`
 
 ## 2. Goals
 

@@ -1,12 +1,17 @@
 # Prehen Agent Exec Resource Architecture Design
 
 Date: 2026-04-04
-Status: Draft approved in brainstorming
+Status: Active long-term architecture reference; intentionally only partially implemented in the current MVP
 Builds on:
 - `docs/superpowers/specs/2026-03-27-single-node-agent-gateway-mvp-design.md`
 - `docs/superpowers/specs/2026-03-28-agent-wrapper-integration-design.md`
 - `docs/superpowers/specs/2026-04-02-profile-runtime-environment-design.md`
 - `docs/superpowers/specs/2026-04-04-agent-vfs-mcp-design.md`
+
+Positioning note:
+- this document is the long-term architecture map for how agent runtimes, exec runners, resource workers, and Prehen control-plane responsibilities should fit together
+- it should not be read as claiming that all described layers already exist
+- current implemented slices mainly cover the gateway, profile runtime, MCP, VFS, provider routing, and OpenAI-compatible LLM gateway edges
 
 ## 1. Summary
 
@@ -26,6 +31,11 @@ This design keeps one clean rule:
 
 - Prehen is the control plane and policy plane
 - Agent Runtime, Exec Runner, and Resource Worker are execution-plane components
+
+Current reading rule:
+
+- use this document to judge whether later feature specs fit the intended long-term layering
+- use later feature-specific specs and plans as the source of truth for what has actually landed
 
 ## 2. Goals
 

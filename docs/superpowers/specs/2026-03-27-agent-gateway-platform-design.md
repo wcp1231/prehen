@@ -1,9 +1,14 @@
 # Prehen Agent Gateway Platform Design
 
 Date: 2026-03-27
-Status: Draft approved in brainstorming
+Status: High-level platform baseline; partially realized by later gateway, wrapper, inbox, profile-runtime, VFS, and LLM-gateway slices
 Partially superseded by:
 - `docs/superpowers/specs/2026-04-04-agent-exec-resource-architecture-design.md`
+
+Positioning note:
+- this document is best read as the architectural pivot that moved Prehen from an in-process runtime toward a gateway/control-plane system
+- it is not the source of truth for current concrete interfaces; later specs define those implementation slices in detail
+- the broad direction here remains valid even where individual mechanics were later refined
 
 ## 1. Summary
 
@@ -16,6 +21,11 @@ The new system goal is:
 - Multiple Prehen nodes form a routable OTP cluster for remote scheduling, while each node manages its own local session workloads.
 
 This design deliberately rejects the previous direction of implementing a generic in-process agent runtime in Elixir.
+
+Current reading rule:
+
+- use this document for platform intent and control-plane boundaries
+- use the later dated specs and plans for the current concrete runtime, MCP, VFS, and gateway contracts
 
 ## 2. Why This Rebuild Exists
 

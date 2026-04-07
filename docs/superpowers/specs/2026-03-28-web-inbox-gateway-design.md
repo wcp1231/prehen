@@ -1,7 +1,11 @@
 # Prehen Web Inbox Gateway Design
 
 Date: 2026-03-28
-Status: Draft approved in brainstorming
+Status: Implemented for the current single-node Web inbox MVP
+
+Implementation note:
+- the node-local inbox projection, inbox HTTP API, page shell, static browser client, and related tests described here have landed
+- this document still reflects a single-node control-plane Web inbox and does not imply multi-user or multi-node support
 
 ## 1. Summary
 

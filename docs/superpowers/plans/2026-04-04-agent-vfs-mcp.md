@@ -2,6 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Implementation note:
+- the core VFS and `fs.*` surface described here has been implemented in the current codebase
+- the checkbox list below has been updated to reflect that this implementation slice landed, but it should still be read as historical execution tracking rather than the full current product status
+- deferred items still include `bash.*`, shell execution, and non-local virtual-resource adapters
+
 **Goal:** Add a session-scoped VFS-backed MCP filesystem surface to Prehen so profiles can access `/workspace`, `/tmp`, and configured `/mounts/<id>` through `fs.read`, `fs.write`, `fs.edit`, `fs.grep`, `fs.find`, and `fs.ls`, while reserving layout metadata needed for a future shell-oriented exec runner.
 
 **Architecture:** Extend the existing profile runtime environment with a frozen session mount table plus stable layout metadata, then route all filesystem MCP calls through a new `Prehen.VFS` boundary instead of touching `File` directly in tool code. Keep the external MCP tool protocol close to `pi` while keeping path normalization, authorization, mount resolution, audit, and future adapter extensibility inside Prehen. Reserve a separate future `Prehen.Exec` / `bash.*` layer for shell execution so the current `fs.*` plan stays focused.
@@ -166,7 +171,7 @@ This execution order intentionally differs from the full task numbering. The pur
 - Modify: `lib/prehen/agents/session_config.ex`
 - Modify: `test/prehen/config_test.exs`
 
-- [ ] **Step 1: Write failing config normalization tests for mounts**
+- [x] **Step 1: Write failing config normalization tests for mounts**
 
 ```elixir
 # test/prehen/config_test.exs
@@ -256,7 +261,7 @@ defmodule Prehen.VFS.LayoutTest do
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to verify they fail**
+- [x] **Step 2: Run the focused tests to verify they fail**
 
 Run:
 
@@ -270,7 +275,7 @@ Expected:
 FAIL
 ```
 
-- [ ] **Step 3: Add normalized mount data to user config and runtime config**
+- [x] **Step 3: Add normalized mount data to user config and runtime config**
 
 ```elixir
 # lib/prehen/user_config.ex
@@ -368,7 +373,7 @@ defstruct [
 ]
 ```
 
-- [ ] **Step 4: Run the focused tests to verify they pass**
+- [x] **Step 4: Run the focused tests to verify they pass**
 
 Run:
 
@@ -382,7 +387,7 @@ Expected:
 PASS
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lib/prehen/user_config.ex lib/prehen/config.ex lib/prehen/agents/profile.ex lib/prehen/agents/session_config.ex test/prehen/config_test.exs test/prehen/vfs/mount_table_test.exs
@@ -400,7 +405,7 @@ git commit -m "feat: add mount config scaffolding"
 - Modify: `test/prehen/vfs/mount_table_test.exs`
 - Create: `test/prehen/vfs/path_test.exs`
 
-- [ ] **Step 1: Write failing VFS path and mount-resolution tests**
+- [x] **Step 1: Write failing VFS path and mount-resolution tests**
 
 ```elixir
 # test/prehen/vfs/path_test.exs
@@ -443,7 +448,7 @@ test "resolve_path finds owning mount and mount-relative suffix" do
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to verify they fail**
+- [x] **Step 2: Run the focused tests to verify they fail**
 
 Run:
 
@@ -457,7 +462,7 @@ Expected:
 FAIL
 ```
 
-- [ ] **Step 3: Implement path normalization and frozen mount-table resolution**
+- [x] **Step 3: Implement path normalization and frozen mount-table resolution**
 
 ```elixir
 # lib/prehen/vfs/path.ex
@@ -597,7 +602,7 @@ defmodule Prehen.VFS.Mount do
 end
 ```
 
-- [ ] **Step 4: Run the focused tests to verify they pass**
+- [x] **Step 4: Run the focused tests to verify they pass**
 
 Run:
 
@@ -611,7 +616,7 @@ Expected:
 PASS
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lib/prehen/vfs/path.ex lib/prehen/vfs/mount.ex lib/prehen/vfs/mount_table.ex test/prehen/vfs/path_test.exs test/prehen/vfs/mount_table_test.exs
@@ -626,7 +631,7 @@ git commit -m "feat: add vfs path and mount table core"
 - Create: `lib/prehen/vfs.ex`
 - Create: `test/prehen/vfs/adapters/local_test.exs`
 
-- [ ] **Step 1: Write failing local-adapter tests for `fs.ls`, `fs.find`, `fs.grep`, and `fs.read`**
+- [x] **Step 1: Write failing local-adapter tests for `fs.ls`, `fs.find`, `fs.grep`, and `fs.read`**
 
 ```elixir
 # test/prehen/vfs/adapters/local_test.exs
@@ -671,7 +676,7 @@ defmodule Prehen.VFS.Adapters.LocalTest do
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to verify they fail**
+- [x] **Step 2: Run the focused tests to verify they fail**
 
 Run:
 
@@ -685,7 +690,7 @@ Expected:
 FAIL
 ```
 
-- [ ] **Step 3: Implement adapter behavior and read-only VFS entrypoints**
+- [x] **Step 3: Implement adapter behavior and read-only VFS entrypoints**
 
 ```elixir
 # lib/prehen/vfs/adapter.ex
@@ -786,7 +791,7 @@ defmodule Prehen.VFS.Adapters.Local do
 end
 ```
 
-- [ ] **Step 4: Run the focused tests to verify they pass**
+- [x] **Step 4: Run the focused tests to verify they pass**
 
 Run:
 
@@ -800,7 +805,7 @@ Expected:
 PASS
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lib/prehen/vfs/adapter.ex lib/prehen/vfs/adapters/local.ex lib/prehen/vfs.ex test/prehen/vfs/adapters/local_test.exs
@@ -814,7 +819,7 @@ git commit -m "feat: add read-only local vfs adapter"
 - Modify: `lib/prehen/vfs/adapters/local.ex`
 - Modify: `test/prehen/vfs/adapters/local_test.exs`
 
-- [ ] **Step 1: Write failing tests for `fs.write`, `fs.edit`, and read-only mount rejection**
+- [x] **Step 1: Write failing tests for `fs.write`, `fs.edit`, and read-only mount rejection**
 
 ```elixir
 # test/prehen/vfs/adapters/local_test.exs
@@ -850,7 +855,7 @@ test "write rejects read-only mounts" do
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to verify they fail**
+- [x] **Step 2: Run the focused tests to verify they fail**
 
 Run:
 
@@ -864,7 +869,7 @@ Expected:
 FAIL
 ```
 
-- [ ] **Step 3: Implement write/edit plus access checks**
+- [x] **Step 3: Implement write/edit plus access checks**
 
 ```elixir
 # lib/prehen/vfs.ex
@@ -905,7 +910,7 @@ def edit_text(%{mount: mount, relative_path: relative_path, args: %{"oldText" =>
 end
 ```
 
-- [ ] **Step 4: Run the focused tests to verify they pass**
+- [x] **Step 4: Run the focused tests to verify they pass**
 
 Run:
 
@@ -919,7 +924,7 @@ Expected:
 PASS
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lib/prehen/vfs.ex lib/prehen/vfs/adapters/local.ex test/prehen/vfs/adapters/local_test.exs
@@ -934,7 +939,7 @@ git commit -m "feat: add writable local vfs operations"
 - Modify: `lib/prehen/mcp/tool_dispatch.ex`
 - Modify: `lib/prehen/prompt_builder.ex`
 
-- [ ] **Step 1: Write failing MCP tool tests for listing and calling `fs.*`**
+- [x] **Step 1: Write failing MCP tool tests for listing and calling `fs.*`**
 
 ```elixir
 # test/prehen/mcp/tools/fs_test.exs
@@ -981,7 +986,7 @@ test "POST /mcp lists fs tools when the session capability set allows them" do
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to verify they fail**
+- [x] **Step 2: Run the focused tests to verify they fail**
 
 Run:
 
@@ -995,7 +1000,7 @@ Expected:
 FAIL
 ```
 
-- [ ] **Step 3: Add MCP filesystem tools and prompt instructions**
+- [x] **Step 3: Add MCP filesystem tools and prompt instructions**
 
 ```elixir
 # lib/prehen/mcp/tool_dispatch.ex
@@ -1049,7 +1054,7 @@ end
   `fs.edit` for precise edits, and `fs.write` for full-file creation or replacement.
 ```
 
-- [ ] **Step 4: Run the focused tests to verify they pass**
+- [x] **Step 4: Run the focused tests to verify they pass**
 
 Run:
 
@@ -1063,7 +1068,7 @@ Expected:
 PASS
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lib/prehen/mcp/tools/fs.ex lib/prehen/mcp/tool_dispatch.ex lib/prehen/prompt_builder.ex test/prehen/mcp/tools/fs_test.exs test/prehen/integration/mcp_fs_test.exs
@@ -1080,7 +1085,7 @@ git commit -m "feat: expose vfs filesystem tools over mcp"
 - Modify: `test/prehen/gateway/session_worker_test.exs`
 - Modify: `test/prehen/integration/platform_runtime_test.exs`
 
-- [ ] **Step 1: Write failing tests for session mount freezing and capability expansion**
+- [x] **Step 1: Write failing tests for session mount freezing and capability expansion**
 
 ```elixir
 # test/prehen/client/surface_test.exs
@@ -1110,7 +1115,7 @@ test "mcp_context exposes the frozen mount table" do
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to verify they fail**
+- [x] **Step 2: Run the focused tests to verify they fail**
 
 Run:
 
@@ -1124,7 +1129,7 @@ Expected:
 FAIL
 ```
 
-- [ ] **Step 3: Build the mount table during session resolution and store it in MCP context**
+- [x] **Step 3: Build the mount table during session resolution and store it in MCP context**
 
 ```elixir
 # lib/prehen/client/surface.ex
@@ -1172,7 +1177,7 @@ defp mcp_capabilities do
 end
 ```
 
-- [ ] **Step 4: Run the focused tests to verify they pass**
+- [x] **Step 4: Run the focused tests to verify they pass**
 
 Run:
 
@@ -1186,7 +1191,7 @@ Expected:
 PASS
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lib/prehen/client/surface.ex lib/prehen/gateway/session_worker.ex lib/prehen/mcp/session_auth.ex test/prehen/client/surface_test.exs test/prehen/gateway/session_worker_test.exs test/prehen/integration/platform_runtime_test.exs
@@ -1201,7 +1206,7 @@ git commit -m "feat: freeze session mount tables for mcp"
 - Modify: `README.md`
 - Modify: `docs/architecture/current-system.md`
 
-- [ ] **Step 1: Write failing tests for read-only errors and mount isolation over HTTP MCP**
+- [x] **Step 1: Write failing tests for read-only errors and mount isolation over HTTP MCP**
 
 ```elixir
 # test/prehen/integration/mcp_fs_test.exs
@@ -1282,7 +1287,7 @@ test "POST /mcp keeps mounts isolated per session" do
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to verify they fail**
+- [x] **Step 2: Run the focused tests to verify they fail**
 
 Run:
 
@@ -1296,7 +1301,7 @@ Expected:
 FAIL
 ```
 
-- [ ] **Step 3: Add audit events and complete end-to-end coverage**
+- [x] **Step 3: Add audit events and complete end-to-end coverage**
 
 ```elixir
 # lib/prehen/mcp/tools/fs.ex
@@ -1336,7 +1341,7 @@ The current MCP filesystem tools are:
 - `fs.ls`
 ```
 
-- [ ] **Step 4: Run the full regression suite for this feature**
+- [x] **Step 4: Run the full regression suite for this feature**
 
 Run:
 
@@ -1351,7 +1356,7 @@ Expected:
 PASS
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lib/prehen/mcp/tools/fs.ex test/prehen/integration/mcp_fs_test.exs README.md docs/architecture/current-system.md

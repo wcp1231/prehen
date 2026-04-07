@@ -2,6 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Implementation note:
+- the main home/config/profile/prompt/MCP plumbing from this plan has been implemented
+- the checkbox list below has been updated to reflect that this implementation slice landed, but it should still be read as historical execution tracking rather than the full current product status
+- the current MCP surface is broader than this original plan and now also includes the VFS-backed `fs.*` tools from `2026-04-04-agent-vfs-mcp.md`
+
 **Goal:** Add a profile-based runtime environment to Prehen so user-facing profiles come from `~/.prehen/config.yaml`, each profile runs from `~/.prehen/profiles/<profile_id>`, prompt construction is file-based and deterministic, and the first Prehen MCP tools (`skills.search` and `skills.load`) are exposed through a session-scoped local HTTP interface.
 
 **Architecture:** Keep the current gateway session and wrapper shape, but replace ad hoc profile/runtime config with a user-facing YAML catalog plus a `ProfileEnvironment` layer. Build the system prompt from fixed fragments (`global -> SOUL.md -> AGENTS.md -> runtime context`), remove ad hoc per-session workspaces, and add a local HTTP MCP surface secured by session-bound tokens. Integrate the new prompt/environment path into `PiCodingAgent` immediately, then gate full MCP-to-`pi` wiring behind an explicit runtime-contract probe so the code stays honest about current external support.
@@ -21,6 +26,8 @@ This plan covers one bounded feature set from [2026-04-02-profile-runtime-enviro
 - `skills.search` and `skills.load`
 - wrapper integration of profile workspace and prompt
 - explicit validation of whether the installed `pi` binary can consume MCP metadata
+
+This plan was later extended in implementation by the VFS plan, which added `fs.read`, `fs.write`, `fs.edit`, `fs.grep`, `fs.find`, and `fs.ls` to the same MCP surface.
 
 It does not cover:
 
@@ -145,7 +152,7 @@ Important execution constraint:
 - Modify: `lib/prehen/config.ex`
 - Modify: `config/runtime.exs`
 
-- [ ] **Step 1: Write the failing root-path and YAML config tests**
+- [x] **Step 1: Write the failing root-path and YAML config tests**
 
 ```elixir
 # test/prehen/home_test.exs
@@ -205,7 +212,7 @@ defmodule Prehen.UserConfigTest do
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to verify they fail**
+- [x] **Step 2: Run the focused tests to verify they fail**
 
 Run:
 
@@ -221,7 +228,7 @@ FAIL
 
 with errors that `Prehen.Home` and `Prehen.UserConfig` do not exist and that YAML parsing is unavailable.
 
-- [ ] **Step 3: Add YAML parsing and implement home/config loading**
+- [x] **Step 3: Add YAML parsing and implement home/config loading**
 
 Add the dependency and modules:
 
@@ -304,7 +311,7 @@ defmodule Prehen.UserConfig do
 end
 ```
 
-- [ ] **Step 4: Rewire `Prehen.Config` to prefer the user config file**
+- [x] **Step 4: Rewire `Prehen.Config` to prefer the user config file**
 
 Replace the direct app-env catalog read with a user-config bridge:
 
@@ -341,7 +348,7 @@ end
 
 Also update `config/runtime.exs` so profile catalog examples move out of the runtime config file.
 
-- [ ] **Step 5: Run the focused tests and commit**
+- [x] **Step 5: Run the focused tests and commit**
 
 Run:
 
@@ -380,7 +387,7 @@ git commit -m "feat: load user config from prehen home"
 - Modify: `test/prehen/integration/web_inbox_test.exs`
 - Delete: `lib/prehen/workspaces.ex`
 
-- [ ] **Step 1: Write the failing environment and prompt tests**
+- [x] **Step 1: Write the failing environment and prompt tests**
 
 ```elixir
 # test/prehen/profile_environment_test.exs
@@ -440,7 +447,7 @@ defmodule Prehen.PromptBuilderTest do
 end
 ```
 
-- [ ] **Step 2: Add failing session-create tests for the fixed workspace rule**
+- [x] **Step 2: Add failing session-create tests for the fixed workspace rule**
 
 ```elixir
 # test/prehen/client/surface_test.exs
@@ -462,7 +469,7 @@ test "POST /sessions ignores no workspace and returns the fixed profile workspac
 end
 ```
 
-- [ ] **Step 3: Run the focused tests to verify they fail**
+- [x] **Step 3: Run the focused tests to verify they fail**
 
 Run:
 
@@ -478,7 +485,7 @@ FAIL
 
 with missing-module errors and session-create behavior still using ad hoc workspaces.
 
-- [ ] **Step 4: Implement the fixed profile environment and prompt builder**
+- [x] **Step 4: Implement the fixed profile environment and prompt builder**
 
 Implement the environment and prompt modules:
 
@@ -583,7 +590,7 @@ else
 end
 ```
 
-- [ ] **Step 5: Run tests and commit**
+- [x] **Step 5: Run tests and commit**
 
 Run:
 
@@ -619,7 +626,7 @@ git commit -m "feat: add profile environment and prompt builder"
 - Modify: `lib/prehen_web/router.ex`
 - Modify: `lib/prehen/gateway/session_worker.ex`
 
-- [ ] **Step 1: Write the failing unit tests for MCP auth and skills**
+- [x] **Step 1: Write the failing unit tests for MCP auth and skills**
 
 ```elixir
 # test/prehen/mcp/session_auth_test.exs
@@ -664,7 +671,7 @@ defmodule Prehen.MCP.Tools.SkillsTest do
 end
 ```
 
-- [ ] **Step 2: Write the failing MCP HTTP integration test**
+- [x] **Step 2: Write the failing MCP HTTP integration test**
 
 ```elixir
 # test/prehen/integration/mcp_skills_test.exs
@@ -696,7 +703,7 @@ defmodule Prehen.Integration.MCPSkillsTest do
 end
 ```
 
-- [ ] **Step 3: Run the focused tests to verify they fail**
+- [x] **Step 3: Run the focused tests to verify they fail**
 
 Run:
 
@@ -713,7 +720,7 @@ FAIL
 
 with missing-module and missing-route errors.
 
-- [ ] **Step 4: Implement MCP auth, dispatch, tools, and HTTP entrypoint**
+- [x] **Step 4: Implement MCP auth, dispatch, tools, and HTTP entrypoint**
 
 Add a simple supervised token registry:
 
@@ -846,7 +853,7 @@ end
 
 and supervise `Prehen.MCP.SessionAuth` in `Prehen.Application`.
 
-- [ ] **Step 5: Run tests and commit**
+- [x] **Step 5: Run tests and commit**
 
 Run:
 
@@ -878,7 +885,7 @@ git commit -m "feat: add session-scoped mcp skills tools"
 - Modify: `test/support/fake_pi_json_agent.py`
 - Create: `test/prehen/integration/pi_mcp_contract_smoke_test.exs`
 
-- [ ] **Step 1: Write the failing contract-probe and wrapper tests**
+- [x] **Step 1: Write the failing contract-probe and wrapper tests**
 
 ```elixir
 # test/prehen/agents/wrappers/pi_launch_contract_test.exs
@@ -921,7 +928,7 @@ test "build_launch_spec uses the fixed profile workspace and injected system pro
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to verify they fail**
+- [x] **Step 2: Run the focused tests to verify they fail**
 
 Run:
 
@@ -937,7 +944,7 @@ FAIL
 
 with missing-module errors and no prompt/MCP contract support in the current wrapper code.
 
-- [ ] **Step 3: Implement the `pi` MCP contract probe**
+- [x] **Step 3: Implement the `pi` MCP contract probe**
 
 ```elixir
 # lib/prehen/agents/wrappers/pi_launch_contract.ex
@@ -968,7 +975,7 @@ defmodule Prehen.Agents.Wrappers.PiLaunchContract do
 end
 ```
 
-- [ ] **Step 4: Integrate prompt injection and gated MCP metadata into `PiCodingAgent`**
+- [x] **Step 4: Integrate prompt injection and gated MCP metadata into `PiCodingAgent`**
 
 Make the launch builder use the fixed prompt and probe result:
 
@@ -1012,7 +1019,7 @@ test "the installed pi exposes a recognized MCP contract" do
 end
 ```
 
-- [ ] **Step 5: Run tests and commit**
+- [x] **Step 5: Run tests and commit**
 
 Run:
 
@@ -1045,7 +1052,7 @@ git commit -m "feat: probe and wire pi mcp contract"
 - Modify: `README.md`
 - Modify: `docs/architecture/current-system.md`
 
-- [ ] **Step 1: Write the failing doc assertions by pinning the new terms and commands**
+- [x] **Step 1: Write the failing doc assertions by pinning the new terms and commands**
 
 Update the docs so they explicitly describe:
 
@@ -1063,7 +1070,7 @@ Users configure profiles in `~/.prehen/config.yaml`.
 Skills are no longer injected wholesale into the prompt; they are discovered through Prehen MCP tools.
 ```
 
-- [ ] **Step 2: Run a focused docs sanity check**
+- [x] **Step 2: Run a focused docs sanity check**
 
 Run:
 
@@ -1077,7 +1084,7 @@ Expected:
 no stale references to removed concepts
 ```
 
-- [ ] **Step 3: Update README startup and config examples**
+- [x] **Step 3: Update README startup and config examples**
 
 Replace `.exs`-centric examples with:
 
@@ -1101,7 +1108,7 @@ printf "Always be precise.\n" > ~/.prehen/profiles/coder/AGENTS.md
 mix prehen.server
 ```
 
-- [ ] **Step 4: Update the architecture snapshot**
+- [x] **Step 4: Update the architecture snapshot**
 
 Add the new hot-path responsibilities:
 
@@ -1115,7 +1122,7 @@ Prehen.Client.Surface
   -> local pi process
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 Run:
 

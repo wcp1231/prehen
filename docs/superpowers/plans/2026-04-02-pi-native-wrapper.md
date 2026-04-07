@@ -2,6 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Implementation note:
+- the native `pi` wrapper migration from this plan has landed
+- the checkbox list below has been updated to reflect that this implementation slice shipped
+- later plans extended the `pi` path with profile-runtime, MCP, VFS, and gateway-managed LLM routing concerns
+
 **Goal:** Replace the current passthrough-based `pi` path with a real `PiCodingAgent` wrapper that consumes `pi --mode json` directly while preserving existing Gateway HTTP, Channel, CLI, and inbox flows.
 
 **Architecture:** Keep `SessionWorker` and the public Gateway surface unchanged at the wrapper boundary. Rewrite `PiCodingAgent` into a GenServer-owned state machine that opens a synthetic session locally, launches `pi` per submitted turn via `ExecutableHost`, parses native JSON lines, and emits normalized `session.output.*` frames. Remove `Passthrough` and `Stdio` from the MVP runtime and test path once the `pi` wrapper is proven.
@@ -85,7 +90,7 @@ It does not cover:
 - Modify: `test/prehen/agents/wrappers/pi_coding_agent_test.exs`
 - Modify: `lib/prehen/agents/wrappers/pi_coding_agent.ex`
 
-- [ ] **Step 1: Write the failing native-wrapper tests**
+- [x] **Step 1: Write the failing native-wrapper tests**
 
 Add a deterministic fake `pi` executable and rewrite the focused wrapper test to assert the new semantics:
 
@@ -201,7 +206,7 @@ test "support_check rejects a stream without a valid session header" do
 end
 ```
 
-- [ ] **Step 2: Run the focused wrapper tests to verify they fail on the current passthrough implementation**
+- [x] **Step 2: Run the focused wrapper tests to verify they fail on the current passthrough implementation**
 
 Run:
 
@@ -217,7 +222,7 @@ FAIL
 
 with failures showing that the current implementation is still waiting for `session.opened` or delegating into `Passthrough`.
 
-- [ ] **Step 3: Replace the passthrough adapter with a real wrapper state machine**
+- [x] **Step 3: Replace the passthrough adapter with a real wrapper state machine**
 
 Rewrite `lib/prehen/agents/wrappers/pi_coding_agent.ex` so it owns session state, launches `pi` on `send_message/2`, and parses native stdout events from `ExecutableHost`.
 
@@ -366,7 +371,7 @@ Keep the helper functions in the same file for the MVP:
 - `completed_frame/2`
 - `session_error_frame/2`
 
-- [ ] **Step 4: Run the focused wrapper tests to verify the rewrite passes**
+- [x] **Step 4: Run the focused wrapper tests to verify the rewrite passes**
 
 Run:
 
@@ -380,7 +385,7 @@ Expected:
 0 failures
 ```
 
-- [ ] **Step 5: Commit the native wrapper rewrite**
+- [x] **Step 5: Commit the native wrapper rewrite**
 
 ```bash
 git add lib/prehen/agents/wrappers/pi_coding_agent.ex test/prehen/agents/wrappers/pi_coding_agent_test.exs test/support/fake_pi_json_agent.py
@@ -400,7 +405,7 @@ git commit -m "feat: rewrite pi wrapper around native json stream"
 - Modify: `test/prehen_web/channels/session_channel_test.exs`
 - Modify: `lib/mix/tasks/prehen.server.ex`
 
-- [ ] **Step 1: Write the failing high-level fixture conversion**
+- [x] **Step 1: Write the failing high-level fixture conversion**
 
 Create a shared helper so all runtime tests point at a fake `pi` implementation instead of `Passthrough`.
 
@@ -472,7 +477,7 @@ test "run/2 executes through the gateway MVP path and returns gateway trace" do
 end
 ```
 
-- [ ] **Step 2: Run the high-level runtime tests to verify the old fixtures still leak through**
+- [x] **Step 2: Run the high-level runtime tests to verify the old fixtures still leak through**
 
 Run:
 
@@ -488,7 +493,7 @@ FAIL
 
 with failures still referencing `fake_stdio`, `Passthrough`, `fake_wrapper_agent.exs`, or the debug code inside `mix prehen.server`.
 
-- [ ] **Step 3: Convert all high-level test fixtures and remove temporary startup debugging**
+- [x] **Step 3: Convert all high-level test fixtures and remove temporary startup debugging**
 
 Use the shared fixture in every affected test file and clean `prehen.server`.
 
@@ -556,7 +561,7 @@ When a test still needs special wrapper behaviour, keep the custom wrapper modul
 - `PiCodingAgent` plus the shared fake implementation, or
 - a local custom wrapper that directly implements `Prehen.Agents.Wrapper`
 
-- [ ] **Step 4: Run the high-level runtime tests again**
+- [x] **Step 4: Run the high-level runtime tests again**
 
 Run:
 
@@ -570,7 +575,7 @@ Expected:
 0 failures
 ```
 
-- [ ] **Step 5: Commit the test-path conversion**
+- [x] **Step 5: Commit the test-path conversion**
 
 ```bash
 git add lib/mix/tasks/prehen.server.ex test/test_helper.exs test/support/pi_agent_fixture.ex test/prehen_test.exs test/prehen/cli_test.exs test/prehen/client/surface_test.exs test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs test/prehen_web/channels/session_channel_test.exs
@@ -589,7 +594,7 @@ git commit -m "test: route gateway coverage through pi wrapper"
 - Modify: `README.md`
 - Modify: `docs/architecture/current-system.md`
 
-- [ ] **Step 1: Delete the old runtime path and its fixtures**
+- [x] **Step 1: Delete the old runtime path and its fixtures**
 
 Remove the now-dead files directly once Tasks 1 and 2 are green:
 
@@ -602,7 +607,7 @@ rm test/support/fake_wrapper_agent.exs
 rm test/support/fake_stdio_agent.exs
 ```
 
-- [ ] **Step 2: Update README and current architecture docs to describe the pi-native path**
+- [x] **Step 2: Update README and current architecture docs to describe the pi-native path**
 
 Refresh the docs so they no longer describe `stdio + JSON Lines` as the active `pi` integration path.
 
@@ -628,7 +633,7 @@ Refresh the docs so they no longer describe `stdio + JSON Lines` as the active `
 8. Native `pi --mode json` events are normalized into `session.output.delta` and `session.output.completed`.
 ```
 
-- [ ] **Step 3: Run the full verification suite**
+- [x] **Step 3: Run the full verification suite**
 
 Run:
 
@@ -656,7 +661,7 @@ Expected:
 real pi smoke path passes
 ```
 
-- [ ] **Step 4: Commit the cleanup**
+- [x] **Step 4: Commit the cleanup**
 
 ```bash
 git add README.md docs/architecture/current-system.md

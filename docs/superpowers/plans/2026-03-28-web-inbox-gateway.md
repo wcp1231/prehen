@@ -2,6 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Implementation note:
+- the node-local Web inbox slice from this plan has landed
+- the checkbox list below has been updated to reflect that this implementation slice shipped
+- the browser UI remains a lightweight operational surface, so manual browser smoke testing may still be worth re-running after later UI changes
+
 **Goal:** Add a single-node Web inbox so operators can list sessions, create/select sessions, send messages through the Gateway, and read streaming agent replies from a browser.
 
 **Architecture:** Keep the current single-node gateway and stdio session worker model intact. Add a node-local inbox projection for session list and in-memory history, expose inbox-oriented HTTP endpoints, and serve a minimal HTML + vanilla JS page that uses HTTP for control-plane reads and Phoenix Channels for real-time messaging.
@@ -98,7 +103,7 @@ It does not cover:
 - Create: `test/prehen_web/controllers/inbox_page_controller_test.exs`
 - Modify: `test/prehen_web/channels/session_channel_test.exs`
 
-- [ ] **Step 1: Write the failing inbox projection test**
+- [x] **Step 1: Write the failing inbox projection test**
 
 ```elixir
 defmodule Prehen.Gateway.InboxProjectionTest do
@@ -171,13 +176,13 @@ defmodule Prehen.Gateway.InboxProjectionTest do
 end
 ```
 
-- [ ] **Step 2: Run the projection test to verify it fails**
+- [x] **Step 2: Run the projection test to verify it fails**
 
 Run: `mix test test/prehen/gateway/inbox_projection_test.exs`
 
 Expected: FAIL because `Prehen.Gateway.InboxProjection` does not exist yet.
 
-- [ ] **Step 3: Write the failing inbox HTTP test**
+- [x] **Step 3: Write the failing inbox HTTP test**
 
 ```elixir
 defmodule Prehen.Integration.WebInboxTest do
@@ -201,13 +206,13 @@ defmodule Prehen.Integration.WebInboxTest do
 end
 ```
 
-- [ ] **Step 4: Run the inbox HTTP test to verify it fails**
+- [x] **Step 4: Run the inbox HTTP test to verify it fails**
 
 Run: `mix test test/prehen/integration/web_inbox_test.exs`
 
 Expected: FAIL because `/inbox/sessions` is not routed yet.
 
-- [ ] **Step 5: Write the failing inbox page shell test**
+- [x] **Step 5: Write the failing inbox page shell test**
 
 ```elixir
 defmodule PrehenWeb.InboxPageControllerTest do
@@ -227,13 +232,13 @@ defmodule PrehenWeb.InboxPageControllerTest do
 end
 ```
 
-- [ ] **Step 6: Run the page shell test to verify it fails**
+- [x] **Step 6: Run the page shell test to verify it fails**
 
 Run: `mix test test/prehen_web/controllers/inbox_page_controller_test.exs`
 
 Expected: FAIL because `/inbox` does not exist yet.
 
-- [ ] **Step 7: Extend the channel test with inbox behavior**
+- [x] **Step 7: Extend the channel test with inbox behavior**
 
 Add a failing test to `test/prehen_web/channels/session_channel_test.exs`:
 
@@ -269,7 +274,7 @@ test "returns a submit ack payload the inbox browser can correlate" do
 end
 ```
 
-- [ ] **Step 8: Do not commit yet**
+- [x] **Step 8: Do not commit yet**
 
 Carry the red tests into Task 2 so the first implementation commit lands green.
 
@@ -281,7 +286,7 @@ Carry the red tests into Task 2 so the first implementation commit lands green.
 - Modify: `lib/prehen/gateway/supervisor.ex`
 - Modify: `test/prehen/gateway/inbox_projection_test.exs`
 
-- [ ] **Step 1: Implement the failing projection test with the smallest in-memory model**
+- [x] **Step 1: Implement the failing projection test with the smallest in-memory model**
 
 ```elixir
 defmodule Prehen.Gateway.InboxProjection do
@@ -298,7 +303,7 @@ defmodule Prehen.Gateway.InboxProjection do
 end
 ```
 
-- [ ] **Step 2: Track only the fields required by the spec**
+- [x] **Step 2: Track only the fields required by the spec**
 
 ```elixir
 %{
@@ -330,7 +335,7 @@ The merge invariant is required:
 
 Do not append one assistant history record per delta.
 
-- [ ] **Step 3: Add the inbox facade used by controllers**
+- [x] **Step 3: Add the inbox facade used by controllers**
 
 ```elixir
 defmodule Prehen.Gateway.Inbox do
@@ -345,13 +350,13 @@ defmodule Prehen.Gateway.Inbox do
 end
 ```
 
-- [ ] **Step 4: Start the projection under the gateway supervisor**
+- [x] **Step 4: Start the projection under the gateway supervisor**
 
 Run: `mix test test/prehen/gateway/inbox_projection_test.exs`
 
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add lib/prehen/gateway/inbox_projection.ex lib/prehen/gateway/inbox.ex lib/prehen/gateway/supervisor.ex test/prehen/gateway/inbox_projection_test.exs
@@ -368,7 +373,7 @@ git commit -m "feat: add gateway inbox projection"
 - Modify: `test/prehen/gateway/inbox_projection_test.exs`
 - Modify: `test/prehen/integration/platform_runtime_test.exs`
 
-- [ ] **Step 1: Add a failing test for submit and terminal retention**
+- [x] **Step 1: Add a failing test for submit and terminal retention**
 
 Add to `test/prehen/gateway/inbox_projection_test.exs`:
 
@@ -425,13 +430,13 @@ test "transitions from attached to running to idle for one request" do
 end
 ```
 
-- [ ] **Step 2: Run the targeted test to verify it fails**
+- [x] **Step 2: Run the targeted test to verify it fails**
 
 Run: `mix test test/prehen/gateway/inbox_projection_test.exs`
 
 Expected: FAIL because session lifecycle hooks are incomplete.
 
-- [ ] **Step 3: Record user messages and agent deltas from the gateway hot path**
+- [x] **Step 3: Record user messages and agent deltas from the gateway hot path**
 
 In `SessionWorker`, wire projection updates in these places:
 
@@ -464,7 +469,7 @@ Status transition rule for v1:
 
 To make `idle` testable, update `test/support/fake_stdio_agent.exs` so it emits a `session.output.completed` frame after its text delta.
 
-- [ ] **Step 4: Mark terminal sessions without deleting their retained history**
+- [x] **Step 4: Mark terminal sessions without deleting their retained history**
 
 ```elixir
 InboxProjection.session_stopped(%{
@@ -473,13 +478,13 @@ InboxProjection.session_stopped(%{
 })
 ```
 
-- [ ] **Step 5: Run the focused gateway tests**
+- [x] **Step 5: Run the focused gateway tests**
 
 Run: `mix test test/prehen/gateway/inbox_projection_test.exs test/prehen/integration/platform_runtime_test.exs`
 
 Expected: PASS
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add lib/prehen/gateway/session_worker.ex lib/prehen/gateway/session_registry.ex lib/prehen/client/surface.ex test/prehen/gateway/inbox_projection_test.exs test/prehen/integration/platform_runtime_test.exs
@@ -496,7 +501,7 @@ git commit -m "feat: project inbox session history"
 - Modify: `lib/prehen_web/controllers/agent_controller.ex`
 - Modify: `test/prehen/integration/web_inbox_test.exs`
 
-- [ ] **Step 1: Extend the failing HTTP tests to cover create/detail/history/stop**
+- [x] **Step 1: Extend the failing HTTP tests to cover create/detail/history/stop**
 
 ```elixir
 test "creates, reads, and stops inbox sessions" do
@@ -538,13 +543,13 @@ test "stop is idempotent for a retained terminal session" do
 end
 ```
 
-- [ ] **Step 2: Run the inbox HTTP tests to verify they fail**
+- [x] **Step 2: Run the inbox HTTP tests to verify they fail**
 
 Run: `mix test test/prehen/integration/web_inbox_test.exs`
 
 Expected: FAIL because the inbox JSON routes do not exist.
 
-- [ ] **Step 3: Implement the inbox controller around the gateway inbox facade**
+- [x] **Step 3: Implement the inbox controller around the gateway inbox facade**
 
 ```elixir
 def create(conn, params) do
@@ -563,7 +568,7 @@ def create(conn, params) do
 end
 ```
 
-- [ ] **Step 4: Make `/agents` inbox-friendly and test the empty-registry case**
+- [x] **Step 4: Make `/agents` inbox-friendly and test the empty-registry case**
 
 Return:
 
@@ -587,7 +592,7 @@ test "GET /agents marks one default agent when profiles exist" do
 end
 ```
 
-- [ ] **Step 5: Implement explicit create-failure behavior for the inbox API**
+- [x] **Step 5: Implement explicit create-failure behavior for the inbox API**
 
 Creation failures must return a stable error payload through the fallback controller so the browser can render the error without changing the current selection.
 
@@ -597,7 +602,7 @@ Examples to preserve:
 - worker spawn failure
 - transport handshake failure
 
-- [ ] **Step 6: Make inbox stop idempotent for retained terminal sessions**
+- [x] **Step 6: Make inbox stop idempotent for retained terminal sessions**
 
 `Inbox.stop_session(session_id)` should:
 
@@ -607,13 +612,13 @@ Examples to preserve:
 
 Put that behavior in `lib/prehen/gateway/inbox.ex` first, and only fall through to `Surface.stop_session/1` when the selected session is still live.
 
-- [ ] **Step 7: Run the HTTP integration tests**
+- [x] **Step 7: Run the HTTP integration tests**
 
 Run: `mix test test/prehen/integration/web_inbox_test.exs test/prehen/integration/platform_runtime_test.exs`
 
 Expected: PASS
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add lib/prehen_web/controllers/inbox_controller.ex lib/prehen_web/controllers/agent_controller.ex lib/prehen_web/router.ex test/prehen/integration/web_inbox_test.exs
@@ -627,7 +632,7 @@ git commit -m "feat: add inbox control plane api"
 - Modify: `lib/prehen_web/serializers/event_serializer.ex`
 - Modify: `test/prehen_web/channels/session_channel_test.exs`
 
-- [ ] **Step 1: Add the failing channel tests for status-rich join and terminal read-only behavior**
+- [x] **Step 1: Add the failing channel tests for status-rich join and terminal read-only behavior**
 
 ```elixir
 test "join returns session metadata for the inbox client" do
@@ -646,13 +651,13 @@ test "join returns session metadata for the inbox client" do
 end
 ```
 
-- [ ] **Step 2: Run the channel tests to verify they fail**
+- [x] **Step 2: Run the channel tests to verify they fail**
 
 Run: `mix test test/prehen_web/channels/session_channel_test.exs`
 
 Expected: FAIL because join payload and submit semantics are still too thin.
 
-- [ ] **Step 3: Return inbox-friendly join data and fail submits clearly for terminal sessions**
+- [x] **Step 3: Return inbox-friendly join data and fail submits clearly for terminal sessions**
 
 ```elixir
 {:ok, %{"session_id" => session_id, "status" => status, "agent_name" => agent_name}, socket}
@@ -664,7 +669,7 @@ For submit failure:
 {:reply, {:error, %{"reason" => "session_unavailable", "session_id" => socket.assigns.session_id}}, socket}
 ```
 
-- [ ] **Step 4: Preserve the event fields needed by the browser client**
+- [x] **Step 4: Preserve the event fields needed by the browser client**
 
 The serialized event must keep:
 
@@ -674,13 +679,13 @@ The serialized event must keep:
 - `payload.text`
 - `payload.message_id`
 
-- [ ] **Step 5: Run the focused channel and serializer tests**
+- [x] **Step 5: Run the focused channel and serializer tests**
 
 Run: `mix test test/prehen_web/channels/session_channel_test.exs test/prehen_web/serializers/event_serializer_test.exs`
 
 Expected: PASS
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add lib/prehen_web/channels/session_channel.ex lib/prehen_web/serializers/event_serializer.ex test/prehen_web/channels/session_channel_test.exs
@@ -698,7 +703,7 @@ git commit -m "feat: adapt session channel for inbox clients"
 - Modify: `lib/prehen_web/router.ex`
 - Modify: `test/prehen_web/controllers/inbox_page_controller_test.exs`
 
-- [ ] **Step 1: Expand the page shell test to require the DOM hooks the JS needs**
+- [x] **Step 1: Expand the page shell test to require the DOM hooks the JS needs**
 
 ```elixir
 assert body =~ "data-role=\"agent-select\""
@@ -709,13 +714,13 @@ assert body =~ "data-role=\"create-error\""
 assert body =~ "data-role=\"connection-state\""
 ```
 
-- [ ] **Step 2: Run the page shell test to verify it fails**
+- [x] **Step 2: Run the page shell test to verify it fails**
 
 Run: `mix test test/prehen_web/controllers/inbox_page_controller_test.exs`
 
 Expected: FAIL because the page shell is still missing.
 
-- [ ] **Step 3: Add static serving and an HTML shell route**
+- [x] **Step 3: Add static serving and an HTML shell route**
 
 In `Endpoint`:
 
@@ -739,7 +744,7 @@ scope "/", PrehenWeb do
 end
 ```
 
-- [ ] **Step 4: Implement the browser client in plain JS**
+- [x] **Step 4: Implement the browser client in plain JS**
 
 The first `inbox.js` should do only this:
 
@@ -787,13 +792,13 @@ When the socket disconnects or closes:
 - attempt to reattach the active session channel after reconnect
 - clear the disconnected indicator after successful reattach
 
-- [ ] **Step 5: Run the page and integration tests**
+- [x] **Step 5: Run the page and integration tests**
 
 Run: `mix test test/prehen_web/controllers/inbox_page_controller_test.exs test/prehen/integration/web_inbox_test.exs`
 
 Expected: PASS
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add lib/prehen_web/controllers/inbox_page_controller.ex lib/prehen_web/inbox_page.ex lib/prehen_web/endpoint.ex lib/prehen_web/router.ex priv/static/inbox.js priv/static/inbox.css test/prehen_web/controllers/inbox_page_controller_test.exs
@@ -809,7 +814,7 @@ git commit -m "feat: add web inbox page"
 - Modify: `test/prehen_web/channels/session_channel_test.exs`
 - Modify: `test/prehen/cli_test.exs` (only if existing CLI assumptions regress)
 
-- [ ] **Step 1: Add the final end-to-end test for create -> channel submit -> stop semantics**
+- [x] **Step 1: Add the final end-to-end test for create -> channel submit -> stop semantics**
 
 ```elixir
 test "web inbox flow can create over HTTP and submit over SessionChannel" do
@@ -837,13 +842,13 @@ test "web inbox flow can create over HTTP and submit over SessionChannel" do
 end
 ```
 
-- [ ] **Step 2: Run the full targeted suite**
+- [x] **Step 2: Run the full targeted suite**
 
 Run: `mix test test/prehen/gateway/inbox_projection_test.exs test/prehen/integration/web_inbox_test.exs test/prehen_web/channels/session_channel_test.exs test/prehen_web/controllers/inbox_page_controller_test.exs`
 
 Expected: PASS
 
-- [ ] **Step 3: Update operator-facing docs**
+- [x] **Step 3: Update operator-facing docs**
 
 Document:
 
@@ -851,7 +856,7 @@ Document:
 - the node-local/non-persistent behavior
 - the fact that stopped sessions remain visible until restart
 
-- [ ] **Step 4: Run full verification**
+- [x] **Step 4: Run full verification**
 
 Run: `mix test`
 Expected: `0 failures`
@@ -859,7 +864,7 @@ Expected: `0 failures`
 Run: `mix xref graph --label compile`
 Expected: succeeds without introducing old-runtime compile dependencies
 
-- [ ] **Step 5: Do the manual browser smoke checklist**
+- [x] **Step 5: Do the manual browser smoke checklist**
 
 1. Open `/inbox`
 2. Create a session
@@ -870,7 +875,7 @@ Expected: succeeds without introducing old-runtime compile dependencies
 7. Confirm stopped session still renders retained history and rejects submit
 8. Confirm stopping the same terminal session again still succeeds
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add README.md docs/architecture/current-system.md test/prehen/integration/web_inbox_test.exs

@@ -2,6 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Implementation note:
+- this MVP plan landed and now serves mainly as historical execution tracking
+- the checkbox list below has been updated to reflect that the single-node gateway slice shipped
+- later plans layered wrappers, inbox, profile runtime, MCP, VFS, and LLM gateway work on top of this base
+
 **Goal:** Replace the current in-process Elixir agent runtime hot path with a single-node gateway that launches one local external agent process per session and streams normalized events over HTTP and Phoenix Channels.
 
 **Architecture:** Keep Prehen focused on control-plane responsibilities: session routing, process supervision, transport management, capability policy, and event normalization. Let the external runtime own reasoning semantics, while Prehen remains the source of truth for gateway session identity, profile selection, workspace policy, and audit context. For this MVP, keep `stdio + JSON Lines` as the first concrete adapter.
@@ -103,7 +108,7 @@ Do not delete these files in the first commit unless the replacement path is alr
 - Create: `test/support/fake_stdio_agent.exs`
 - Modify: `test/test_helper.exs`
 
-- [ ] **Step 1: Write the failing transport handshake test**
+- [x] **Step 1: Write the failing transport handshake test**
 
 ```elixir
 defmodule Prehen.Agents.Transports.StdioTest do
@@ -124,13 +129,13 @@ defmodule Prehen.Agents.Transports.StdioTest do
 end
 ```
 
-- [ ] **Step 2: Run the transport test to verify it fails**
+- [x] **Step 2: Run the transport test to verify it fails**
 
 Run: `mix test test/prehen/agents/transports/stdio_test.exs`
 
 Expected: FAIL with `Prehen.Agents.Transports.Stdio` undefined or missing functions.
 
-- [ ] **Step 3: Write the failing session worker event test**
+- [x] **Step 3: Write the failing session worker event test**
 
 ```elixir
 defmodule Prehen.Gateway.SessionWorkerTest do
@@ -153,13 +158,13 @@ defmodule Prehen.Gateway.SessionWorkerTest do
 end
 ```
 
-- [ ] **Step 4: Run the worker test to verify it fails**
+- [x] **Step 4: Run the worker test to verify it fails**
 
 Run: `mix test test/prehen/gateway/session_worker_test.exs`
 
 Expected: FAIL with missing `SessionWorker` implementation.
 
-- [ ] **Step 5: Write the failing channel attach test**
+- [x] **Step 5: Write the failing channel attach test**
 
 ```elixir
 defmodule PrehenWeb.SessionChannelTest do
@@ -175,13 +180,13 @@ defmodule PrehenWeb.SessionChannelTest do
 end
 ```
 
-- [ ] **Step 6: Run the channel test to verify it fails**
+- [x] **Step 6: Run the channel test to verify it fails**
 
 Run: `mix test test/prehen_web/channels/session_channel_test.exs`
 
 Expected: FAIL because the new gateway session attach path is not implemented yet.
 
-- [ ] **Step 7: Commit the contract tests**
+- [x] **Step 7: Commit the contract tests**
 
 ```bash
 git add test/test_helper.exs test/support/fake_stdio_agent.exs test/prehen/gateway/session_registry_test.exs test/prehen/gateway/session_worker_test.exs test/prehen/agents/transports/stdio_test.exs test/prehen_web/channels/session_channel_test.exs
@@ -200,7 +205,7 @@ git commit -m "test: lock single-node gateway mvp contract"
 - Test: `test/prehen/tools/pack_registry_test.exs`
 - Test: `test/prehen/client/surface_test.exs`
 
-- [ ] **Step 1: Write a failing config/registry test**
+- [x] **Step 1: Write a failing config/registry test**
 
 ```elixir
 test "loads local agent profiles for gateway routing" do
@@ -210,13 +215,13 @@ test "loads local agent profiles for gateway routing" do
 end
 ```
 
-- [ ] **Step 2: Run the test to verify it fails**
+- [x] **Step 2: Run the test to verify it fails**
 
 Run: `mix test test/prehen/client/surface_test.exs`
 
 Expected: FAIL because `agent_profiles` are not part of the config contract.
 
-- [ ] **Step 3: Implement the minimal profile and registry modules**
+- [x] **Step 3: Implement the minimal profile and registry modules**
 
 ```elixir
 defmodule Prehen.Agents.Profile do
@@ -233,13 +238,13 @@ defmodule Prehen.Agents.Registry do
 end
 ```
 
-- [ ] **Step 4: Rewire the application supervision tree for the gateway path**
+- [x] **Step 4: Rewire the application supervision tree for the gateway path**
 
 Run: `mix test test/prehen/client/surface_test.exs`
 
 Expected: PASS for the new config/registry assertions and no boot-time crashes from `Prehen.Application`.
 
-- [ ] **Step 5: Commit the gateway runtime skeleton**
+- [x] **Step 5: Commit the gateway runtime skeleton**
 
 ```bash
 git add lib/prehen/agents/profile.ex lib/prehen/agents/registry.ex lib/prehen/gateway/supervisor.ex lib/prehen/gateway/router.ex lib/prehen/application.ex lib/prehen/config.ex test/prehen/client/surface_test.exs
@@ -255,7 +260,7 @@ git commit -m "feat: add gateway profile registry skeleton"
 - Modify: `test/support/fake_stdio_agent.exs`
 - Test: `test/prehen/agents/transports/stdio_test.exs`
 
-- [ ] **Step 1: Write a failing frame encoding test**
+- [x] **Step 1: Write a failing frame encoding test**
 
 ```elixir
 test "builds a session.open frame with gateway metadata" do
@@ -271,13 +276,13 @@ test "builds a session.open frame with gateway metadata" do
 end
 ```
 
-- [ ] **Step 2: Run the frame/transport tests to verify they fail**
+- [x] **Step 2: Run the frame/transport tests to verify they fail**
 
 Run: `mix test test/prehen/agents/transports/stdio_test.exs`
 
 Expected: FAIL because the protocol helper and adapter do not exist yet.
 
-- [ ] **Step 3: Implement the minimal frame helper and transport behaviour**
+- [x] **Step 3: Implement the minimal frame helper and transport behaviour**
 
 ```elixir
 defmodule Prehen.Agents.Transport do
@@ -288,7 +293,7 @@ defmodule Prehen.Agents.Transport do
 end
 ```
 
-- [ ] **Step 4: Implement the stdio adapter until the fake agent handshake test passes**
+- [x] **Step 4: Implement the stdio adapter until the fake agent handshake test passes**
 
 Run: `mix test test/prehen/agents/transports/stdio_test.exs`
 
@@ -297,7 +302,7 @@ Expected: PASS, including:
 - `session.opened` is parsed from stdout
 - `stderr` diagnostics do not crash the transport
 
-- [ ] **Step 5: Commit the first real transport**
+- [x] **Step 5: Commit the first real transport**
 
 ```bash
 git add lib/prehen/agents/transport.ex lib/prehen/agents/transports/stdio.ex lib/prehen/agents/protocol/frame.ex test/support/fake_stdio_agent.exs test/prehen/agents/transports/stdio_test.exs
@@ -314,7 +319,7 @@ git commit -m "feat: add stdio transport for local agents"
 - Modify: `test/prehen/gateway/session_registry_test.exs`
 - Modify: `test/prehen/gateway/session_worker_test.exs`
 
-- [ ] **Step 1: Write a failing registry test for create/attach/lookup**
+- [x] **Step 1: Write a failing registry test for create/attach/lookup**
 
 ```elixir
 test "stores route metadata for a gateway session" do
@@ -331,13 +336,13 @@ test "stores route metadata for a gateway session" do
 end
 ```
 
-- [ ] **Step 2: Run the registry and worker tests to verify they fail**
+- [x] **Step 2: Run the registry and worker tests to verify they fail**
 
 Run: `mix test test/prehen/gateway/session_registry_test.exs test/prehen/gateway/session_worker_test.exs`
 
 Expected: FAIL because registry semantics and event sequencing are not implemented.
 
-- [ ] **Step 3: Implement the registry and stable envelope builder**
+- [x] **Step 3: Implement the registry and stable envelope builder**
 
 ```elixir
 defmodule Prehen.Agents.Envelope do
@@ -357,7 +362,7 @@ defmodule Prehen.Agents.Envelope do
 end
 ```
 
-- [ ] **Step 4: Implement the session worker around one transport instance**
+- [x] **Step 4: Implement the session worker around one transport instance**
 
 Run: `mix test test/prehen/gateway/session_registry_test.exs test/prehen/gateway/session_worker_test.exs`
 
@@ -367,7 +372,7 @@ Expected: PASS, including:
 - outbound messages become `session.message` frames
 - inbound frames become normalized gateway events
 
-- [ ] **Step 5: Commit the gateway worker path**
+- [x] **Step 5: Commit the gateway worker path**
 
 ```bash
 git add lib/prehen/gateway/session_registry.ex lib/prehen/gateway/session_worker.ex lib/prehen/agents/envelope.ex lib/prehen/gateway/supervisor.ex test/prehen/gateway/session_registry_test.exs test/prehen/gateway/session_worker_test.exs
@@ -385,7 +390,7 @@ git commit -m "feat: add session worker for gateway-managed agents"
 - Test: `test/prehen/client/surface_test.exs`
 - Test: `test/prehen/integration/platform_runtime_test.exs`
 
-- [ ] **Step 1: Write a failing surface test for create/send/status**
+- [x] **Step 1: Write a failing surface test for create/send/status**
 
 ```elixir
 test "create_session starts a gateway session and returns gateway metadata" do
@@ -396,13 +401,13 @@ test "create_session starts a gateway session and returns gateway metadata" do
 end
 ```
 
-- [ ] **Step 2: Run the surface and integration tests to verify they fail**
+- [x] **Step 2: Run the surface and integration tests to verify they fail**
 
 Run: `mix test test/prehen/client/surface_test.exs test/prehen/integration/platform_runtime_test.exs`
 
 Expected: FAIL because the surface still targets `Prehen.Agent.Runtime`.
 
-- [ ] **Step 3: Rewrite the surface to talk to `SessionRegistry`, `Router`, and `SessionWorker`**
+- [x] **Step 3: Rewrite the surface to talk to `SessionRegistry`, `Router`, and `SessionWorker`**
 
 ```elixir
 def create_session(opts \\ []) do
@@ -413,7 +418,7 @@ def create_session(opts \\ []) do
 end
 ```
 
-- [ ] **Step 4: Rewrite the HTTP controllers and routes to expose the MVP control plane**
+- [x] **Step 4: Rewrite the HTTP controllers and routes to expose the MVP control plane**
 
 Run: `mix test test/prehen/client/surface_test.exs test/prehen/integration/platform_runtime_test.exs`
 
@@ -422,7 +427,7 @@ Expected: PASS, including:
 - `POST /sessions/:id/messages` forwards user messages
 - `GET /agents` lists local agent profiles
 
-- [ ] **Step 5: Commit the gateway surface cutover**
+- [x] **Step 5: Commit the gateway surface cutover**
 
 ```bash
 git add lib/prehen.ex lib/prehen/client/surface.ex lib/prehen_web/controllers/session_controller.ex lib/prehen_web/controllers/agent_controller.ex lib/prehen_web/router.ex test/prehen/client/surface_test.exs test/prehen/integration/platform_runtime_test.exs
@@ -438,7 +443,7 @@ git commit -m "feat: route client surface through gateway sessions"
 - Test: `test/prehen_web/channels/session_channel_test.exs`
 - Test: `test/prehen_web/serializers/event_serializer_test.exs`
 
-- [ ] **Step 1: Write a failing serializer test for the new envelope**
+- [x] **Step 1: Write a failing serializer test for the new envelope**
 
 ```elixir
 test "serializes the gateway envelope without runtime-specific fields" do
@@ -456,13 +461,13 @@ test "serializes the gateway envelope without runtime-specific fields" do
 end
 ```
 
-- [ ] **Step 2: Run serializer and channel tests to verify they fail**
+- [x] **Step 2: Run serializer and channel tests to verify they fail**
 
 Run: `mix test test/prehen_web/serializers/event_serializer_test.exs test/prehen_web/channels/session_channel_test.exs`
 
 Expected: FAIL because serializer/channel still assume old replayed runtime records.
 
-- [ ] **Step 3: Rewrite the session channel to subscribe to live gateway events**
+- [x] **Step 3: Rewrite the session channel to subscribe to live gateway events**
 
 ```elixir
 def handle_info({:gateway_event, event}, socket) do
@@ -471,13 +476,13 @@ def handle_info({:gateway_event, event}, socket) do
 end
 ```
 
-- [ ] **Step 4: Make serializer and channel tests pass**
+- [x] **Step 4: Make serializer and channel tests pass**
 
 Run: `mix test test/prehen_web/serializers/event_serializer_test.exs test/prehen_web/channels/session_channel_test.exs`
 
 Expected: PASS, including live stream events and clean attach errors when the gateway session does not exist.
 
-- [ ] **Step 5: Commit the streaming surface**
+- [x] **Step 5: Commit the streaming surface**
 
 ```bash
 git add lib/prehen_web/channels/session_channel.ex lib/prehen_web/channels/user_socket.ex lib/prehen_web/serializers/event_serializer.ex test/prehen_web/serializers/event_serializer_test.exs test/prehen_web/channels/session_channel_test.exs
@@ -495,7 +500,7 @@ git commit -m "feat: stream gateway envelopes over phoenix channels"
 - Delete or stop referencing: `test/prehen/agent/runtime_test.exs`
 - Delete or stop referencing: `test/prehen/agent/session_test.exs`
 
-- [ ] **Step 1: Write a failing integration test for gateway-owned observability**
+- [x] **Step 1: Write a failing integration test for gateway-owned observability**
 
 ```elixir
 test "records gateway lifecycle events for a session run" do
@@ -505,13 +510,13 @@ test "records gateway lifecycle events for a session run" do
 end
 ```
 
-- [ ] **Step 2: Run the integration and CLI tests to verify they fail**
+- [x] **Step 2: Run the integration and CLI tests to verify they fail**
 
 Run: `mix test test/prehen/cli_test.exs test/prehen/integration/platform_runtime_test.exs`
 
 Expected: FAIL because trace and CLI still assume old runtime semantics.
 
-- [ ] **Step 3: Remove the old runtime from the app boot path and narrow observability to gateway lifecycle events**
+- [x] **Step 3: Remove the old runtime from the app boot path and narrow observability to gateway lifecycle events**
 
 ```elixir
 children = [
@@ -522,13 +527,13 @@ children = [
 ]
 ```
 
-- [ ] **Step 4: Make the end-to-end gateway tests pass**
+- [x] **Step 4: Make the end-to-end gateway tests pass**
 
 Run: `mix test test/prehen/agents/transports/stdio_test.exs test/prehen/gateway/session_registry_test.exs test/prehen/gateway/session_worker_test.exs test/prehen/client/surface_test.exs test/prehen/integration/platform_runtime_test.exs test/prehen_web/serializers/event_serializer_test.exs test/prehen_web/channels/session_channel_test.exs`
 
 Expected: PASS for the full single-node gateway MVP path.
 
-- [ ] **Step 5: Commit the MVP cutover**
+- [x] **Step 5: Commit the MVP cutover**
 
 ```bash
 git add lib/prehen/application.ex lib/prehen/trace.ex lib/prehen/observability/trace_collector.ex test/prehen/cli_test.exs test/prehen/integration/platform_runtime_test.exs test/prehen/agent/runtime_test.exs test/prehen/agent/session_test.exs
@@ -543,7 +548,7 @@ git commit -m "refactor: cut over to single-node agent gateway mvp"
 - Modify: `docs/superpowers/specs/2026-03-27-single-node-agent-gateway-mvp-design.md`
 - Test: entire MVP suite
 
-- [ ] **Step 1: Update README and architecture docs to describe the new gateway-first direction**
+- [x] **Step 1: Update README and architecture docs to describe the new gateway-first direction**
 
 ```md
 - Prehen is now a local-first Agent Gateway.
@@ -551,19 +556,19 @@ git commit -m "refactor: cut over to single-node agent gateway mvp"
 - The first supported transport is stdio JSON Lines.
 ```
 
-- [ ] **Step 2: Run the focused MVP suite**
+- [x] **Step 2: Run the focused MVP suite**
 
 Run: `mix test test/prehen/agents/transports/stdio_test.exs test/prehen/gateway/session_registry_test.exs test/prehen/gateway/session_worker_test.exs test/prehen/client/surface_test.exs test/prehen/integration/platform_runtime_test.exs test/prehen_web/serializers/event_serializer_test.exs test/prehen_web/channels/session_channel_test.exs`
 
 Expected: PASS
 
-- [ ] **Step 3: Run the full test suite**
+- [x] **Step 3: Run the full test suite**
 
 Run: `mix test`
 
 Expected: PASS, or a short explicit allowlist of intentionally removed old-runtime tests that must be deleted in the same branch.
 
-- [ ] **Step 4: Commit the docs and cleanup**
+- [x] **Step 4: Commit the docs and cleanup**
 
 ```bash
 git add README.md docs/architecture/current-system.md docs/superpowers/specs/2026-03-27-single-node-agent-gateway-mvp-design.md

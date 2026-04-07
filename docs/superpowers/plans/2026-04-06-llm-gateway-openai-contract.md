@@ -2,9 +2,14 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace the current MVP LLM Gateway edge with one canonical OpenAI-compatible endpoint that accepts only namespaced model refs (`<provider>/<model>` or `prehen/<route>`), moves resolution logic into `Prehen.LLM.Gateway`, and removes provider-override HTTP paths.
+Implementation note:
+- the core migration in this plan has been implemented
+- the checkbox list below has been updated to reflect that this migration slice landed, but it should still be read as historical execution tracking rather than the full current product status
+- the current implementation has moved beyond the original plan by also adding `/compat/openai/v1/responses`
 
-**Architecture:** Add a small `Prehen.LLM.ModelRef` parser, make `Prehen.LLM.Gateway.chat_completion/3` the single orchestration entrypoint, slim the OpenAI controller down to OpenAI-compatible request and response bridging, and update Pi plus all integration tests to use the canonical `/compat/openai/v1/chat/completions` path. Provider execution should uniformly flow through `req_llm`, including `openai_compatible` upstreams, and fallback remains route-only and is enforced in Gateway rather than at the controller edge.
+**Goal:** Replace the current MVP LLM Gateway edge with canonical OpenAI-compatible endpoints that accept only namespaced model refs (`<provider>/<model>` or `prehen/<route>`), move resolution logic into `Prehen.LLM.Gateway`, and remove provider-override HTTP paths.
+
+**Architecture:** Add a small `Prehen.LLM.ModelRef` parser, make `Prehen.LLM.Gateway.chat_completion/3` the single orchestration entrypoint, slim the OpenAI controller down to OpenAI-compatible request and response bridging, and update Pi plus all integration tests to use the canonical compatibility paths. Provider execution should uniformly flow through `req_llm`, including `openai_compatible` upstreams, and fallback remains route-only and is enforced in Gateway rather than at the controller edge.
 
 **Tech Stack:** Elixir 1.19, OTP, Phoenix 1.8, ExUnit, Bypass, ReqLLM, Bandit
 
@@ -16,10 +21,15 @@ This plan intentionally covers one bounded migration slice:
 
 - strict namespaced `model` parsing
 - Gateway-owned model resolution and fallback
-- canonical `POST /compat/openai/v1/chat/completions`
+- canonical `/compat/openai/v1/chat/completions` contract
 - removal of provider override HTTP paths
 - Pi launch changes to target the canonical endpoint
 - unit and integration tests for the new contract
+
+Current implementation note:
+
+- `POST /compat/openai/v1/chat/completions` is implemented
+- `POST /compat/openai/v1/responses` was added after this plan and is now also part of the active compatibility surface
 
 This plan does not cover:
 
@@ -46,7 +56,7 @@ This plan does not cover:
 - `lib/prehen_web/controllers/llm_openai_controller.ex`
   Remove route resolution and credential lookup; delegate the full request to Gateway.
 - `lib/prehen_web/router.ex`
-  Remove old `/llm/openai/...` routes and keep only `/compat/openai/v1/chat/completions`.
+  Remove old `/llm/openai/...` routes and keep the canonical `/compat/openai/...` compatibility paths.
 - `lib/prehen/agents/wrappers/pi_coding_agent.ex`
   Point local gateway calls at `/compat/openai/v1/chat/completions` and emit namespaced model refs.
 - `test/prehen/llm/gateway_test.exs`
@@ -73,7 +83,7 @@ This plan does not cover:
 - Create: `lib/prehen/llm/model_ref.ex`
 - Create: `test/prehen/llm/model_ref_test.exs`
 
-- [ ] **Step 1: Write the failing parser tests**
+- [x] **Step 1: Write the failing parser tests**
 
 ```elixir
 defmodule Prehen.LLM.ModelRefTest do
@@ -103,13 +113,13 @@ defmodule Prehen.LLM.ModelRefTest do
 end
 ```
 
-- [ ] **Step 2: Run the focused parser test and verify it fails**
+- [x] **Step 2: Run the focused parser test and verify it fails**
 
 Run: `mix test test/prehen/llm/model_ref_test.exs`
 
 Expected: `FAIL` with `Prehen.LLM.ModelRef` undefined.
 
-- [ ] **Step 3: Implement the minimal parser**
+- [x] **Step 3: Implement the minimal parser**
 
 ```elixir
 defmodule Prehen.LLM.ModelRef do
@@ -138,13 +148,13 @@ defmodule Prehen.LLM.ModelRef do
 end
 ```
 
-- [ ] **Step 4: Re-run the parser test and verify it passes**
+- [x] **Step 4: Re-run the parser test and verify it passes**
 
 Run: `mix test test/prehen/llm/model_ref_test.exs`
 
 Expected: `4 tests, 0 failures`
 
-- [ ] **Step 5: Commit the parser contract**
+- [x] **Step 5: Commit the parser contract**
 
 ```bash
 git add lib/prehen/llm/model_ref.ex test/prehen/llm/model_ref_test.exs
@@ -159,7 +169,7 @@ git commit -m "test: lock down llm gateway model refs"
 - Modify: `test/prehen/llm/gateway_test.exs`
 - Test: `test/prehen/llm/model_ref_test.exs`
 
-- [ ] **Step 1: Replace the Gateway tests with high-level contract tests**
+- [x] **Step 1: Replace the Gateway tests with high-level contract tests**
 
 ```elixir
 defmodule Prehen.LLM.GatewayTest do
@@ -244,13 +254,13 @@ defmodule Prehen.LLM.GatewayTest do
 end
 ```
 
-- [ ] **Step 2: Run the Gateway tests and verify they fail for the new API**
+- [x] **Step 2: Run the Gateway tests and verify they fail for the new API**
 
 Run: `mix test test/prehen/llm/model_ref_test.exs test/prehen/llm/gateway_test.exs`
 
 Expected: `FAIL` because `Gateway.chat_completion/3` does not exist and the current adapter contract is too narrow.
 
-- [ ] **Step 3: Implement the new Gateway entrypoint and supporting RouteResolver changes**
+- [x] **Step 3: Implement the new Gateway entrypoint and supporting RouteResolver changes**
 
 Key implementation points:
 
@@ -301,13 +311,13 @@ Gateway should accept overrides:
 
 The default path should still use `ReqLLM.chat_completion/3` and `CredentialStore.fetch/2`.
 
-- [ ] **Step 4: Re-run the Gateway tests and verify they pass**
+- [x] **Step 4: Re-run the Gateway tests and verify they pass**
 
 Run: `mix test test/prehen/llm/model_ref_test.exs test/prehen/llm/gateway_test.exs`
 
 Expected: all tests pass.
 
-- [ ] **Step 5: Commit the Gateway orchestration change**
+- [x] **Step 5: Commit the Gateway orchestration change**
 
 ```bash
 git add lib/prehen/llm/gateway.ex lib/prehen/llm/route_resolver.ex test/prehen/llm/gateway_test.exs
@@ -321,7 +331,7 @@ git commit -m "feat: move llm resolution into gateway"
 - Modify: `lib/prehen_web/router.ex`
 - Modify: `test/prehen/integration/llm_openai_gateway_test.exs`
 
-- [ ] **Step 1: Rewrite the edge integration tests to the new endpoint and contract**
+- [x] **Step 1: Rewrite the edge integration tests to the new endpoint and contract**
 
 ```elixir
 test "POST /compat/openai/v1/chat/completions routes prehen/coder_default through the configured route", %{conn: conn, bypass: bypass} do
@@ -377,13 +387,13 @@ test "POST /compat/openai/v1/chat/completions rejects bare model ids", %{conn: c
 end
 ```
 
-- [ ] **Step 2: Run the integration test and verify it fails**
+- [x] **Step 2: Run the integration test and verify it fails**
 
 Run: `env PORT=4060 mix test test/prehen/integration/llm_openai_gateway_test.exs`
 
 Expected: `FAIL` because the route and controller still use the old paths and old model format.
 
-- [ ] **Step 3: Slim the controller and replace the routes**
+- [x] **Step 3: Slim the controller and replace the routes**
 
 ```elixir
 # lib/prehen_web/controllers/llm_openai_controller.ex
@@ -406,13 +416,13 @@ Remove:
 - `post("/llm/openai/v1/chat/completions", ...)`
 - `post("/llm/openai/v1/providers/:provider/chat/completions", ...)`
 
-- [ ] **Step 4: Re-run the integration test and verify it passes**
+- [x] **Step 4: Re-run the integration test and verify it passes**
 
 Run: `env PORT=4060 mix test test/prehen/integration/llm_openai_gateway_test.exs`
 
 Expected: all integration tests pass.
 
-- [ ] **Step 5: Commit the HTTP contract migration**
+- [x] **Step 5: Commit the HTTP contract migration**
 
 ```bash
 git add lib/prehen_web/controllers/llm_openai_controller.ex lib/prehen_web/router.ex test/prehen/integration/llm_openai_gateway_test.exs
@@ -426,7 +436,7 @@ git commit -m "feat: use canonical openai gateway endpoint"
 - Modify: `test/prehen/agents/wrappers/pi_coding_agent_test.exs`
 - Modify: `test/prehen/integration/pi_gateway_smoke_test.exs`
 
-- [ ] **Step 1: Write wrapper-facing failing assertions for namespaced model refs**
+- [x] **Step 1: Write wrapper-facing failing assertions for namespaced model refs**
 
 Add or update assertions so that route-backed sessions produce:
 
@@ -457,7 +467,7 @@ And the open-session override:
 }
 ```
 
-- [ ] **Step 2: Run the wrapper and smoke-focused tests and verify they fail**
+- [x] **Step 2: Run the wrapper and smoke-focused tests and verify they fail**
 
 Run:
 
@@ -467,7 +477,7 @@ env PORT=4060 mix test test/prehen/agents/wrappers/pi_coding_agent_test.exs test
 
 Expected: wrapper URL and model expectations fail against the old `/llm/openai/v1` and non-namespaced route model.
 
-- [ ] **Step 3: Update Pi gateway launch construction**
+- [x] **Step 3: Update Pi gateway launch construction**
 
 Key changes:
 
@@ -492,7 +502,7 @@ defp normalize_gateway_model(model), do: "prehen/" <> model
 
 Direct upstream calls should continue to emit `<provider>/<model>` as the OpenAI `model` field sent through the local gateway.
 
-- [ ] **Step 4: Re-run the wrapper and smoke-focused tests and verify they pass**
+- [x] **Step 4: Re-run the wrapper and smoke-focused tests and verify they pass**
 
 Run:
 
@@ -502,7 +512,7 @@ env PORT=4060 mix test test/prehen/agents/wrappers/pi_coding_agent_test.exs test
 
 Expected: tests pass, or the smoke test remains skipped unless explicitly enabled.
 
-- [ ] **Step 5: Commit the Pi gateway contract update**
+- [x] **Step 5: Commit the Pi gateway contract update**
 
 ```bash
 git add lib/prehen/agents/wrappers/pi_coding_agent.ex test/prehen/agents/wrappers/pi_coding_agent_test.exs test/prehen/integration/pi_gateway_smoke_test.exs
@@ -514,7 +524,7 @@ git commit -m "feat: point pi at canonical gateway contract"
 **Files:**
 - Modify: `docs/superpowers/plans/2026-04-06-provider-auth-and-llm-gateway.md`
 
-- [ ] **Step 1: Mark the older provider-auth plan as superseded for HTTP contract details**
+- [x] **Step 1: Mark the older provider-auth plan as superseded for HTTP contract details**
 
 Add a short note near the top:
 
@@ -526,7 +536,7 @@ Superseded in part by:
 The original Phase 1 plan remains correct for provider config, credential storage, and route concepts, but its OpenAI-compatible endpoint and direct override examples are no longer the canonical contract.
 ```
 
-- [ ] **Step 2: Run the focused regression suite**
+- [x] **Step 2: Run the focused regression suite**
 
 Run:
 
@@ -542,7 +552,7 @@ env PORT=4060 mix test \
 
 Expected: all tests pass.
 
-- [ ] **Step 3: Run one broader confidence suite**
+- [x] **Step 3: Run one broader confidence suite**
 
 Run:
 
@@ -552,7 +562,7 @@ env PORT=4060 mix test
 
 Expected: all tests pass, or any unrelated pre-existing failures are identified explicitly before proceeding.
 
-- [ ] **Step 4: Commit the plan-alignment and final migration**
+- [x] **Step 4: Commit the plan-alignment and final migration**
 
 ```bash
 git add docs/superpowers/plans/2026-04-06-provider-auth-and-llm-gateway.md

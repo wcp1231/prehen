@@ -1,11 +1,15 @@
 # Prehen Pi Native Wrapper Design
 
 Date: 2026-04-02
-Status: Draft approved in brainstorming
+Status: Implemented for the current `pi` wrapper path and later extended by profile-runtime, MCP, and gateway work
 Supersedes: the pi-specific direction in `docs/superpowers/specs/2026-03-28-agent-wrapper-integration-design.md`
 Bounded by:
 - `docs/superpowers/specs/2026-04-04-agent-vfs-mcp-design.md`
 - `docs/superpowers/specs/2026-04-04-agent-exec-resource-architecture-design.md`
+
+Implementation note:
+- the native `PiCodingAgent` wrapper path described here has landed
+- later work extended this base with fixed profile environments, MCP integration, and gateway-backed LLM configuration
 
 ## 1. Summary
 

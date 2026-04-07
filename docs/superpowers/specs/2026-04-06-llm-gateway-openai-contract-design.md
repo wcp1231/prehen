@@ -1,15 +1,21 @@
 # Prehen OpenAI-Compatible LLM Gateway Contract Design
 
 Date: 2026-04-06
-Status: Draft approved in brainstorming
+Status: Implemented for the current MVP compatibility contract and later extended with OpenAI Responses support
 Builds on:
 - `docs/superpowers/specs/2026-04-06-provider-auth-and-llm-gateway-design.md`
 
+Implementation note:
+- the namespaced model-ref contract and Gateway-owned resolution described here have landed
+- the current compatibility surface now includes both `POST /compat/openai/v1/chat/completions` and `POST /compat/openai/v1/responses`
+- agents should prefer the Responses-compatible path when they need the newer OpenAI interaction model; chat completions remains available as a compatibility surface
+
 ## 1. Summary
 
-Prehen should expose a single OpenAI-compatible LLM Gateway entrypoint for the MVP:
+Prehen should expose OpenAI-compatible LLM Gateway entrypoints for the MVP:
 
 - `POST /compat/openai/v1/chat/completions`
+- `POST /compat/openai/v1/responses`
 
 This entrypoint remains OpenAI-compatible at the HTTP layer, but the `model` field follows a Prehen-owned contract:
 
@@ -53,9 +59,10 @@ This keeps one consistent rule across agent runtimes and Prehen:
 
 ### 3.1 Endpoint
 
-The only MVP OpenAI-compatible endpoint should be:
+The canonical MVP OpenAI-compatible endpoints are:
 
 - `POST /compat/openai/v1/chat/completions`
+- `POST /compat/openai/v1/responses`
 
 The old path:
 
@@ -68,6 +75,11 @@ The older non-namespaced path:
 - `POST /llm/openai/v1/chat/completions`
 
 should also be removed once callers are updated, so the compatibility surface has one canonical home.
+
+The compatibility-family rule is:
+
+- `/compat/openai/v1/chat/completions` for Chat Completions-compatible callers
+- `/compat/openai/v1/responses` for Responses-compatible callers
 
 ### 3.2 Request Shape
 
@@ -105,13 +117,16 @@ Invalid examples:
 
 ### 3.3 Response Shape
 
-Success responses remain OpenAI-compatible chat completion payloads.
+Success responses remain OpenAI-compatible payloads for the selected endpoint:
+
+- chat completions responses for `POST /compat/openai/v1/chat/completions`
+- responses API payloads and SSE events for `POST /compat/openai/v1/responses`
 
 Important clarification:
 
 - OpenAI-compatible does not mean raw upstream passthrough
 - Prehen is allowed to decode upstream provider responses and re-encode them into OpenAI-compatible responses
-- this is required so the same endpoint can serve `openai_compatible`, `github_copilot`, and future non-OpenAI providers through one stable contract
+- this is required so the same compatibility endpoints can serve `openai_compatible`, `github_copilot`, and future non-OpenAI providers through one stable contract
 
 Failure responses remain JSON errors, but Prehen should map its internal failure reasons into stable HTTP semantics:
 

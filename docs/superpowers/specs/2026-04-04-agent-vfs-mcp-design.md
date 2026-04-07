@@ -1,12 +1,16 @@
 # Prehen Agent VFS MCP Design
 
 Date: 2026-04-04
-Status: Draft approved in brainstorming
+Status: Implemented for the current MVP filesystem slice; future shell and virtual-resource phases remain deferred
 Builds on:
 - `docs/superpowers/specs/2026-03-28-agent-wrapper-integration-design.md`
 - `docs/superpowers/specs/2026-04-02-pi-native-wrapper-design.md`
 - `docs/superpowers/specs/2026-04-02-profile-runtime-environment-design.md`
 - `docs/superpowers/specs/2026-04-04-agent-exec-resource-architecture-design.md`
+
+Implementation note:
+- the current codebase includes `Prehen.VFS.*`, `Prehen.MCP.Tools.FS`, session mount freezing, prompt guidance, and end-to-end MCP tests for `fs.*`
+- deferred items in this document such as `bash.*`, virtual-resource adapters, and richer exec backends remain future work
 
 ## 1. Summary
 

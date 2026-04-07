@@ -2,13 +2,18 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Implementation note:
+- substantial parts of this plan have been implemented, including provider config, credential persistence, route resolution, and the core gateway path
+- the checkbox list below has been updated to reflect that this plan slice landed, but it should still be read as historical execution tracking rather than the full current product status
+- the HTTP contract details in this plan are partially superseded by the later OpenAI contract migration plan
+
 Superseded in part by:
 - `docs/superpowers/specs/2026-04-06-llm-gateway-openai-contract-design.md`
 - `docs/superpowers/plans/2026-04-06-llm-gateway-openai-contract.md`
 
 This original Phase 1 plan remains correct for provider config, credential storage, and route concepts, but its OpenAI-compatible endpoint and direct override examples are no longer the canonical contract.
 
-**Goal:** Build the first shippable Prehen LLM Gateway slice: user config can define `providers`, `llm_routes`, and route-backed profile defaults; Prehen stores API-key provider credentials under `~/.prehen/providers`; Prehen exposes provider status APIs plus a local OpenAI-compatible chat completions endpoint with ordered fallback resolution.
+**Goal:** Build the first shippable Prehen LLM Gateway slice: user config can define `providers`, `llm_routes`, and route-backed profile defaults; Prehen stores API-key provider credentials under `~/.prehen/providers`; Prehen exposes provider status APIs plus a local OpenAI-compatible gateway surface with ordered fallback resolution.
 
 **Architecture:** Keep the current gateway/session/runtime shape, but introduce a new `Prehen.LLM` control-plane layer and a `Prehen.Providers` credential store. Profiles stop hard-coding one provider/model pair as the long-term contract and instead default to `provider=prehen` plus a virtual model backed by an `llm_route`; the new local Gateway resolves that route, applies the built-in fallback policy, decodes the external OpenAI-compatible request into a normalized internal request, executes the selected provider through `req_llm`, and re-encodes the normalized result back into OpenAI-compatible JSON or SSE. This same bridge path should be used for `openai_compatible`, `github_copilot`, and future providers, while preserving a Prehen-owned adapter boundary so the backend remains replaceable if `req_llm` eventually proves insufficient.
 
@@ -26,7 +31,7 @@ The approved spec spans multiple delivery phases. This plan intentionally covers
 - API-key credential storage under `~/.prehen/providers`
 - provider status and credential update JSON APIs
 - built-in fallback classification inside Gateway
-- local OpenAI-compatible `/llm/openai/v1/chat/completions` endpoint
+- local OpenAI-compatible gateway endpoint
 
 This plan does not cover:
 
@@ -96,7 +101,7 @@ The runtime-facing `provider=prehen`, `model=<llm_route_key>` contract lands in 
 - `lib/prehen/application.ex`
   Ensure provider credential layout exists at boot.
 - `lib/prehen_web/router.ex`
-  Add `/providers` and `/llm/openai/v1/chat/completions`.
+  Add `/providers` and an OpenAI-compatible gateway route. The canonical compatibility paths are defined by the later contract migration plan.
 - `test/prehen/user_config_test.exs`
   Cover new config shapes and legacy bridge behavior.
 - `test/prehen/config_test.exs`
@@ -129,7 +134,7 @@ The runtime-facing `provider=prehen`, `model=<llm_route_key>` contract lands in 
 - Modify: `test/prehen/user_config_test.exs`
 - Modify: `test/prehen/config_test.exs`
 
-- [ ] **Step 1: Write the failing config and catalog tests**
+- [x] **Step 1: Write the failing config and catalog tests**
 
 ```elixir
 # test/prehen/llm/catalog_test.exs
@@ -232,7 +237,7 @@ test "normalizes providers llm_routes and default_llm from config.yaml" do
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to confirm the new contract is missing**
+- [x] **Step 2: Run the focused tests to confirm the new contract is missing**
 
 Run:
 
@@ -248,7 +253,7 @@ FAIL
 
 with errors that `Prehen.LLM.Catalog` does not exist and `default_llm` / `llm_routes` are not normalized.
 
-- [ ] **Step 3: Implement the new config and catalog surface**
+- [x] **Step 3: Implement the new config and catalog surface**
 
 ```elixir
 # lib/prehen/agents/profile.ex
@@ -475,7 +480,7 @@ defp default_llm_route(profile, override_provider, override_model) do
 end
 ```
 
-- [ ] **Step 4: Run the focused tests and keep the bridge green**
+- [x] **Step 4: Run the focused tests and keep the bridge green**
 
 Run:
 
@@ -489,7 +494,7 @@ Expected:
 ... 0 failures
 ```
 
-- [ ] **Step 5: Commit the config and catalog slice**
+- [x] **Step 5: Commit the config and catalog slice**
 
 ```bash
 git add mix.exs lib/prehen/llm/provider.ex lib/prehen/llm/route.ex lib/prehen/llm/catalog.ex lib/prehen/user_config.ex lib/prehen/config.ex lib/prehen/agents/profile.ex lib/prehen/agents/session_config.ex test/prehen/llm/catalog_test.exs test/prehen/user_config_test.exs test/prehen/config_test.exs
@@ -507,7 +512,7 @@ git commit -m "feat: add llm provider and route config catalog"
 - Modify: `lib/prehen_web/router.ex`
 - Modify: `README.md`
 
-- [ ] **Step 1: Write failing credential-store and provider-controller tests**
+- [x] **Step 1: Write failing credential-store and provider-controller tests**
 
 ```elixir
 # test/prehen/providers/credential_store_test.exs
@@ -559,7 +564,7 @@ defmodule PrehenWeb.ProviderControllerTest do
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to confirm the provider control plane is missing**
+- [x] **Step 2: Run the focused tests to confirm the provider control plane is missing**
 
 Run:
 
@@ -575,7 +580,7 @@ FAIL
 
 with undefined module errors for `CredentialStore` and missing `/providers` routes.
 
-- [ ] **Step 3: Implement the credential store and JSON provider APIs**
+- [x] **Step 3: Implement the credential store and JSON provider APIs**
 
 ```elixir
 # lib/prehen/providers/credential_store.ex
@@ -682,7 +687,7 @@ scope "/", PrehenWeb do
 end
 ```
 
-- [ ] **Step 4: Run the focused tests and one existing controller smoke**
+- [x] **Step 4: Run the focused tests and one existing controller smoke**
 
 Run:
 
@@ -696,7 +701,7 @@ Expected:
 ... 0 failures
 ```
 
-- [ ] **Step 5: Commit the provider control plane**
+- [x] **Step 5: Commit the provider control plane**
 
 ```bash
 git add lib/prehen/providers/credential_store.ex lib/prehen_web/controllers/provider_controller.ex lib/prehen/application.ex lib/prehen_web/router.ex test/prehen/providers/credential_store_test.exs test/prehen_web/controllers/provider_controller_test.exs README.md
@@ -713,7 +718,7 @@ git commit -m "feat: add provider credential storage and status api"
 - Modify: `lib/prehen/client/surface.ex`
 - Modify: `test/prehen/client/surface_test.exs`
 
-- [ ] **Step 1: Write the failing resolver and fallback tests**
+- [x] **Step 1: Write the failing resolver and fallback tests**
 
 ```elixir
 # test/prehen/llm/route_resolver_test.exs
@@ -777,7 +782,7 @@ defmodule Prehen.LLM.FallbackPolicyTest do
 end
 ```
 
-- [ ] **Step 2: Run the focused tests to confirm the resolver layer is missing**
+- [x] **Step 2: Run the focused tests to confirm the resolver layer is missing**
 
 Run:
 
@@ -791,7 +796,7 @@ Expected:
 FAIL
 ```
 
-- [ ] **Step 3: Implement route resolution and fallback policy**
+- [x] **Step 3: Implement route resolution and fallback policy**
 
 ```elixir
 # lib/prehen/llm/fallback_policy.ex
@@ -852,7 +857,7 @@ defp resolve_session_config(profile, config, opts) do
 end
 ```
 
-- [ ] **Step 4: Run the focused tests plus one existing session-default test**
+- [x] **Step 4: Run the focused tests plus one existing session-default test**
 
 Run:
 
@@ -866,7 +871,7 @@ Expected:
 ... 0 failures
 ```
 
-- [ ] **Step 5: Commit route resolution**
+- [x] **Step 5: Commit route resolution**
 
 ```bash
 git add lib/prehen/llm/route_resolver.ex lib/prehen/llm/fallback_policy.ex lib/prehen/client/surface.ex test/prehen/llm/route_resolver_test.exs test/prehen/llm/fallback_policy_test.exs test/prehen/client/surface_test.exs
@@ -885,7 +890,7 @@ git commit -m "feat: add llm route resolution and fallback policy"
 - Modify: `mix.exs`
 - Modify: `lib/prehen_web/router.ex`
 
-- [ ] **Step 1: Write the failing Gateway and integration tests**
+- [x] **Step 1: Write the failing Gateway and integration tests**
 
 ```elixir
 # test/prehen/llm/gateway_test.exs
@@ -922,7 +927,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     %{bypass: bypass}
   end
 
-  test "POST /llm/openai/v1/chat/completions proxies a route-backed request", %{conn: conn, bypass: bypass} do
+  test "POST /compat/openai/v1/chat/completions proxies a route-backed request", %{conn: conn, bypass: bypass} do
     Bypass.expect_once(bypass, "POST", "/chat/completions", fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
       decoded = Jason.decode!(body)
@@ -935,8 +940,8 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     end)
 
     conn =
-      post(conn, "/llm/openai/v1/chat/completions", %{
-        "model" => "coder_default",
+      post(conn, "/compat/openai/v1/chat/completions", %{
+        "model" => "prehen/coder_default",
         "messages" => [%{"role" => "user", "content" => "hello"}]
       })
 
@@ -945,7 +950,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
 end
 ```
 
-- [ ] **Step 2: Add the missing dependencies and run the new tests**
+- [x] **Step 2: Add the missing dependencies and run the new tests**
 
 Update deps:
 
@@ -978,7 +983,7 @@ Expected:
 FAIL
 ```
 
-- [ ] **Step 3: Implement the adapter, gateway, and local edge**
+- [x] **Step 3: Implement the adapter, gateway, and local edge**
 
 ```elixir
 # lib/prehen/providers/adapter.ex
@@ -1098,7 +1103,7 @@ scope "/llm/openai/v1", PrehenWeb do
 end
 ```
 
-- [ ] **Step 4: Run the focused tests and the controller path end to end**
+- [x] **Step 4: Run the focused tests and the controller path end to end**
 
 Run:
 
@@ -1112,7 +1117,7 @@ Expected:
 ... 0 failures
 ```
 
-- [ ] **Step 5: Commit the local Gateway vertical slice**
+- [x] **Step 5: Commit the local Gateway vertical slice**
 
 ```bash
 git add mix.exs lib/prehen/providers/adapter.ex lib/prehen/providers/adapters/req_llm.ex lib/prehen/llm/gateway.ex lib/prehen_web/controllers/llm_openai_controller.ex lib/prehen_web/router.ex test/prehen/llm/gateway_test.exs test/prehen/integration/llm_openai_gateway_test.exs
@@ -1130,7 +1135,7 @@ git commit -m "feat: add local openai-compatible llm gateway"
 - Modify: `README.md`
 - Modify: `docs/architecture/current-system.md`
 
-- [ ] **Step 1: Write the failing surface and integration tests for route-backed defaults**
+- [x] **Step 1: Write the failing surface and integration tests for route-backed defaults**
 
 ```elixir
 # test/prehen/client/surface_test.exs
@@ -1171,7 +1176,7 @@ test "session create payload accepts explicit provider/model override over a rou
 end
 ```
 
-- [ ] **Step 2: Run the focused tests and confirm the user-facing contract is incomplete**
+- [x] **Step 2: Run the focused tests and confirm the user-facing contract is incomplete**
 
 Run:
 
@@ -1187,7 +1192,7 @@ FAIL
 
 until route-backed defaults and explicit override handling are reflected consistently.
 
-- [ ] **Step 3: Normalize the surface contract and update the docs**
+- [x] **Step 3: Normalize the surface contract and update the docs**
 
 ```elixir
 # lib/prehen/client/surface.ex
@@ -1246,7 +1251,7 @@ profiles:
 Use `GET /providers` to inspect provider status and `PUT /providers/:provider/credentials` to set API keys.
 ```
 
-- [ ] **Step 4: Run the relevant tests plus a format pass**
+- [x] **Step 4: Run the relevant tests plus a format pass**
 
 Run:
 
@@ -1263,7 +1268,7 @@ All targeted tests PASS
 All project tests PASS
 ```
 
-- [ ] **Step 5: Commit the user-facing contract cleanup**
+- [x] **Step 5: Commit the user-facing contract cleanup**
 
 ```bash
 git add lib/prehen/client/surface.ex lib/prehen_web/controllers/session_controller.ex lib/prehen_web/controllers/agent_controller.ex test/prehen/client/surface_test.exs test/prehen/integration/platform_runtime_test.exs README.md docs/architecture/current-system.md
