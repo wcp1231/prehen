@@ -5,4 +5,4 @@
 {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}
 {"type":"turn_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]},"toolResults":[]}
 {"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"done"}]}]}
-{"type":"post_agent_end_ping"}
+{"type":"turn_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]},"toolResults":[]}
