@@ -1,8 +1,12 @@
 {"type":"session","version":3,"id":"pi_1","cwd":"/tmp"}
-{"type":"queue_update","steering":[],"followUp":[]}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"queue_update","steering":[{"type":"message","role":"assistant","content":[{"type":"text","text":"queued"}]}],"followUp":[]}
 {"type":"compaction_start","reason":"threshold"}
-{"type":"compaction_end"}
-{"type":"auto_retry_start"}
-{"type":"auto_retry_end"}
+{"type":"compaction_end","reason":"threshold","result":"completed"}
+{"type":"auto_retry_start","attempt":1,"reason":"compaction"}
+{"type":"auto_retry_end","attempt":1,"reason":"compaction"}
 {"type":"message_update","message":{"role":"assistant","content":[]},"assistantMessageEvent":{"type":"text_delta","delta":"queued"}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"queued"}]}}
+{"type":"turn_end","message":{"role":"assistant","content":[{"type":"text","text":"queued"}]},"toolResults":[]}
 {"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"queued"}]}]}

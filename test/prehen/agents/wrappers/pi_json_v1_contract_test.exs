@@ -6,7 +6,7 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1ContractTest do
   @fixture_dir Path.expand("../../../support/pi_json_v1", __DIR__)
 
   test "happy path fixture completes with canonical output" do
-    assert {:completed, state, events, []} = run_fixture("happy_path.jsonl")
+    assert {:completed, state, events} = run_fixture("happy_path.jsonl")
 
     assert state.completed?
     assert state.assistant_text == "hello"
@@ -23,7 +23,7 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1ContractTest do
   end
 
   test "message lifecycle noise is accepted" do
-    assert {:completed, state, events, []} = run_fixture("message_lifecycle.jsonl")
+    assert {:completed, state, events} = run_fixture("message_lifecycle.jsonl")
 
     assert state.completed?
     assert state.assistant_text == "hello"
@@ -40,7 +40,7 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1ContractTest do
   end
 
   test "queue update, compaction, and auto retry noise is ignored" do
-    assert {:completed, state, events, []} = run_fixture("queue_update_and_compaction.jsonl")
+    assert {:completed, state, events} = run_fixture("queue_update_and_compaction.jsonl")
 
     assert state.completed?
     assert state.assistant_text == "queued"
@@ -57,25 +57,24 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1ContractTest do
   end
 
   test "unknown events fail the contract" do
-    assert {:error, :contract_failed, _state, [], ["{\"type\":\"post_agent_end_ping\"}"]} =
-             run_fixture("invalid_unknown_event.jsonl")
+    assert {:error, :contract_failed, _state, _events} = run_fixture("invalid_unknown_event.jsonl")
   end
 
   test "post terminal noise fails the contract" do
-    assert {:completed, state, events, ["{\"type\":\"turn_end\"}"]} =
-             run_fixture("post_agent_end_noise.jsonl")
+    assert {:error, :contract_failed, state, events} = run_fixture("post_agent_end_noise.jsonl")
 
     assert state.completed?
     assert state.assistant_text == "done"
     assert events == [
              %{
+               "type" => "session.output.delta",
+               "payload" => %{"message_id" => "msg_1", "text" => "done"}
+             },
+             %{
                "type" => "session.output.completed",
                "payload" => %{"message_id" => "msg_1"}
              }
            ]
-
-    assert {:error, :contract_failed} =
-             PiJsonV1.consume_stdout(state, "{\"type\":\"turn_end\"}\n")
   end
 
   defp run_fixture(fixture_name) do
@@ -83,24 +82,25 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1ContractTest do
     lines = read_jsonl_lines(fixture_path)
 
     state = PiJsonV1.new_run(message_id: "msg_1")
-    drive_fixture(state, lines, [])
+    drive_fixture(state, lines, [], :open)
   end
 
-  defp drive_fixture(state, [], events), do: {:ok, state, Enum.reverse(events), []}
+  defp drive_fixture(state, [], events, :completed), do: {:completed, state, events}
+  defp drive_fixture(state, [], events, :open), do: {:error, :fixture_incomplete, state, events}
 
-  defp drive_fixture(state, [line | rest], events) do
+  defp drive_fixture(state, [line | rest], events, status) do
     case PiJsonV1.consume_stdout(state, line <> "\n") do
       {:ok, next_state} ->
-        drive_fixture(next_state, rest, events)
+        drive_fixture(next_state, rest, events, status)
 
       {:ok, next_state, new_events} ->
-        drive_fixture(next_state, rest, events ++ new_events)
+        drive_fixture(next_state, rest, events ++ new_events, status)
 
       {:completed, next_state, new_events} ->
-        {:completed, next_state, events ++ new_events, rest}
+        drive_fixture(next_state, rest, events ++ new_events, :completed)
 
       {:error, reason} ->
-        {:error, reason, state, events, [line | rest]}
+        {:error, reason, state, events}
     end
   end
 
