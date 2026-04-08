@@ -14,4 +14,5 @@ defmodule Prehen.Agents.Transports.Nif.Native do
   def submit_turn(_attrs), do: @transport_unavailable
   def send_control(_attrs), do: @transport_unavailable
   def recv_event(_attrs), do: @transport_unavailable
+  def abort(_attrs), do: @transport_unavailable
 end

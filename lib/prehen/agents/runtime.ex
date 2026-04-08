@@ -12,6 +12,7 @@ defmodule Prehen.Agents.Runtime do
   @callback submit_turn(pid(), TurnEnvelope.t()) :: :ok | {:error, term()}
   @callback send_control(pid(), ControlMessage.t()) :: :ok | {:error, term()}
   @callback recv_event(pid(), timeout()) :: {:ok, term()} | {:error, term()}
+  @callback abort_turn(pid()) :: :ok | {:error, term()}
   @callback support_check(SessionContext.t()) :: :ok | {:error, term()}
   @callback stop(pid()) :: :ok
 

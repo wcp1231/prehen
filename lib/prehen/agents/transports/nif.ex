@@ -47,6 +47,11 @@ defmodule Prehen.Agents.Transports.Nif do
     GenServer.stop(runtime)
   end
 
+  @impl Prehen.Agents.Runtime
+  def abort_turn(runtime) when is_pid(runtime) do
+    GenServer.call(runtime, :abort_turn)
+  end
+
   @impl true
   def init(opts) do
     {:ok, %{opts: opts}}
@@ -67,5 +72,9 @@ defmodule Prehen.Agents.Transports.Nif do
 
   def handle_call({:recv_event, timeout}, _from, state) do
     {:reply, Native.recv_event(timeout), state}
+    end
+
+  def handle_call(:abort_turn, _from, state) do
+    {:reply, Native.abort(state[:host_session]), state}
   end
 end

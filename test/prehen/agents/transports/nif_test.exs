@@ -14,6 +14,14 @@ defmodule Prehen.Agents.Transports.NifTest do
     refute Process.alive?(runtime)
   end
 
+  test "unloaded runtime abort_turn maps to transport_unavailable" do
+    assert {:ok, runtime} = Nif.start_link(session_context: session_context())
+
+    assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
   test "unloaded runtime calls map to transport_unavailable" do
     assert {:ok, runtime} = Nif.start_link(session_context: session_context())
 
