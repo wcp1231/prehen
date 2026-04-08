@@ -25,7 +25,7 @@ def emit_stderr(line):
     sys.stderr.flush()
 
 
-def turn_text():
+def argv_turn_text():
     args = sys.argv[1:]
     filtered = []
     skip_next = False
@@ -66,6 +66,37 @@ def turn_text():
     return " ".join(filtered) or os.environ.get("FAKE_PI_TURN_TEXT", "")
 
 
+def read_stdin_message(mode):
+    if mode == "wait_for_eof_before_header":
+        raw = sys.stdin.read()
+    else:
+        raw = sys.stdin.readline()
+
+    if raw == "":
+        return {"raw": "", "message": None}
+
+    stripped = raw.strip()
+
+    if stripped == "":
+        return {"raw": raw, "message": None}
+
+    try:
+        message = json.loads(stripped)
+    except json.JSONDecodeError:
+        message = None
+
+    return {"raw": raw, "message": message}
+
+
+def turn_text(stdin_message):
+    message = stdin_message.get("message") or {}
+
+    if message.get("type") == "message" and isinstance(message.get("text"), str):
+        return message["text"]
+
+    return argv_turn_text()
+
+
 def option_value(name):
     args = sys.argv[1:]
 
@@ -97,7 +128,7 @@ def write_launch_marker():
             handle.write("launched\n")
 
 
-def write_launch_capture():
+def write_launch_capture(stdin_message):
     capture_path = os.environ.get("FAKE_PI_CAPTURE_PATH")
 
     if not capture_path:
@@ -105,7 +136,10 @@ def write_launch_capture():
 
     payload = {
         "cwd": os.getcwd(),
+        "args": sys.argv[1:],
         "argv": sys.argv[1:],
+        "stdin": stdin_message.get("raw", ""),
+        "stdin_message": stdin_message.get("message"),
         "runtime_model_arg": option_value("--model"),
         "session_dir_arg": option_value("--session-dir"),
         "session_id_arg": option_value("--session-id"),
@@ -150,17 +184,16 @@ def emit_help_contract():
 
 def main():
     mode = os.environ.get("FAKE_PI_MODE", "happy")
-    assistant_text = f"echo:{turn_text()}"
 
     if "--help" in sys.argv[1:]:
         emit_help_contract()
         return
 
-    write_launch_marker()
-    write_launch_capture()
+    stdin_message = read_stdin_message(mode)
+    assistant_text = f"echo:{turn_text(stdin_message)}"
 
-    if mode == "wait_for_eof_before_header":
-        sys.stdin.read()
+    write_launch_marker()
+    write_launch_capture(stdin_message)
 
     if mode == "invalid_header":
         emit({"type": "not_session", "version": 3, "id": "fake_pi_session"})
@@ -258,7 +291,7 @@ def main():
                 "type": "message_start",
                 "message": {
                     "role": "user",
-                    "content": [{"type": "text", "text": turn_text()}],
+                    "content": [{"type": "text", "text": turn_text(stdin_message)}],
                 },
             }
         )
@@ -267,7 +300,7 @@ def main():
                 "type": "message_end",
                 "message": {
                     "role": "user",
-                    "content": [{"type": "text", "text": turn_text()}],
+                    "content": [{"type": "text", "text": turn_text(stdin_message)}],
                 },
             }
         )

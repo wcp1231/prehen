@@ -7,6 +7,7 @@ defmodule Prehen.Agents.Wrappers.ExecutableHost do
   @type command_spec :: %{
           required(:command) => String.t(),
           optional(:args) => [String.t()],
+          optional(:cwd) => String.t(),
           optional(:env) => map(),
           optional(:close_stdin_after_bootstrap) => boolean()
         }
@@ -17,6 +18,10 @@ defmodule Prehen.Agents.Wrappers.ExecutableHost do
 
   def write(host, data) when is_pid(host) do
     GenServer.call(host, {:write, data})
+  end
+
+  def close_input(host) when is_pid(host) do
+    GenServer.call(host, :close_input)
   end
 
   def stop(host) when is_pid(host) do
@@ -43,6 +48,7 @@ defmodule Prehen.Agents.Wrappers.ExecutableHost do
     owner = Keyword.get(opts, :owner, self())
     command = Keyword.fetch!(opts, :command)
     args = Keyword.get(opts, :args, [])
+    cwd = Keyword.get(opts, :cwd)
     env = Keyword.get(opts, :env, %{})
     close_stdin_after_bootstrap = Keyword.get(opts, :close_stdin_after_bootstrap, false)
 
@@ -51,7 +57,7 @@ defmodule Prehen.Agents.Wrappers.ExecutableHost do
          :ok <- ensure_relay_script(),
          {:ok, port} <- open_port(relay_executable, relay_args(), %{}),
          :ok <-
-           write_bootstrap(port, executable, args, env, close_stdin_after_bootstrap) do
+           write_bootstrap(port, executable, args, cwd, env, close_stdin_after_bootstrap) do
       {:ok, %{owner: owner, port: port, buffer: "", exit_reported?: false}}
     else
       {:bootstrap_error, reason} ->
@@ -65,7 +71,19 @@ defmodule Prehen.Agents.Wrappers.ExecutableHost do
   @impl true
   def handle_call({:write, data}, _from, %{port: port} = state) do
     reply =
-      case Port.command(port, data) do
+      case write_stdin(port, data) do
+        true -> :ok
+        false -> {:error, :port_closed}
+      end
+
+    {:reply, reply, state}
+  rescue
+    error -> {:reply, {:error, error}, state}
+  end
+
+  def handle_call(:close_input, _from, %{port: port} = state) do
+    reply =
+      case close_stdin(port) do
         true -> :ok
         false -> {:error, :port_closed}
       end
@@ -210,11 +228,11 @@ defmodule Prehen.Agents.Wrappers.ExecutableHost do
     if File.regular?(relay_script_path()), do: :ok, else: :error
   end
 
-  defp write_bootstrap(port, command, args, env, close_stdin_after_bootstrap) do
+  defp write_bootstrap(port, command, args, cwd, env, close_stdin_after_bootstrap) do
     payload =
       %{
         type: "bootstrap",
-        config: bootstrap_config(command, args, env, close_stdin_after_bootstrap)
+        config: bootstrap_config(command, args, cwd, env, close_stdin_after_bootstrap)
       }
       |> Jason.encode_to_iodata!()
 
@@ -226,10 +244,11 @@ defmodule Prehen.Agents.Wrappers.ExecutableHost do
     error -> {:bootstrap_error, error}
   end
 
-  defp bootstrap_config(command, args, env, close_stdin_after_bootstrap) do
+  defp bootstrap_config(command, args, cwd, env, close_stdin_after_bootstrap) do
     %{
       command: command,
       args: Enum.map(args, &to_string/1),
+      cwd: normalize_optional_string(cwd),
       env: normalize_env_map(env),
       close_stdin_after_bootstrap: close_stdin_after_bootstrap
     }
@@ -237,6 +256,34 @@ defmodule Prehen.Agents.Wrappers.ExecutableHost do
 
   defp encode_frame(payload) when is_binary(payload), do: [<<byte_size(payload)::32>>, payload]
   defp encode_frame(payload), do: encode_frame(IO.iodata_to_binary(payload))
+
+  defp write_stdin(port, data) do
+    payload =
+      %{
+        type: "stdin_write",
+        data: data |> IO.iodata_to_binary() |> Base.encode64()
+      }
+      |> Jason.encode_to_iodata!()
+
+    Port.command(port, encode_frame(payload))
+  end
+
+  defp close_stdin(port) do
+    payload =
+      %{type: "stdin_close"}
+      |> Jason.encode_to_iodata!()
+
+    Port.command(port, encode_frame(payload))
+  end
+
+  defp normalize_optional_string(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_optional_string(_value), do: nil
 
   defp decode_event(payload) do
     case Jason.decode!(payload) do

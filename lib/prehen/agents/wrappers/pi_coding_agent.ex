@@ -126,7 +126,8 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
     with :ok <- validate_agent_session_id(state, attrs),
          {:ok, message_id} <- fetch_required_string(attrs, :message_id, :contract_failed),
          {:ok, launch} <- build_launch_spec(state.runtime_session_config),
-         {:ok, host} <- start_turn_host(launch, turn_input) do
+         {:ok, host} <- start_turn_host(launch),
+         :ok <- submit_turn_input(host, turn_input) do
       run = %{
         host: host,
         message_id: message_id,
@@ -233,30 +234,50 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
     end
   end
 
-  defp start_turn_host(launch, turn_text) do
-    run_launch = launch_for_turn(launch, turn_text)
+  defp start_turn_host(launch) do
+    run_launch = launch_for_turn(launch, nil)
 
     with {:ok, _resolved_command} <- ExecutableHost.resolve_command(launch.executable) do
       ExecutableHost.start_link(
         owner: self(),
         command: run_launch.command,
         args: run_launch.args,
+        cwd: run_launch.cwd,
         env: run_launch.env,
-        close_stdin_after_bootstrap: true
+        close_stdin_after_bootstrap: false
       )
     end
   end
 
-  defp launch_for_turn(launch, turn_text) do
-    prompt_args =
-      case normalize_optional_string(turn_text) do
-        nil -> []
-        text -> [text]
-      end
+  defp submit_turn_input(host, turn_input) do
+    payload =
+      Jason.encode_to_iodata!(%{
+        type: "message",
+        text: turn_input
+      })
 
+    case ExecutableHost.write(host, [payload, "\n"]) do
+      :ok ->
+        case ExecutableHost.close_input(host) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            maybe_stop_host(host)
+            {:error, reason}
+        end
+
+      {:error, reason} ->
+        maybe_stop_host(host)
+        {:error, reason}
+    end
+  end
+
+  defp launch_for_turn(launch, _turn_text) do
     %{
       command: launch.runtime_command,
-      args: launch.runtime_args ++ prompt_args,
+      args: launch.runtime_args,
+      cwd: launch.cwd,
       env: launch.env
     }
   end

@@ -59,7 +59,9 @@ defmodule Prehen.Agents.Wrappers.PiSupportProbe do
 
   def classify_exit(status, stdout, stderr) do
     unexpected_argument = unexpected_argument_line(stderr)
-    detail = unexpected_argument || first_line(stderr) || "process exited with status #{inspect(status)}"
+
+    detail =
+      unexpected_argument || first_line(stderr) || "process exited with status #{inspect(status)}"
 
     if unexpected_argument do
       {:error,
@@ -95,10 +97,10 @@ defmodule Prehen.Agents.Wrappers.PiSupportProbe do
   def classify_stdout_failure(:invalid_event, stderr, stdout) do
     {:error,
      %{
-        reason: :protocol_event_invalid,
-        phase: :stdout_events,
-        stdout_excerpt: excerpt(stdout),
-        stderr_excerpt: excerpt(stderr)
+       reason: :protocol_event_invalid,
+       phase: :stdout_events,
+       stdout_excerpt: excerpt(stdout),
+       stderr_excerpt: excerpt(stderr)
      }}
   end
 
@@ -119,6 +121,7 @@ defmodule Prehen.Agents.Wrappers.PiSupportProbe do
              owner: self(),
              command: run_launch.command,
              args: run_launch.args,
+             cwd: Map.get(run_launch, :cwd),
              env: run_launch.env,
              close_stdin_after_bootstrap: true
            ) do
@@ -188,7 +191,8 @@ defmodule Prehen.Agents.Wrappers.PiSupportProbe do
     buffer = probe_state.buffer <> data
     {lines, rest} = split_lines(buffer, [])
 
-    Enum.reduce_while(lines, {:ok, %{probe_state | buffer: rest, stdout: stdout}}, fn line, {:ok, acc} ->
+    Enum.reduce_while(lines, {:ok, %{probe_state | buffer: rest, stdout: stdout}}, fn line,
+                                                                                      {:ok, acc} ->
       case consume_line(acc, line) do
         {:ok, next_acc} -> {:cont, {:ok, next_acc}}
         {:error, reason} -> {:halt, {:error, reason}}

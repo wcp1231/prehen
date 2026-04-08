@@ -94,7 +94,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     assert_receive {:DOWN, ^ref, :process, ^wrapper, _reason}, 1_000
   end
 
-  test "send_message passes the turn text through the built launch contract" do
+  test "send_message writes the current turn over stdio instead of appending it as a launch arg" do
     workspace = tmp_workspace_path("capture_launch_contract")
     capture_path = Path.join(workspace, "launch_capture.json")
 
@@ -146,14 +146,21 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
              PiCodingAgent.recv_event(wrapper, 1_000)
 
     assert {:ok, capture} = capture_launch(capture_path)
-    assert capture["cwd"] in [workspace, "/private" <> workspace]
-    assert capture["system_prompt"] == "PREHEN GLOBAL\n\nSOUL\n\nAGENTS"
-    assert capture["provider_arg"] == "openai"
-    assert capture["model_arg"] == "openai/gpt-5"
-    assert capture["openai_base_url_env"] == llm_gateway_base_url()
-    assert capture["openai_api_key_env"] == "prehen-local-gateway"
+    assert realpath!(capture["cwd"]) == realpath!(workspace)
+    assert capture["workspace_arg"] == workspace
+    assert capture["system_prompt_arg"] == "PREHEN GLOBAL\n\nSOUL\n\nAGENTS"
+    assert capture["runtime_model_arg"] == "openai/gpt-5"
+    assert capture["prehen_base_url_env"] == llm_gateway_base_url()
+    assert capture["prehen_api_key_env"] == "prehen-local-gateway"
+    assert capture["prehen_provider_env"] == "openai"
+    assert capture["prehen_model_env"] == "gpt-5"
+    assert capture["prehen_prompt_profile_env"] == "coder_default"
+    assert capture["prehen_workspace_env"] == workspace
     assert capture["mcp_url_arg"] == "http://127.0.0.1:4040/mcp/v1"
     assert capture["mcp_token_arg"] == "token_capture"
+    refute Enum.member?(capture["args"], "ping")
+    assert capture["stdin"] =~ "\"type\":\"message\""
+    assert capture["stdin"] =~ "\"text\":\"ping\""
   end
 
   test "ignores pi message lifecycle events that do not carry assistant output" do
@@ -245,11 +252,16 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
 
   test "streams output when pi waits for stdin EOF before emitting the header" do
     workspace = tmp_workspace_path("eof_gated_turn")
+    capture_path = Path.join(workspace, "launch_capture.json")
 
     session_config =
       session_config(
         workspace,
-        implementation: fake_pi_implementation(%{"FAKE_PI_MODE" => "wait_for_eof_before_header"})
+        implementation:
+          fake_pi_implementation(%{
+            "FAKE_PI_MODE" => "wait_for_eof_before_header",
+            "FAKE_PI_CAPTURE_PATH" => capture_path
+          })
       )
 
     assert {:ok, wrapper} = PiCodingAgent.start_link(session_config: session_config)
@@ -283,6 +295,11 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
               "payload" => %{"message_id" => "msg_eof_gated_turn"}
             }} =
              PiCodingAgent.recv_event(wrapper, 1_000)
+
+    assert {:ok, capture} = capture_launch(capture_path)
+    assert realpath!(capture["cwd"]) == realpath!(workspace)
+    assert capture["stdin"] =~ "\"type\":\"message\""
+    assert capture["stdin"] =~ "\"text\":\"ping\""
   end
 
   test "rejects a second turn while a run is still active" do
@@ -770,7 +787,8 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
         implementation: fake_pi_implementation(%{"FAKE_PI_MODE" => "unknown_event_then_nonzero"})
       )
 
-    assert {:error, %{reason: :protocol_event_invalid}} = PiCodingAgent.support_check(session_config)
+    assert {:error, %{reason: :protocol_event_invalid}} =
+             PiCodingAgent.support_check(session_config)
   end
 
   test "support_check rejects a stream without a valid session header" do
@@ -780,7 +798,8 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
         implementation: fake_pi_implementation(%{"FAKE_PI_MODE" => "invalid_header"})
       )
 
-    assert {:error, %{reason: :protocol_header_invalid}} = PiCodingAgent.support_check(session_config)
+    assert {:error, %{reason: :protocol_header_invalid}} =
+             PiCodingAgent.support_check(session_config)
   end
 
   test "support_check classifies cli argument rejection with structured details" do
@@ -882,7 +901,9 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
       prompt_profile: "coder_default",
       workspace: workspace,
       profile_dir: Keyword.get(opts, :profile_dir, workspace),
-      system_prompt: system_prompt
+      system_prompt: system_prompt,
+      session_id: Keyword.get(opts, :session_id, "sess_default"),
+      session_dir: Keyword.get(opts, :session_dir, "/tmp/prehen_home/agents/coder/sessions")
     }
     |> maybe_put_extra_field(:mcp_url, Keyword.get(opts, :mcp_url))
     |> maybe_put_extra_field(:mcp_token, Keyword.get(opts, :mcp_token))
@@ -941,6 +962,12 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
          {:ok, payload} <- Jason.decode(body) do
       {:ok, payload}
     end
+  end
+
+  defp realpath!(path) do
+    path
+    |> Path.expand()
+    |> String.replace_prefix("/private", "")
   end
 
   defp llm_gateway_base_url do
