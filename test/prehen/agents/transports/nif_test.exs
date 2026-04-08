@@ -122,6 +122,81 @@ defmodule Prehen.Agents.Transports.NifTest do
     end
 
     def open_session(_), do: {:ok, :native_host_session}
+    def open_session_malformed(_), do: {:ok, nil}
+    def submit_turn(_), do: {:error, :transport_unavailable}
+    def send_control(_), do: {:error, :transport_unavailable}
+    def recv_event(_), do: {:error, :transport_unavailable}
+
+    def abort(host_session) do
+      ensure_table()
+      :ets.insert(@table, {self(), host_session})
+
+      {:error, :transport_unavailable}
+    end
+
+    def last_abort_session(runtime) do
+      ensure_table()
+
+      case :ets.lookup(@table, runtime) do
+        [{^runtime, session}] -> session
+        _ -> nil
+      end
+    end
+
+    def reset(runtime) do
+      ensure_table()
+      :ets.delete(@table, runtime)
+    end
+  end
+
+  defmodule MalformedNativeStub do
+    @table :prehen_nif_test_malformed_stub
+
+    def ensure_table do
+      case :ets.whereis(@table) do
+        :undefined -> :ets.new(@table, [:named_table, :public, :set])
+        _ -> :ok
+      end
+    end
+
+    def open_session(_), do: {:ok, nil}
+    def submit_turn(_), do: {:error, :transport_unavailable}
+    def send_control(_), do: {:error, :transport_unavailable}
+    def recv_event(_), do: {:error, :transport_unavailable}
+
+    def abort(host_session) do
+      ensure_table()
+      :ets.insert(@table, {self(), host_session})
+
+      {:error, :transport_unavailable}
+    end
+
+    def last_abort_session(runtime) do
+      ensure_table()
+
+      case :ets.lookup(@table, runtime) do
+        [{^runtime, session}] -> session
+        _ -> nil
+      end
+    end
+
+    def reset(runtime) do
+      ensure_table()
+      :ets.delete(@table, runtime)
+    end
+  end
+
+  defmodule MalformedNativeMapStub do
+    @table :prehen_nif_test_malformed_map_stub
+
+    def ensure_table do
+      case :ets.whereis(@table) do
+        :undefined -> :ets.new(@table, [:named_table, :public, :set])
+        _ -> :ok
+      end
+    end
+
+    def open_session(_), do: {:ok, %{unexpected: :value}}
     def submit_turn(_), do: {:error, :transport_unavailable}
     def send_control(_), do: {:error, :transport_unavailable}
     def recv_event(_), do: {:error, :transport_unavailable}

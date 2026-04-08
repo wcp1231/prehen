@@ -66,9 +66,21 @@ defmodule Prehen.Agents.Transports.Nif do
   end
 
   def handle_call({:open_session, %SessionContext{} = session_context}, _from, state) do
-    result = state.native.open_session(session_context)
+    case state.native.open_session(session_context) do
+      {:ok, payload} ->
+        case extract_host_session(payload) do
+          {:ok, host_session} ->
+            reply = {:ok, %{host_session: host_session}}
 
-    {:reply, wrap_open_reply(result), update_host_session(state, result)}
+            {:reply, reply, %{state | host_session: host_session}}
+
+          :error ->
+            {:reply, {:error, :contract_failed}, state}
+        end
+
+      other ->
+        {:reply, other, state}
+    end
   end
 
   def handle_call({:submit_turn, %TurnEnvelope{} = turn_envelope}, _from, state) do
@@ -87,18 +99,10 @@ defmodule Prehen.Agents.Transports.Nif do
     {:reply, state.native.abort(state.host_session), state}
   end
 
-  defp update_host_session(state, {:ok, %{host_session: host_session}})
-       when not is_nil(host_session) do
-    Map.put(state, :host_session, host_session)
-  end
+  defp extract_host_session(%{host_session: host_session}) when not is_nil(host_session),
+    do: {:ok, host_session}
 
-  defp update_host_session(state, {:ok, host_session}) when not is_nil(host_session) do
-    Map.put(state, :host_session, host_session)
-  end
+  defp extract_host_session(host_session) when not is_nil(host_session), do: {:ok, host_session}
 
-  defp update_host_session(state, _), do: state
-
-  defp wrap_open_reply({:ok, %{host_session: _} = payload}), do: {:ok, payload}
-  defp wrap_open_reply({:ok, host_session}), do: {:ok, %{host_session: host_session}}
-  defp wrap_open_reply(other), do: other
+  defp extract_host_session(_), do: :error
 end
