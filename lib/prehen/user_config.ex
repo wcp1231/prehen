@@ -195,10 +195,6 @@ defmodule Prehen.UserConfig do
     end
   end
 
-  defp has_attr?(attrs, key) do
-    Map.has_key?(attrs, key) or Map.has_key?(attrs, Atom.to_string(key))
-  end
-
   defp normalize_optional_string(nil), do: nil
 
   defp normalize_optional_string(value) when is_binary(value) do
