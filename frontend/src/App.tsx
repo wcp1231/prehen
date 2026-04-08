@@ -29,7 +29,7 @@ function SessionDetailPage() {
 
 export default function App() {
   return (
-    <BrowserRouter>
+    <BrowserRouter basename="/app">
       <Routes>
         <Route path="/" element={<SessionListPage />} />
         <Route path="/sessions" element={<SessionListPage />} />
