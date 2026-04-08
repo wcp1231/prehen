@@ -2,6 +2,7 @@ defmodule Prehen.UserConfig do
   @moduledoc false
 
   alias Prehen.Home
+  alias Prehen.RuntimeConfig
 
   @spec empty() :: map()
   def empty do
@@ -143,37 +144,13 @@ defmodule Prehen.UserConfig do
   defp normalize_mount_entry(_value), do: %{}
 
   defp normalize_runtime_entry(value) when is_map(value) do
-    with {:ok, command} <- required_runtime_command(value),
-         :ok <- validate_runtime_args(value) do
-      {:ok,
-       %{}
-       |> put_present("command", command)
-       |> put_present("env", normalize_named_map(fetch_attr(value, :env)))}
-    else
+    case RuntimeConfig.normalize_user_runtime("pi", value) do
+      {:ok, command, env} -> {:ok, %{"command" => command, "env" => env}}
       {:error, reason} -> {:error, reason}
     end
   end
 
   defp normalize_runtime_entry(_value), do: {:error, {:launch_config_invalid, :invalid_runtime}}
-
-  defp required_runtime_command(attrs) when is_map(attrs) do
-    case normalize_optional_string(fetch_attr(attrs, :command)) do
-      nil -> {:error, {:launch_config_invalid, :missing_command}}
-      command -> {:ok, command}
-    end
-  end
-
-  defp required_runtime_command(_attrs), do: {:error, {:launch_config_invalid, :missing_command}}
-
-  defp validate_runtime_args(attrs) when is_map(attrs) do
-    if has_attr?(attrs, :args) do
-      {:error, {:launch_config_invalid, :unsupported_args}}
-    else
-      :ok
-    end
-  end
-
-  defp validate_runtime_args(_attrs), do: :ok
 
   defp stringify_keys(value) when is_map(value) do
     Map.new(value, fn {key, nested_value} ->
@@ -210,19 +187,12 @@ defmodule Prehen.UserConfig do
 
   defp legacy_default_llm(_profile), do: nil
 
-  defp put_present(map, _key, nil), do: map
-  defp put_present(map, key, value), do: Map.put(map, key, value)
-
   defp fetch_attr(attrs, key) do
     if Map.has_key?(attrs, key) do
       Map.get(attrs, key)
     else
       Map.get(attrs, Atom.to_string(key))
     end
-  end
-
-  defp has_attr?(attrs, key) do
-    Map.has_key?(attrs, key) or Map.has_key?(attrs, Atom.to_string(key))
   end
 
   defp normalize_optional_string(nil), do: nil

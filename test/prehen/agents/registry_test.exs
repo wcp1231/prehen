@@ -107,6 +107,35 @@ defmodule Prehen.Agents.RegistryTest do
     assert Map.has_key?(state.supported_by_name, "coder")
   end
 
+  test "logs a structured implementation lookup failure when the profile implementation is missing" do
+    profile = %Prehen.Agents.Profile{
+      name: "coder",
+      label: "Coder",
+      implementation: "missing_impl",
+      default_llm: %{provider: "github-copilot", model: "gpt-5.4-mini"},
+      default_provider: "github-copilot",
+      default_model: "gpt-5.4-mini",
+      prompt_profile: "coder_default",
+      workspace_policy: %{mode: "scoped"},
+      wrapper: CapturingWrapper
+    }
+
+    log =
+      capture_log(fn ->
+        assert {:ok, state} =
+                 Registry.init(
+                   profiles: [profile],
+                   implementations: []
+                 )
+
+        assert state.supported_ordered == []
+      end)
+
+    assert log =~ "implementation_not_found"
+    assert log =~ "missing_impl"
+    refute log =~ "invalid_profile"
+  end
+
   test "support check session config resolves route-backed defaults consistently" do
     prehen_home =
       Path.join(

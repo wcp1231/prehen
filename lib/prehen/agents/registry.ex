@@ -93,10 +93,6 @@ defmodule Prehen.Agents.Registry do
           {:error, reason} ->
             log_unsupported_profile(profile, reason)
             acc
-
-          :error ->
-            log_unsupported_profile(profile, :invalid_profile)
-            acc
         end
       end)
       |> Enum.reverse()
@@ -163,7 +159,10 @@ defmodule Prehen.Agents.Registry do
          implementations_by_name
        )
        when is_binary(implementation_name) and implementation_name != "" do
-    Map.fetch(implementations_by_name, implementation_name)
+    case Map.fetch(implementations_by_name, implementation_name) do
+      {:ok, implementation} -> {:ok, implementation}
+      :error -> {:error, {:implementation_not_found, implementation_name}}
+    end
   end
 
   defp implementation_for_profile(

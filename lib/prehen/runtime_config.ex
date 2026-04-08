@@ -6,20 +6,32 @@ defmodule Prehen.RuntimeConfig do
   @spec build_implementation(String.t(), map()) ::
           {:ok, map()} | {:error, {:launch_config_invalid, term()}}
   def build_implementation("pi", attrs) when is_map(attrs) do
-    with :ok <- reject_runtime_args(attrs),
-         {:ok, command} <- command(attrs) do
+    with {:ok, command, env} <- normalize_user_runtime("pi", attrs) do
       {:ok,
        %{
          name: "pi_coding_agent",
          command: command,
          args: [],
-         env: normalize_env(Map.get(attrs, "env") || Map.get(attrs, :env)),
+         env: env,
          wrapper: PiCodingAgent
        }}
     end
   end
 
   def build_implementation(runtime, _attrs) do
+    {:error, {:launch_config_invalid, {:unsupported_runtime, runtime}}}
+  end
+
+  @spec normalize_user_runtime(String.t(), map()) ::
+          {:ok, String.t(), map()} | {:error, {:launch_config_invalid, term()}}
+  def normalize_user_runtime("pi", attrs) when is_map(attrs) do
+    with :ok <- reject_runtime_args(attrs),
+         {:ok, command} <- command(attrs) do
+      {:ok, command, normalize_env(Map.get(attrs, "env") || Map.get(attrs, :env))}
+    end
+  end
+
+  def normalize_user_runtime(runtime, _attrs) do
     {:error, {:launch_config_invalid, {:unsupported_runtime, runtime}}}
   end
 
