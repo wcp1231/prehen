@@ -34,7 +34,28 @@ defmodule Prehen.Agents.Transports.NifTest do
                native_module: Prehen.Agents.Transports.NifTest.NativeStub
              )
 
-    assert {:ok, :native_host_session} = Nif.open_session(runtime, session_context())
+    assert {:ok, %{host_session: :native_host_session}} =
+             Nif.open_session(runtime, session_context())
+
+    assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
+    assert :native_host_session ==
+             Prehen.Agents.Transports.NifTest.NativeStub.last_abort_session(runtime)
+
+    Prehen.Agents.Transports.NifTest.NativeStub.reset(runtime)
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "open_session rejects when host_session already stored" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: Prehen.Agents.Transports.NifTest.NativeStub
+             )
+
+    assert {:ok, %{host_session: :native_host_session}} =
+             Nif.open_session(runtime, session_context())
+
+    assert {:error, :session_already_open} = Nif.open_session(runtime, session_context())
     assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
     assert :native_host_session ==
              Prehen.Agents.Transports.NifTest.NativeStub.last_abort_session(runtime)

@@ -56,14 +56,19 @@ defmodule Prehen.Agents.Transports.Nif do
   def init(opts) do
     native = Keyword.get(opts, :native_module, Native)
 
-    {:ok, %{opts: opts, native: native}}
+    {:ok, %{opts: opts, native: native, host_session: nil}}
   end
 
   @impl true
+  def handle_call({:open_session, %SessionContext{} = _session_context}, _from, state)
+      when not is_nil(state.host_session) do
+    {:reply, {:error, :session_already_open}, state}
+  end
+
   def handle_call({:open_session, %SessionContext{} = session_context}, _from, state) do
     result = state.native.open_session(session_context)
 
-    {:reply, result, update_host_session(state, result)}
+    {:reply, wrap_open_reply(result), update_host_session(state, result)}
   end
 
   def handle_call({:submit_turn, %TurnEnvelope{} = turn_envelope}, _from, state) do
@@ -79,9 +84,21 @@ defmodule Prehen.Agents.Transports.Nif do
   end
 
   def handle_call(:abort_turn, _from, state) do
-    {:reply, state.native.abort(state[:host_session]), state}
+    {:reply, state.native.abort(state.host_session), state}
   end
 
-  defp update_host_session(state, {:ok, host_session}), do: Map.put(state, :host_session, host_session)
-  defp update_host_session(state, _), do: Map.delete(state, :host_session)
+  defp update_host_session(state, {:ok, %{host_session: host_session}})
+       when not is_nil(host_session) do
+    Map.put(state, :host_session, host_session)
+  end
+
+  defp update_host_session(state, {:ok, host_session}) when not is_nil(host_session) do
+    Map.put(state, :host_session, host_session)
+  end
+
+  defp update_host_session(state, _), do: state
+
+  defp wrap_open_reply({:ok, %{host_session: _} = payload}), do: {:ok, payload}
+  defp wrap_open_reply({:ok, host_session}), do: {:ok, %{host_session: host_session}}
+  defp wrap_open_reply(other), do: other
 end
