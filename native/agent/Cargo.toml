@@ -2,10 +2,135 @@
 name = "prehen-agent"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "Headless embeddable coding agent for Prehen"
+readme = "README.md"
+keywords = ["ai", "cli", "agent", "llm", "gateway"]
+categories = ["command-line-utilities"]
+include = [
+    "Cargo.toml",
+    "README.md",
+    "build.rs",
+    "src/**",
+]
 
 [lib]
-name = "agent"
-crate-type = ["cdylib"]
+name = "prehen_agent"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "prehen-agent"
+path = "src/main.rs"
 
 [dependencies]
+# CLI
+clap = { version = "4.5.60", features = ["derive", "env", "string"] }
+
+# Elixir NIF surface (Task 3). Thin wrapper over `prehen_agent::host`.
 rustler = "0.37"
+
+# Async runtime
+asupersync = { version = "=0.2.9", default-features = false, features = ["tls-native-roots"] }
+futures = "0.3"
+async-trait = "0.1"
+
+# URL parsing/building
+url = "2"
+
+# Signals
+# Serialization
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["raw_value"] }
+
+# Error handling
+anyhow = "1.0.102"
+thiserror = "2"
+
+# Filesystem
+dirs = "6"
+tempfile = "3.25.0"
+fs4 = "0.13"
+
+# Time
+chrono = { version = "0.4", features = ["serde"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Utilities
+uuid = { version = "1.21.0", features = ["v4"] }
+memchr = "2.8.0"
+base64 = "0.22"
+sha2 = "0.10"
+regex = "1.12.3"
+
+[build-dependencies]
+vergen-gix = { version = "9.1.0", features = ["build", "cargo", "rustc"] }
+
+[dev-dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+pretty_assertions = "1"
+tempfile = "3.25.0"
+asupersync = { version = "=0.2.9", default-features = false, features = ["test-internals"] }
+jsonschema = { version = "0.42.0", default-features = false }
+proptest = "1.10.0"
+toml = "1.0.3"
+
+# Gap H: jemalloc for 10-20% allocation-heavy path improvement.
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemallocator = { version = "0.6", optional = true }
+
+[features]
+default = ["jemalloc"]
+fuzzing = []
+jemalloc = ["tikv-jemallocator"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 0
+debug = true
+
+# Performance benchmarking profile: opt-level=3, with debug info.
+[profile.perf]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+debug = 1
+strip = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# Allow some common patterns
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+
+# ---------------------------------------------------------------------------
+# Local development with sibling crates
+# ---------------------------------------------------------------------------
+# This project depends on published crates.io versions of asupersync,
+# CI builds verify this (no sibling repos are checked out).
+#
+# To develop against LOCAL checkouts of these crates, uncomment the
+# [patch.crates-io] section below. Cargo will use the local paths when they
+# satisfy the version requirement and fall back to crates.io otherwise.
+#
+# IMPORTANT: Do NOT commit this section. To prevent accidental commits:
+#   git update-index --skip-worktree Cargo.toml
+# To re-enable tracking:
+#   git update-index --no-skip-worktree Cargo.toml
+#
+# [patch.crates-io]
+# asupersync = { path = "../asupersync" }

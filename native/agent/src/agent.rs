@@ -1,0 +1,5280 @@
+//! Agent runtime - the core orchestration loop.
+//!
+//! The agent coordinates between:
+//! - Provider: Makes LLM API calls
+//! - Tools: Executes tool calls from the assistant
+//! - Session: Persists conversation history
+//!
+//! The main loop:
+//! 1. Receive user input
+//! 2. Build context (system prompt + history + tools)
+//! 3. Stream completion from provider
+//! 4. If tool calls: execute tools, append results, goto 3
+//! 5. If done: return final message
+
+use crate::compaction::{self, ResolvedCompactionSettings};
+use crate::compaction_worker::{CompactionQuota, CompactionWorkerState};
+use crate::error::{Error, Result};
+use crate::model::{
+    AssistantMessage, AssistantMessageEvent, ContentBlock, Message, StopReason, StreamEvent,
+    TextContent, ThinkingContent, ToolCall, ToolResultMessage, Usage, UserContent, UserMessage,
+};
+use crate::models::{ModelEntry, ModelRegistry, model_requires_configured_credential};
+use crate::provider::{Context, Provider, StreamOptions, ToolDef};
+use crate::provider_metadata::provider_auth_env_keys;
+use crate::session::{AutosaveFlushTrigger, Session};
+use crate::tools::{Tool, ToolOutput, ToolRegistry, ToolUpdate};
+use asupersync::runtime::{Runtime, RuntimeBuilder, RuntimeHandle};
+use asupersync::sync::{Mutex, Notify};
+use chrono::Utc;
+use futures::FutureExt;
+use futures::StreamExt;
+use futures::future::BoxFuture;
+use futures::stream;
+use serde::Serialize;
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const MAX_CONCURRENT_TOOLS: usize = 8;
+
+// ============================================================================
+// Agent Configuration
+// ============================================================================
+
+/// Configuration for the agent.
+#[derive(Debug, Clone)]
+pub struct AgentConfig {
+    /// System prompt to use for all requests.
+    pub system_prompt: Option<String>,
+
+    /// Maximum tool call iterations before stopping.
+    pub max_tool_iterations: usize,
+
+    /// Default stream options.
+    pub stream_options: StreamOptions,
+
+    /// Strip image blocks before sending context to providers.
+    pub block_images: bool,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            system_prompt: None,
+            max_tool_iterations: 50,
+            stream_options: StreamOptions::default(),
+            block_images: false,
+        }
+    }
+}
+
+/// Async fetcher for queued messages (steering or follow-up).
+pub type MessageFetcher = Arc<dyn Fn() -> BoxFuture<'static, Vec<Message>> + Send + Sync + 'static>;
+
+type AgentEventHandler = Arc<dyn Fn(AgentEvent) + Send + Sync + 'static>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueMode {
+    All,
+    OneAtATime,
+}
+
+impl QueueMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::OneAtATime => "one-at-a-time",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum QueueKind {
+    Steering,
+    FollowUp,
+}
+
+#[derive(Debug, Clone)]
+struct QueuedMessage {
+    seq: u64,
+    enqueued_at: i64,
+    message: Message,
+}
+
+#[derive(Debug)]
+struct MessageQueue {
+    steering: VecDeque<QueuedMessage>,
+    follow_up: VecDeque<QueuedMessage>,
+    steering_mode: QueueMode,
+    follow_up_mode: QueueMode,
+    next_seq: u64,
+}
+
+impl MessageQueue {
+    const fn new(steering_mode: QueueMode, follow_up_mode: QueueMode) -> Self {
+        Self {
+            steering: VecDeque::new(),
+            follow_up: VecDeque::new(),
+            steering_mode,
+            follow_up_mode,
+            next_seq: 0,
+        }
+    }
+
+    const fn set_modes(&mut self, steering_mode: QueueMode, follow_up_mode: QueueMode) {
+        self.steering_mode = steering_mode;
+        self.follow_up_mode = follow_up_mode;
+    }
+
+    fn pending_count(&self) -> usize {
+        self.steering.len() + self.follow_up.len()
+    }
+
+    fn push(&mut self, kind: QueueKind, message: Message) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        let entry = QueuedMessage {
+            seq,
+            enqueued_at: Utc::now().timestamp_millis(),
+            message,
+        };
+        match kind {
+            QueueKind::Steering => self.steering.push_back(entry),
+            QueueKind::FollowUp => self.follow_up.push_back(entry),
+        }
+        seq
+    }
+
+    fn push_steering(&mut self, message: Message) -> u64 {
+        self.push(QueueKind::Steering, message)
+    }
+
+    fn push_follow_up(&mut self, message: Message) -> u64 {
+        self.push(QueueKind::FollowUp, message)
+    }
+
+    fn pop_steering(&mut self) -> Vec<Message> {
+        self.pop_kind(QueueKind::Steering)
+    }
+
+    fn pop_follow_up(&mut self) -> Vec<Message> {
+        self.pop_kind(QueueKind::FollowUp)
+    }
+
+    fn pop_kind(&mut self, kind: QueueKind) -> Vec<Message> {
+        let (queue, mode) = match kind {
+            QueueKind::Steering => (&mut self.steering, self.steering_mode),
+            QueueKind::FollowUp => (&mut self.follow_up, self.follow_up_mode),
+        };
+
+        match mode {
+            QueueMode::All => queue.drain(..).map(|entry| entry.message).collect(),
+            QueueMode::OneAtATime => queue
+                .pop_front()
+                .into_iter()
+                .map(|entry| entry.message)
+                .collect(),
+        }
+    }
+}
+
+// ============================================================================
+// Agent Event
+// ============================================================================
+
+/// Events emitted by the agent during execution.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentEvent {
+    /// Agent lifecycle start.
+    AgentStart {
+        #[serde(rename = "sessionId")]
+        session_id: Arc<str>,
+    },
+    /// Agent lifecycle end with all new messages.
+    AgentEnd {
+        #[serde(rename = "sessionId")]
+        session_id: Arc<str>,
+        messages: Vec<Message>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Turn lifecycle start (assistant response + tool calls).
+    TurnStart {
+        #[serde(rename = "sessionId")]
+        session_id: Arc<str>,
+        #[serde(rename = "turnIndex")]
+        turn_index: usize,
+        timestamp: i64,
+    },
+    /// Turn lifecycle end with tool results.
+    TurnEnd {
+        #[serde(rename = "sessionId")]
+        session_id: Arc<str>,
+        #[serde(rename = "turnIndex")]
+        turn_index: usize,
+        message: Message,
+        #[serde(rename = "toolResults")]
+        tool_results: Vec<Message>,
+    },
+    /// Message lifecycle start (user, assistant, or tool result).
+    MessageStart { message: Message },
+    /// Message update (assistant streaming).
+    MessageUpdate {
+        message: Message,
+        #[serde(rename = "assistantMessageEvent")]
+        assistant_message_event: AssistantMessageEvent,
+    },
+    /// Message lifecycle end.
+    MessageEnd { message: Message },
+    /// Tool execution start.
+    ToolExecutionStart {
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        #[serde(rename = "toolName")]
+        tool_name: String,
+        args: serde_json::Value,
+    },
+    /// Tool execution update.
+    ToolExecutionUpdate {
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        #[serde(rename = "toolName")]
+        tool_name: String,
+        args: serde_json::Value,
+        #[serde(rename = "partialResult")]
+        partial_result: ToolOutput,
+    },
+    /// Tool execution end.
+    ToolExecutionEnd {
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        #[serde(rename = "toolName")]
+        tool_name: String,
+        result: ToolOutput,
+        #[serde(rename = "isError")]
+        is_error: bool,
+    },
+    /// Auto-compaction lifecycle start.
+    AutoCompactionStart { reason: String },
+    /// Auto-compaction lifecycle end.
+    AutoCompactionEnd {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<serde_json::Value>,
+        aborted: bool,
+        #[serde(rename = "willRetry")]
+        will_retry: bool,
+        #[serde(rename = "errorMessage", skip_serializing_if = "Option::is_none")]
+        error_message: Option<String>,
+    },
+    /// Auto-retry lifecycle start.
+    AutoRetryStart {
+        attempt: u32,
+        #[serde(rename = "maxAttempts")]
+        max_attempts: u32,
+        #[serde(rename = "delayMs")]
+        delay_ms: u64,
+        #[serde(rename = "errorMessage")]
+        error_message: String,
+    },
+    /// Auto-retry lifecycle end.
+    AutoRetryEnd {
+        success: bool,
+        attempt: u32,
+        #[serde(rename = "finalError", skip_serializing_if = "Option::is_none")]
+        final_error: Option<String>,
+    },
+    /// Integration error during event dispatch or execution.
+    IntegrationError {
+        #[serde(rename = "integrationId", skip_serializing_if = "Option::is_none")]
+        integration_id: Option<String>,
+        event: String,
+        error: String,
+    },
+}
+
+// ============================================================================
+// Agent
+// ============================================================================
+
+/// Handle to request an abort of an in-flight agent run.
+#[derive(Debug, Clone)]
+pub struct AbortHandle {
+    inner: Arc<AbortSignalInner>,
+}
+
+/// Signal for observing abort requests.
+#[derive(Debug, Clone)]
+pub struct AbortSignal {
+    inner: Arc<AbortSignalInner>,
+}
+
+#[derive(Debug)]
+struct AbortSignalInner {
+    aborted: AtomicBool,
+    notify: Notify,
+}
+
+impl AbortHandle {
+    /// Create a new abort handle + signal pair.
+    #[must_use]
+    pub fn new() -> (Self, AbortSignal) {
+        let inner = Arc::new(AbortSignalInner {
+            aborted: AtomicBool::new(false),
+            notify: Notify::new(),
+        });
+        (
+            Self {
+                inner: Arc::clone(&inner),
+            },
+            AbortSignal { inner },
+        )
+    }
+
+    /// Trigger an abort.
+    pub fn abort(&self) {
+        if !self.inner.aborted.swap(true, Ordering::SeqCst) {
+            self.inner.notify.notify_waiters();
+        }
+    }
+}
+
+impl AbortSignal {
+    /// Check if an abort has already been requested.
+    #[must_use]
+    pub fn is_aborted(&self) -> bool {
+        self.inner.aborted.load(Ordering::SeqCst)
+    }
+
+    pub async fn wait(&self) {
+        if self.is_aborted() {
+            return;
+        }
+
+        loop {
+            self.inner.notify.notified().await;
+            if self.is_aborted() {
+                return;
+            }
+        }
+    }
+}
+
+/// The agent runtime that orchestrates LLM calls and tool execution.
+pub struct Agent {
+    /// The LLM provider.
+    provider: Arc<dyn Provider>,
+
+    /// Tool registry.
+    tools: ToolRegistry,
+
+    /// Agent configuration.
+    config: AgentConfig,
+
+    /// Message history.
+    messages: Vec<Message>,
+
+    /// Fetchers for queued steering messages (interrupts).
+    steering_fetchers: Vec<MessageFetcher>,
+
+    /// Fetchers for queued follow-up messages (idle).
+    follow_up_fetchers: Vec<MessageFetcher>,
+
+    /// Internal queue for steering/follow-up messages.
+    message_queue: MessageQueue,
+
+    /// Cached tool definitions. Invalidated when tools change via `extend_tools`.
+    cached_tool_defs: Option<Vec<ToolDef>>,
+}
+
+impl Agent {
+    /// Create a new agent with the given provider and tools.
+    pub fn new(provider: Arc<dyn Provider>, tools: ToolRegistry, config: AgentConfig) -> Self {
+        Self {
+            provider,
+            tools,
+            config,
+            messages: Vec::new(),
+            steering_fetchers: Vec::new(),
+            follow_up_fetchers: Vec::new(),
+            message_queue: MessageQueue::new(QueueMode::OneAtATime, QueueMode::OneAtATime),
+            cached_tool_defs: None,
+        }
+    }
+
+    /// Get the current message history.
+    #[must_use]
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    /// Clear the message history.
+    pub fn clear_messages(&mut self) {
+        self.messages.clear();
+    }
+
+    /// Add a message to the history.
+    pub fn add_message(&mut self, message: Message) {
+        self.messages.push(message);
+    }
+
+    /// Replace the message history.
+    pub fn replace_messages(&mut self, messages: Vec<Message>) {
+        self.messages = messages;
+    }
+
+    /// Replace the provider implementation (used for model/provider switching).
+    pub fn set_provider(&mut self, provider: Arc<dyn Provider>) {
+        self.provider = provider;
+    }
+
+    /// Register async fetchers for queued steering/follow-up messages.
+    ///
+    /// This is additive: multiple sources (e.g. RPC, integrations) can register
+    /// fetchers, and the agent will poll all of them.
+    pub fn register_message_fetchers(
+        &mut self,
+        steering: Option<MessageFetcher>,
+        follow_up: Option<MessageFetcher>,
+    ) {
+        if let Some(fetcher) = steering {
+            self.steering_fetchers.push(fetcher);
+        }
+        if let Some(fetcher) = follow_up {
+            self.follow_up_fetchers.push(fetcher);
+        }
+    }
+
+    /// Extend the current session tool set with additional tools.
+    pub fn extend_tools<I>(&mut self, tools: I)
+    where
+        I: IntoIterator<Item = Box<dyn Tool>>,
+    {
+        self.tools.extend(tools);
+        self.cached_tool_defs = None; // Invalidate cache when tools change
+    }
+
+    /// Queue a steering message (delivered after tool completion).
+    pub fn queue_steering(&mut self, message: Message) -> u64 {
+        self.message_queue.push_steering(message)
+    }
+
+    /// Queue a follow-up message (delivered when agent becomes idle).
+    pub fn queue_follow_up(&mut self, message: Message) -> u64 {
+        self.message_queue.push_follow_up(message)
+    }
+
+    /// Configure queue delivery modes.
+    pub const fn set_queue_modes(&mut self, steering: QueueMode, follow_up: QueueMode) {
+        self.message_queue.set_modes(steering, follow_up);
+    }
+
+    pub const fn queue_modes(&self) -> (QueueMode, QueueMode) {
+        (
+            self.message_queue.steering_mode,
+            self.message_queue.follow_up_mode,
+        )
+    }
+
+    /// Count queued messages (steering + follow-up).
+    #[must_use]
+    pub fn queued_message_count(&self) -> usize {
+        self.message_queue.pending_count()
+    }
+
+    pub fn provider(&self) -> Arc<dyn Provider> {
+        Arc::clone(&self.provider)
+    }
+
+    pub const fn stream_options(&self) -> &StreamOptions {
+        &self.config.stream_options
+    }
+
+    pub const fn stream_options_mut(&mut self) -> &mut StreamOptions {
+        &mut self.config.stream_options
+    }
+
+    /// Build context for a completion request.
+    fn build_context(&mut self) -> Context<'_> {
+        let messages: Cow<'_, [Message]> = if self.config.block_images {
+            let mut msgs = self.messages.clone();
+            // Filter out hidden custom messages.
+            msgs.retain(|m| match m {
+                Message::Custom(c) => c.display,
+                _ => true,
+            });
+            let stats = filter_images_for_provider(&mut msgs);
+            if stats.removed_images > 0 {
+                tracing::debug!(
+                    filtered_images = stats.removed_images,
+                    affected_messages = stats.affected_messages,
+                    "Filtered image content from outbound provider context (images.block_images=true)"
+                );
+            }
+            Cow::Owned(msgs)
+        } else {
+            // Check if we need to filter hidden custom messages to avoid cloning if not needed.
+            let has_hidden = self.messages.iter().any(|m| match m {
+                Message::Custom(c) => !c.display,
+                _ => false,
+            });
+
+            if has_hidden {
+                let mut msgs = self.messages.clone();
+                msgs.retain(|m| match m {
+                    Message::Custom(c) => c.display,
+                    _ => true,
+                });
+                Cow::Owned(msgs)
+            } else {
+                Cow::Borrowed(self.messages.as_slice())
+            }
+        };
+
+        // Borrow cached tool defs if available; otherwise build + cache + borrow.
+        if self.cached_tool_defs.is_none() {
+            let defs: Vec<ToolDef> = self
+                .tools
+                .tools()
+                .iter()
+                .map(|t| ToolDef {
+                    name: t.name().to_string(),
+                    description: t.description().to_string(),
+                    parameters: t.parameters(),
+                })
+                .collect();
+            self.cached_tool_defs = Some(defs);
+        }
+        let tools = Cow::Borrowed(self.cached_tool_defs.as_deref().unwrap());
+
+        Context {
+            system_prompt: self.config.system_prompt.as_deref().map(Cow::Borrowed),
+            messages,
+            tools,
+        }
+    }
+
+    /// Run the agent with a user message.
+    ///
+    /// Returns a stream of events and the final assistant message.
+    pub async fn run(
+        &mut self,
+        user_input: impl Into<String>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        self.run_with_abort(user_input, None, on_event).await
+    }
+
+    /// Run the agent with a user message and abort support.
+    pub async fn run_with_abort(
+        &mut self,
+        user_input: impl Into<String>,
+        abort: Option<AbortSignal>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        // Add user message
+        let user_message = Message::User(UserMessage {
+            content: UserContent::Text(user_input.into()),
+            timestamp: Utc::now().timestamp_millis(),
+        });
+
+        // Run the agent loop
+        self.run_loop(vec![user_message], Arc::new(on_event), abort)
+            .await
+    }
+
+    /// Run the agent with structured content (text + images).
+    pub async fn run_with_content(
+        &mut self,
+        content: Vec<ContentBlock>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        self.run_with_content_with_abort(content, None, on_event)
+            .await
+    }
+
+    /// Run the agent with structured content (text + images) and abort support.
+    pub async fn run_with_content_with_abort(
+        &mut self,
+        content: Vec<ContentBlock>,
+        abort: Option<AbortSignal>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        // Add user message
+        let user_message = Message::User(UserMessage {
+            content: UserContent::Blocks(content),
+            timestamp: Utc::now().timestamp_millis(),
+        });
+
+        // Run the agent loop
+        self.run_loop(vec![user_message], Arc::new(on_event), abort)
+            .await
+    }
+
+    /// Run the agent with a pre-constructed user message and abort support.
+    pub async fn run_with_message_with_abort(
+        &mut self,
+        message: Message,
+        abort: Option<AbortSignal>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        self.run_loop(vec![message], Arc::new(on_event), abort)
+            .await
+    }
+
+    /// Continue the agent loop without adding a new prompt message (used for retries).
+    pub async fn run_continue_with_abort(
+        &mut self,
+        abort: Option<AbortSignal>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        self.run_loop(Vec::new(), Arc::new(on_event), abort).await
+    }
+
+    fn build_abort_message(&self, partial: Option<&AssistantMessage>) -> AssistantMessage {
+        let mut message = partial.cloned().unwrap_or_else(|| AssistantMessage {
+            content: Vec::new(),
+            api: self.provider.api().to_string(),
+            provider: self.provider.name().to_string(),
+            model: self.provider.model_id().to_string(),
+            usage: Usage::default(),
+            stop_reason: StopReason::Aborted,
+            error_message: Some("Aborted".to_string()),
+            timestamp: Utc::now().timestamp_millis(),
+        });
+        message.stop_reason = StopReason::Aborted;
+        message.error_message = Some("Aborted".to_string());
+        message.timestamp = Utc::now().timestamp_millis();
+        message
+    }
+
+    fn build_error_message(
+        &self,
+        partial: Option<&AssistantMessage>,
+        error_message: impl Into<String>,
+    ) -> AssistantMessage {
+        let error_message = error_message.into();
+        let mut message = partial.cloned().unwrap_or_else(|| AssistantMessage {
+            content: Vec::new(),
+            api: self.provider.api().to_string(),
+            provider: self.provider.name().to_string(),
+            model: self.provider.model_id().to_string(),
+            usage: Usage::default(),
+            stop_reason: StopReason::Error,
+            error_message: Some(error_message.clone()),
+            timestamp: Utc::now().timestamp_millis(),
+        });
+        message.stop_reason = StopReason::Error;
+        message.error_message = Some(error_message);
+        message.timestamp = Utc::now().timestamp_millis();
+        message
+    }
+
+    /// The main agent loop.
+    #[allow(clippy::too_many_lines)]
+    async fn run_loop(
+        &mut self,
+        prompts: Vec<Message>,
+        on_event: AgentEventHandler,
+        abort: Option<AbortSignal>,
+    ) -> Result<AssistantMessage> {
+        let loop_cx = crate::agent_cx::AgentCx::for_current_or_request();
+        let session_id: Arc<str> = self
+            .config
+            .stream_options
+            .session_id
+            .as_deref()
+            .unwrap_or("")
+            .into();
+        let mut iterations = 0usize;
+        let mut turn_index: usize = 0;
+        let mut new_messages: Vec<Message> = Vec::with_capacity(prompts.len() + 8);
+        let mut last_assistant: Option<Arc<AssistantMessage>> = None;
+
+        let agent_start_event = AgentEvent::AgentStart {
+            session_id: session_id.clone(),
+        };
+        on_event(agent_start_event);
+
+        for prompt in prompts {
+            self.messages.push(prompt.clone());
+            on_event(AgentEvent::MessageStart {
+                message: prompt.clone(),
+            });
+            on_event(AgentEvent::MessageEnd {
+                message: prompt.clone(),
+            });
+            new_messages.push(prompt);
+        }
+
+        // Delivery boundary: start of turn (steering messages queued while idle).
+        let mut pending_messages = self.drain_steering_messages().await;
+
+        loop {
+            let mut has_more_tool_calls = true;
+            let mut steering_after_tools: Option<Vec<Message>> = None;
+
+            while has_more_tool_calls || !pending_messages.is_empty() {
+                let current_turn_index = turn_index;
+                let turn_start_event = AgentEvent::TurnStart {
+                    session_id: session_id.clone(),
+                    turn_index: current_turn_index,
+                    timestamp: Utc::now().timestamp_millis(),
+                };
+                on_event(turn_start_event);
+
+                for message in std::mem::take(&mut pending_messages) {
+                    self.messages.push(message.clone());
+                    on_event(AgentEvent::MessageStart {
+                        message: message.clone(),
+                    });
+                    on_event(AgentEvent::MessageEnd {
+                        message: message.clone(),
+                    });
+                    new_messages.push(message);
+                }
+
+                if abort.as_ref().is_some_and(AbortSignal::is_aborted) {
+                    let abort_message = self.build_abort_message(None);
+                    let message = Message::assistant(abort_message.clone());
+
+                    self.messages.push(message.clone());
+                    new_messages.push(message.clone());
+                    on_event(AgentEvent::MessageStart {
+                        message: message.clone(),
+                    });
+                    on_event(AgentEvent::MessageEnd {
+                        message: message.clone(),
+                    });
+
+                    let turn_end_event = AgentEvent::TurnEnd {
+                        session_id: session_id.clone(),
+                        turn_index: current_turn_index,
+                        message,
+                        tool_results: Vec::new(),
+                    };
+                    on_event(turn_end_event);
+                    let agent_end_event = AgentEvent::AgentEnd {
+                        session_id: session_id.clone(),
+                        messages: std::mem::take(&mut new_messages),
+                        error: Some(
+                            abort_message
+                                .error_message
+                                .clone()
+                                .unwrap_or_else(|| "Aborted".to_string()),
+                        ),
+                    };
+                    on_event(agent_end_event);
+                    return Ok(abort_message);
+                }
+
+                let assistant_message = match self
+                    .stream_assistant_response(Arc::clone(&on_event), abort.clone(), &loop_cx)
+                    .await
+                {
+                    Ok(msg) => msg,
+                    Err(err) => {
+                        let err_string = err.to_string();
+                        let steering_to_add = self.drain_steering_messages().await;
+                        for message in steering_to_add {
+                            self.messages.push(message.clone());
+                            on_event(AgentEvent::MessageStart {
+                                message: message.clone(),
+                            });
+                            on_event(AgentEvent::MessageEnd {
+                                message: message.clone(),
+                            });
+                            new_messages.push(message);
+                        }
+
+                        let error_message = self.build_error_message(None, err_string.clone());
+                        let assistant_event_message = Message::assistant(error_message.clone());
+                        self.messages.push(assistant_event_message.clone());
+                        new_messages.push(assistant_event_message.clone());
+                        on_event(AgentEvent::MessageStart {
+                            message: assistant_event_message.clone(),
+                        });
+                        on_event(AgentEvent::MessageEnd {
+                            message: assistant_event_message.clone(),
+                        });
+
+                        let turn_end_event = AgentEvent::TurnEnd {
+                            session_id: session_id.clone(),
+                            turn_index: current_turn_index,
+                            message: assistant_event_message,
+                            tool_results: Vec::new(),
+                        };
+                        on_event(turn_end_event);
+
+                        let agent_end_event = AgentEvent::AgentEnd {
+                            session_id: session_id.clone(),
+                            messages: std::mem::take(&mut new_messages),
+                            error: Some(err_string),
+                        };
+                        on_event(agent_end_event);
+                        return Err(err);
+                    }
+                };
+                // Wrap in Arc once; share via Arc::clone (O(1)) instead of deep
+                // cloning the full AssistantMessage for every consumer.
+                let assistant_arc = Arc::new(assistant_message);
+                last_assistant = Some(Arc::clone(&assistant_arc));
+
+                let assistant_event_message = Message::Assistant(Arc::clone(&assistant_arc));
+                new_messages.push(assistant_event_message.clone());
+
+                if matches!(
+                    assistant_arc.stop_reason,
+                    StopReason::Error | StopReason::Aborted
+                ) {
+                    let steering_to_add = self.drain_steering_messages().await;
+                    for message in steering_to_add {
+                        self.messages.push(message.clone());
+                        on_event(AgentEvent::MessageStart {
+                            message: message.clone(),
+                        });
+                        on_event(AgentEvent::MessageEnd {
+                            message: message.clone(),
+                        });
+                        new_messages.push(message);
+                    }
+
+                    let turn_end_event = AgentEvent::TurnEnd {
+                        session_id: session_id.clone(),
+                        turn_index: current_turn_index,
+                        message: assistant_event_message.clone(),
+                        tool_results: Vec::new(),
+                    };
+                    on_event(turn_end_event);
+                    let agent_end_event = AgentEvent::AgentEnd {
+                        session_id: session_id.clone(),
+                        messages: std::mem::take(&mut new_messages),
+                        error: assistant_arc.error_message.clone(),
+                    };
+                    on_event(agent_end_event);
+                    return Ok(Arc::unwrap_or_clone(assistant_arc));
+                }
+
+                let tool_calls = extract_tool_calls(&assistant_arc.content);
+                has_more_tool_calls = !tool_calls.is_empty();
+
+                let mut tool_results: Vec<Arc<ToolResultMessage>> = Vec::new();
+                if has_more_tool_calls {
+                    iterations += 1;
+                    if iterations > self.config.max_tool_iterations {
+                        let error_message = format!(
+                            "Maximum tool iterations ({}) exceeded",
+                            self.config.max_tool_iterations
+                        );
+                        let mut stop_message = (*assistant_arc).clone();
+                        stop_message.stop_reason = StopReason::Error;
+                        stop_message.error_message = Some(error_message.clone());
+
+                        // Strip dangling tool calls to prevent sequence mismatch on next user prompt.
+                        stop_message
+                            .content
+                            .retain(|b| !matches!(b, crate::model::ContentBlock::ToolCall(_)));
+
+                        let stop_arc = Arc::new(stop_message.clone());
+                        let stop_event_message = Message::Assistant(Arc::clone(&stop_arc));
+
+                        // Keep in-memory transcript and event payloads aligned with the
+                        // error stop result returned to callers.
+                        if let Some(last @ Message::Assistant(_)) = self
+                            .messages
+                            .iter_mut()
+                            .rev()
+                            .find(|m| matches!(m, Message::Assistant(_)))
+                        {
+                            *last = stop_event_message.clone();
+                        }
+                        if let Some(last @ Message::Assistant(_)) = new_messages.last_mut() {
+                            *last = stop_event_message.clone();
+                        }
+
+                        let steering_to_add = self.drain_steering_messages().await;
+                        for message in steering_to_add {
+                            self.messages.push(message.clone());
+                            on_event(AgentEvent::MessageStart {
+                                message: message.clone(),
+                            });
+                            on_event(AgentEvent::MessageEnd {
+                                message: message.clone(),
+                            });
+                            new_messages.push(message);
+                        }
+
+                        let turn_end_event = AgentEvent::TurnEnd {
+                            session_id: session_id.clone(),
+                            turn_index: current_turn_index,
+                            message: stop_event_message,
+                            tool_results: Vec::new(),
+                        };
+                        on_event(turn_end_event);
+
+                        let agent_end_event = AgentEvent::AgentEnd {
+                            session_id: session_id.clone(),
+                            messages: std::mem::take(&mut new_messages),
+                            error: Some(error_message),
+                        };
+                        on_event(agent_end_event);
+
+                        return Ok(stop_message);
+                    }
+
+                    let outcome = match self
+                        .execute_tool_calls(
+                            &tool_calls,
+                            Arc::clone(&on_event),
+                            &mut new_messages,
+                            abort.clone(),
+                        )
+                        .await
+                    {
+                        Ok(outcome) => outcome,
+                        Err(err) => {
+                            let _err_string = err.to_string();
+                            let steering_to_add = self.drain_steering_messages().await;
+                            for message in steering_to_add {
+                                self.messages.push(message.clone());
+                                on_event(AgentEvent::MessageStart {
+                                    message: message.clone(),
+                                });
+                                on_event(AgentEvent::MessageEnd {
+                                    message: message.clone(),
+                                });
+                                new_messages.push(message);
+                            }
+
+                            let turn_end_event = AgentEvent::TurnEnd {
+                                session_id: session_id.clone(),
+                                turn_index: current_turn_index,
+                                message: assistant_event_message.clone(),
+                                tool_results: Vec::new(),
+                            };
+                            on_event(turn_end_event);
+
+                            let agent_end_event = AgentEvent::AgentEnd {
+                                session_id: session_id.clone(),
+                                messages: std::mem::take(&mut new_messages),
+                                error: Some(err.to_string()),
+                            };
+                            on_event(agent_end_event);
+                            return Err(err);
+                        }
+                    };
+                    tool_results = outcome.tool_results;
+                    steering_after_tools = outcome.steering_messages;
+                }
+
+                let tool_messages = tool_results
+                    .iter()
+                    .map(|r| Message::ToolResult(Arc::clone(r)))
+                    .collect::<Vec<_>>();
+
+                let turn_end_event = AgentEvent::TurnEnd {
+                    session_id: session_id.clone(),
+                    turn_index: current_turn_index,
+                    message: assistant_event_message.clone(),
+                    tool_results: tool_messages,
+                };
+                on_event(turn_end_event);
+
+                turn_index = turn_index.saturating_add(1);
+
+                if let Some(steering) = steering_after_tools.take() {
+                    pending_messages = steering;
+                } else {
+                    // Delivery boundary: after assistant completion (no tool calls).
+                    pending_messages = self.drain_steering_messages().await;
+                }
+            }
+
+            // Delivery boundary: agent idle (after all tool calls + steering).
+            let follow_up = self.drain_follow_up_messages().await;
+            if follow_up.is_empty() {
+                break;
+            }
+            pending_messages = follow_up;
+        }
+
+        let Some(final_arc) = last_assistant else {
+            return Err(Error::api("Agent completed without assistant message"));
+        };
+
+        let agent_end_event = AgentEvent::AgentEnd {
+            session_id: session_id.clone(),
+            messages: new_messages,
+            error: None,
+        };
+        on_event(agent_end_event);
+        Ok(Arc::unwrap_or_clone(final_arc))
+    }
+
+    async fn fetch_messages(&self, fetcher: Option<&MessageFetcher>) -> Vec<Message> {
+        if let Some(fetcher) = fetcher {
+            (fetcher)().await
+        } else {
+            Vec::new()
+        }
+    }
+
+    async fn drain_steering_messages(&mut self) -> Vec<Message> {
+        for fetcher in &self.steering_fetchers {
+            let fetched = self.fetch_messages(Some(fetcher)).await;
+            for message in fetched {
+                self.message_queue.push_steering(message);
+            }
+        }
+        self.message_queue.pop_steering()
+    }
+
+    async fn drain_follow_up_messages(&mut self) -> Vec<Message> {
+        for fetcher in &self.follow_up_fetchers {
+            let fetched = self.fetch_messages(Some(fetcher)).await;
+            for message in fetched {
+                self.message_queue.push_follow_up(message);
+            }
+        }
+        self.message_queue.pop_follow_up()
+    }
+
+    /// Stream an assistant response and emit message events.
+    #[allow(clippy::too_many_lines)]
+    async fn stream_assistant_response(
+        &mut self,
+        on_event: AgentEventHandler,
+        abort: Option<AbortSignal>,
+        checkpoint_cx: &crate::agent_cx::AgentCx,
+    ) -> Result<AssistantMessage> {
+        // Build context and stream completion
+        let provider = Arc::clone(&self.provider);
+        let stream_options = self.config.stream_options.clone();
+        let context = self.build_context();
+        let mut stream = provider.stream(&context, &stream_options).await?;
+
+        let mut added_partial = false;
+        // Track whether we've already emitted `MessageStart` for this streaming response.
+        // Avoids cloning the full message on every event just to re-emit a redundant start.
+        let mut sent_start = false;
+
+        'stream: loop {
+            if checkpoint_cx.checkpoint().is_err() {
+                let last_partial = if added_partial {
+                    match self
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| matches!(m, Message::Assistant(_)))
+                    {
+                        Some(Message::Assistant(a)) => Some(a.as_ref()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let abort_arc = Arc::new(self.build_abort_message(last_partial));
+                if !sent_start {
+                    on_event(AgentEvent::MessageStart {
+                        message: Message::Assistant(Arc::clone(&abort_arc)),
+                    });
+                    self.messages
+                        .push(Message::Assistant(Arc::clone(&abort_arc)));
+                    added_partial = true;
+                }
+                on_event(AgentEvent::MessageUpdate {
+                    message: Message::Assistant(Arc::clone(&abort_arc)),
+                    assistant_message_event: AssistantMessageEvent::Error {
+                        reason: StopReason::Aborted,
+                        error: Arc::clone(&abort_arc),
+                    },
+                });
+                return Ok(self.finalize_assistant_message(
+                    Arc::try_unwrap(abort_arc).unwrap_or_else(|a| (*a).clone()),
+                    &on_event,
+                    added_partial,
+                ));
+            }
+
+            let event_result = if let Some(signal) = abort.as_ref() {
+                let abort_fut = signal.wait().fuse();
+                let event_fut = stream.next().fuse();
+                futures::pin_mut!(abort_fut, event_fut);
+
+                match futures::future::select(abort_fut, event_fut).await {
+                    futures::future::Either::Left(((), _event_fut)) => {
+                        let last_partial = if added_partial {
+                            match self
+                                .messages
+                                .iter()
+                                .rev()
+                                .find(|m| matches!(m, Message::Assistant(_)))
+                            {
+                                Some(Message::Assistant(a)) => Some(a.as_ref()),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        let abort_arc = Arc::new(self.build_abort_message(last_partial));
+                        if !sent_start {
+                            on_event(AgentEvent::MessageStart {
+                                message: Message::Assistant(Arc::clone(&abort_arc)),
+                            });
+                            self.messages
+                                .push(Message::Assistant(Arc::clone(&abort_arc)));
+                            added_partial = true;
+                            // We do NOT set sent_start = true here because we are returning immediately,
+                            // but setting added_partial = true prevents finalize_assistant_message from
+                            // emitting a second MessageStart.
+                        }
+                        on_event(AgentEvent::MessageUpdate {
+                            message: Message::Assistant(Arc::clone(&abort_arc)),
+                            assistant_message_event: AssistantMessageEvent::Error {
+                                reason: StopReason::Aborted,
+                                error: Arc::clone(&abort_arc),
+                            },
+                        });
+                        return Ok(self.finalize_assistant_message(
+                            Arc::try_unwrap(abort_arc).unwrap_or_else(|a| (*a).clone()),
+                            &on_event,
+                            added_partial,
+                        ));
+                    }
+                    futures::future::Either::Right((event, _abort_fut)) => event,
+                }
+            } else {
+                loop {
+                    let now = checkpoint_cx
+                        .cx()
+                        .timer_driver()
+                        .map_or_else(asupersync::time::wall_now, |timer| timer.now());
+                    let tick_fut =
+                        asupersync::time::sleep(now, std::time::Duration::from_millis(25)).fuse();
+                    let event_fut = stream.next().fuse();
+                    futures::pin_mut!(tick_fut, event_fut);
+
+                    match futures::future::select(tick_fut, event_fut).await {
+                        futures::future::Either::Left(((), _event_fut)) => {
+                            if checkpoint_cx.checkpoint().is_err() {
+                                continue 'stream;
+                            }
+                        }
+                        futures::future::Either::Right((result, _tick_fut)) => break result,
+                    }
+                }
+            };
+
+            let Some(event_result) = event_result else {
+                break;
+            };
+            let event = match event_result {
+                Ok(e) => e,
+                Err(err) => {
+                    let partial = if added_partial {
+                        match self
+                            .messages
+                            .iter()
+                            .rev()
+                            .find(|m| matches!(m, Message::Assistant(_)))
+                        {
+                            Some(Message::Assistant(a)) => Some(a.as_ref()),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let msg = self.build_error_message(partial, err.to_string());
+
+                    // If we never sent a Start event, finalize_assistant_message handles it.
+                    // But if sent_start is true and added_partial is somehow false,
+                    // finalize_assistant_message will emit a second Start. That shouldn't happen.
+                    return Ok(self.finalize_assistant_message(msg, &on_event, added_partial));
+                }
+            };
+
+            match event {
+                StreamEvent::Start { partial } => {
+                    let shared = Arc::new(partial);
+                    self.update_partial_message(Arc::clone(&shared), &mut added_partial);
+                    on_event(AgentEvent::MessageStart {
+                        message: Message::Assistant(Arc::clone(&shared)),
+                    });
+                    sent_start = true;
+                    on_event(AgentEvent::MessageUpdate {
+                        message: Message::Assistant(Arc::clone(&shared)),
+                        assistant_message_event: AssistantMessageEvent::Start { partial: shared },
+                    });
+                }
+                StreamEvent::TextStart { content_index, .. } => {
+                    if let Some(Message::Assistant(msg_arc)) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| matches!(m, Message::Assistant(_)))
+                    {
+                        let msg = Arc::make_mut(msg_arc);
+                        if content_index == msg.content.len() {
+                            msg.content.push(ContentBlock::Text(TextContent::new("")));
+                        }
+                        let shared = Arc::clone(msg_arc);
+                        if !sent_start {
+                            on_event(AgentEvent::MessageStart {
+                                message: Message::Assistant(Arc::clone(&shared)),
+                            });
+                            sent_start = true;
+                        }
+                        on_event(AgentEvent::MessageUpdate {
+                            message: Message::Assistant(Arc::clone(&shared)),
+                            assistant_message_event: AssistantMessageEvent::TextStart {
+                                content_index,
+                                partial: shared,
+                            },
+                        });
+                    }
+                }
+                StreamEvent::TextDelta {
+                    content_index,
+                    delta,
+                    ..
+                } => {
+                    if let Some(Message::Assistant(msg_arc)) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| matches!(m, Message::Assistant(_)))
+                    {
+                        {
+                            let msg = Arc::make_mut(msg_arc);
+                            if let Some(ContentBlock::Text(text)) =
+                                msg.content.get_mut(content_index)
+                            {
+                                text.text.push_str(&delta);
+                            }
+                        }
+                        let shared = Arc::clone(msg_arc);
+                        if !sent_start {
+                            on_event(AgentEvent::MessageStart {
+                                message: Message::Assistant(Arc::clone(&shared)),
+                            });
+                            sent_start = true;
+                        }
+                        on_event(AgentEvent::MessageUpdate {
+                            message: Message::Assistant(Arc::clone(&shared)),
+                            assistant_message_event: AssistantMessageEvent::TextDelta {
+                                content_index,
+                                delta,
+                                partial: shared,
+                            },
+                        });
+                    }
+                }
+                StreamEvent::TextEnd {
+                    content_index,
+                    content,
+                    ..
+                } => {
+                    if let Some(Message::Assistant(msg_arc)) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| matches!(m, Message::Assistant(_)))
+                    {
+                        {
+                            let msg = Arc::make_mut(msg_arc);
+                            if let Some(ContentBlock::Text(text)) =
+                                msg.content.get_mut(content_index)
+                            {
+                                text.text.clone_from(&content);
+                            }
+                        }
+                        let shared = Arc::clone(msg_arc);
+                        if !sent_start {
+                            on_event(AgentEvent::MessageStart {
+                                message: Message::Assistant(Arc::clone(&shared)),
+                            });
+                            sent_start = true;
+                        }
+                        on_event(AgentEvent::MessageUpdate {
+                            message: Message::Assistant(Arc::clone(&shared)),
+                            assistant_message_event: AssistantMessageEvent::TextEnd {
+                                content_index,
+                                content,
+                                partial: shared,
+                            },
+                        });
+                    }
+                }
+                StreamEvent::ThinkingStart { content_index, .. } => {
+                    if let Some(Message::Assistant(msg_arc)) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| matches!(m, Message::Assistant(_)))
+                    {
+                        let msg = Arc::make_mut(msg_arc);
+                        if content_index == msg.content.len() {
+                            msg.content.push(ContentBlock::Thinking(ThinkingContent {
+                                thinking: String::new(),
+                                thinking_signature: None,
+                            }));
+                        }
+                        let shared = Arc::clone(msg_arc);
+                        if !sent_start {
+                            on_event(AgentEvent::MessageStart {
+                                message: Message::Assistant(Arc::clone(&shared)),
+                            });
+                            sent_start = true;
+                        }
+                        on_event(AgentEvent::MessageUpdate {
+                            message: Message::Assistant(Arc::clone(&shared)),
+                            assistant_message_event: AssistantMessageEvent::ThinkingStart {
+                                content_index,
+                                partial: shared,
+                            },
+                        });
+                    }
+                }
+                StreamEvent::ThinkingDelta {
+                    content_index,
+                    delta,
+                    ..
+                } => {
+                    if let Some(Message::Assistant(msg_arc)) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| matches!(m, Message::Assistant(_)))
+                    {
+                        {
+                            let msg = Arc::make_mut(msg_arc);
+                            if let Some(ContentBlock::Thinking(thinking)) =
+                                msg.content.get_mut(content_index)
+                            {
+                                thinking.thinking.push_str(&delta);
+                            }
+                        }
+                        let shared = Arc::clone(msg_arc);
+                        if !sent_start {
+                            on_event(AgentEvent::MessageStart {
+                                message: Message::Assistant(Arc::clone(&shared)),
+                            });
+                            sent_start = true;
+                        }
+                        on_event(AgentEvent::MessageUpdate {
+                            message: Message::Assistant(Arc::clone(&shared)),
+                            assistant_message_event: AssistantMessageEvent::ThinkingDelta {
+                                content_index,
+                                delta,
+                                partial: shared,
+                            },
+                        });
+                    }
+                }
+                StreamEvent::ThinkingEnd {
+                    content_index,
+                    content,
+                    ..
+                } => {
+                    if let Some(Message::Assistant(msg_arc)) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| matches!(m, Message::Assistant(_)))
+                    {
+                        {
+                            let msg = Arc::make_mut(msg_arc);
+                            if let Some(ContentBlock::Thinking(thinking)) =
+                                msg.content.get_mut(content_index)
+                            {
+                                thinking.thinking.clone_from(&content);
+                            }
+                        }
+                        let shared = Arc::clone(msg_arc);
+                        if !sent_start {
+                            on_event(AgentEvent::MessageStart {
+                                message: Message::Assistant(Arc::clone(&shared)),
+                            });
+                            sent_start = true;
+                        }
+                        on_event(AgentEvent::MessageUpdate {
+                            message: Message::Assistant(Arc::clone(&shared)),
+                            assistant_message_event: AssistantMessageEvent::ThinkingEnd {
+                                content_index,
+                                content,
+                                partial: shared,
+                            },
+                        });
+                    }
+                }
+                StreamEvent::ToolCallStart { content_index, .. } => {
+                    if let Some(Message::Assistant(msg_arc)) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| matches!(m, Message::Assistant(_)))
+                    {
+                        let msg = Arc::make_mut(msg_arc);
+                        if content_index == msg.content.len() {
+                            msg.content.push(ContentBlock::ToolCall(ToolCall {
+                                id: String::new(),
+                                name: String::new(),
+                                arguments: serde_json::Value::Null,
+                                thought_signature: None,
+                            }));
+                        }
+                        let shared = Arc::clone(msg_arc);
+                        if !sent_start {
+                            on_event(AgentEvent::MessageStart {
+                                message: Message::Assistant(Arc::clone(&shared)),
+                            });
+                            sent_start = true;
+                        }
+                        on_event(AgentEvent::MessageUpdate {
+                            message: Message::Assistant(Arc::clone(&shared)),
+                            assistant_message_event: AssistantMessageEvent::ToolCallStart {
+                                content_index,
+                                partial: shared,
+                            },
+                        });
+                    }
+                }
+                StreamEvent::ToolCallDelta {
+                    content_index,
+                    delta,
+                    ..
+                } => {
+                    if let Some(Message::Assistant(msg_arc)) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| matches!(m, Message::Assistant(_)))
+                    {
+                        // No mutation needed for ToolCallDelta – args stay Null until ToolCallEnd.
+                        // Just share the current Arc (O(1) refcount bump, zero deep copies).
+                        let shared = Arc::clone(msg_arc);
+                        if !sent_start {
+                            on_event(AgentEvent::MessageStart {
+                                message: Message::Assistant(Arc::clone(&shared)),
+                            });
+                            sent_start = true;
+                        }
+                        on_event(AgentEvent::MessageUpdate {
+                            message: Message::Assistant(Arc::clone(&shared)),
+                            assistant_message_event: AssistantMessageEvent::ToolCallDelta {
+                                content_index,
+                                delta,
+                                partial: shared,
+                            },
+                        });
+                    }
+                }
+                StreamEvent::ToolCallEnd {
+                    content_index,
+                    tool_call,
+                    ..
+                } => {
+                    if let Some(Message::Assistant(msg_arc)) = self
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| matches!(m, Message::Assistant(_)))
+                    {
+                        {
+                            let msg = Arc::make_mut(msg_arc);
+                            if let Some(ContentBlock::ToolCall(tc)) =
+                                msg.content.get_mut(content_index)
+                            {
+                                *tc = tool_call.clone();
+                            }
+                        }
+                        let shared = Arc::clone(msg_arc);
+                        if !sent_start {
+                            on_event(AgentEvent::MessageStart {
+                                message: Message::Assistant(Arc::clone(&shared)),
+                            });
+                            sent_start = true;
+                        }
+                        on_event(AgentEvent::MessageUpdate {
+                            message: Message::Assistant(Arc::clone(&shared)),
+                            assistant_message_event: AssistantMessageEvent::ToolCallEnd {
+                                content_index,
+                                tool_call,
+                                partial: shared,
+                            },
+                        });
+                    }
+                }
+                StreamEvent::Done { message, .. } => {
+                    return Ok(self.finalize_assistant_message(message, &on_event, added_partial));
+                }
+                StreamEvent::Error { error, .. } => {
+                    return Ok(self.finalize_assistant_message(error, &on_event, added_partial));
+                }
+            }
+        }
+
+        // If the stream ends without a Done/Error event, we may have a partial message.
+        // Instead of discarding it, we finalize it with an error state so the user/session
+        // retains the partial content.
+        if added_partial {
+            if let Some(Message::Assistant(last_msg)) = self
+                .messages
+                .iter()
+                .rev()
+                .find(|m| matches!(m, Message::Assistant(_)))
+            {
+                let mut final_msg = (**last_msg).clone();
+                final_msg.stop_reason = StopReason::Error;
+                final_msg.error_message = Some("Stream ended without Done event".to_string());
+                return Ok(self.finalize_assistant_message(final_msg, &on_event, true));
+            }
+        }
+        Err(Error::api("Stream ended without Done event"))
+    }
+
+    /// Update the partial assistant message in `self.messages`.
+    ///
+    /// Takes an `Arc<AssistantMessage>` and moves it into the message list
+    /// (one Arc move, zero deep-copies).
+    fn update_partial_message(
+        &mut self,
+        partial: Arc<AssistantMessage>,
+        added_partial: &mut bool,
+    ) -> bool {
+        if *added_partial {
+            if let Some(target) = self
+                .messages
+                .iter_mut()
+                .rev()
+                .find(|m| matches!(m, Message::Assistant(_)))
+            {
+                *target = Message::Assistant(partial);
+            } else {
+                // Defensive: added_partial is true but no Assistant message found.
+                // Push as new message rather than silently dropping the update.
+                tracing::warn!("update_partial_message: expected an Assistant message in history");
+                self.messages.push(Message::Assistant(partial));
+            }
+            false
+        } else {
+            self.messages.push(Message::Assistant(partial));
+            *added_partial = true;
+            true
+        }
+    }
+
+    fn finalize_assistant_message(
+        &mut self,
+        message: AssistantMessage,
+        on_event: &Arc<dyn Fn(AgentEvent) + Send + Sync>,
+        added_partial: bool,
+    ) -> AssistantMessage {
+        let arc = Arc::new(message);
+        if added_partial {
+            if let Some(target) = self
+                .messages
+                .iter_mut()
+                .rev()
+                .find(|m| matches!(m, Message::Assistant(_)))
+            {
+                *target = Message::Assistant(Arc::clone(&arc));
+            } else {
+                // Defensive: added_partial is true but no Assistant message found.
+                // Push as new message rather than overwriting an unrelated message.
+                tracing::warn!(
+                    "finalize_assistant_message: expected an Assistant message in history"
+                );
+                self.messages.push(Message::Assistant(Arc::clone(&arc)));
+                on_event(AgentEvent::MessageStart {
+                    message: Message::Assistant(Arc::clone(&arc)),
+                });
+            }
+        } else {
+            self.messages.push(Message::Assistant(Arc::clone(&arc)));
+            on_event(AgentEvent::MessageStart {
+                message: Message::Assistant(Arc::clone(&arc)),
+            });
+        }
+
+        on_event(AgentEvent::MessageEnd {
+            message: Message::Assistant(Arc::clone(&arc)),
+        });
+        Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone())
+    }
+
+    async fn execute_parallel_batch(
+        &self,
+        batch: Vec<(usize, ToolCall)>,
+        on_event: AgentEventHandler,
+        abort: Option<AbortSignal>,
+    ) -> Vec<(usize, (ToolOutput, bool))> {
+        let futures = batch.into_iter().map(|(idx, tc)| {
+            let on_event = Arc::clone(&on_event);
+            async move { (idx, self.execute_tool_owned(tc, on_event).await) }
+        });
+
+        if let Some(signal) = abort.as_ref() {
+            use futures::future::{Either, select};
+            let all_fut = stream::iter(futures)
+                .buffer_unordered(MAX_CONCURRENT_TOOLS)
+                .collect::<Vec<_>>()
+                .fuse();
+            let abort_fut = signal.wait().fuse();
+            futures::pin_mut!(all_fut, abort_fut);
+
+            match select(all_fut, abort_fut).await {
+                Either::Left((batch_results, _)) => batch_results,
+                Either::Right(_) => Vec::new(), // Aborted
+            }
+        } else {
+            stream::iter(futures)
+                .buffer_unordered(MAX_CONCURRENT_TOOLS)
+                .collect::<Vec<_>>()
+                .await
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn execute_tool_calls(
+        &mut self,
+        tool_calls: &[ToolCall],
+        on_event: AgentEventHandler,
+        new_messages: &mut Vec<Message>,
+        abort: Option<AbortSignal>,
+    ) -> Result<ToolExecutionOutcome> {
+        let mut results = Vec::new();
+        let mut steering_messages: Option<Vec<Message>> = None;
+
+        // Phase 1: Emit start events for ALL tools up front.
+        for tool_call in tool_calls {
+            on_event(AgentEvent::ToolExecutionStart {
+                tool_call_id: tool_call.id.clone(),
+                tool_name: tool_call.name.clone(),
+                args: tool_call.arguments.clone(),
+            });
+        }
+
+        // Phase 2: Execute tools with safety barriers.
+        let mut pending_parallel: Vec<(usize, ToolCall)> = Vec::new();
+        let mut tool_outputs: Vec<Option<(ToolOutput, bool)>> = vec![None; tool_calls.len()];
+
+        // Iterate through tools. If read-only, buffer. If unsafe, flush buffer then run unsafe.
+        for (index, tool_call) in tool_calls.iter().enumerate() {
+            if abort.as_ref().is_some_and(AbortSignal::is_aborted) {
+                break;
+            }
+
+            let is_read_only =
+                matches!(self.tools.get(&tool_call.name), Some(tool) if tool.is_read_only());
+
+            if is_read_only {
+                pending_parallel.push((index, tool_call.clone()));
+            } else {
+                // Check steering BEFORE flushing parallel or running unsafe.
+                let steering = self.drain_steering_messages().await;
+                if !steering.is_empty() {
+                    steering_messages = Some(steering);
+                    break;
+                }
+
+                // Barrier: flush parallel buffer first
+                if !pending_parallel.is_empty() {
+                    let batch = std::mem::take(&mut pending_parallel);
+                    let results = self
+                        .execute_parallel_batch(batch, Arc::clone(&on_event), abort.clone())
+                        .await;
+                    for (idx, result) in results {
+                        tool_outputs[idx] = Some(result);
+                    }
+                }
+
+                if abort.as_ref().is_some_and(AbortSignal::is_aborted) {
+                    break;
+                }
+
+                // Execute unsafe tool sequentially
+                // Check steering AGAIN before the potentially expensive unsafe tool
+                let steering = self.drain_steering_messages().await;
+                if !steering.is_empty() {
+                    steering_messages = Some(steering);
+                    break;
+                }
+
+                // Race tool execution against the abort signal so that a
+                // long-running (or hanging) tool is cancelled promptly.
+                if let Some(signal) = abort.as_ref() {
+                    use futures::future::{Either, select};
+                    let tool_fut = self
+                        .execute_tool(tool_call.clone(), Arc::clone(&on_event))
+                        .fuse();
+                    let abort_fut = signal.wait().fuse();
+                    futures::pin_mut!(tool_fut, abort_fut);
+                    match select(tool_fut, abort_fut).await {
+                        Either::Left((result, _)) => {
+                            tool_outputs[index] = Some(result);
+                        }
+                        Either::Right(_) => {
+                            // Abort fired — leave tool_outputs[index] as None
+                            // so Phase 3 records it as aborted.
+                            break;
+                        }
+                    }
+                } else {
+                    let result = self
+                        .execute_tool(tool_call.clone(), Arc::clone(&on_event))
+                        .await;
+                    tool_outputs[index] = Some(result);
+                }
+            }
+        }
+
+        // Flush remaining parallel tools
+        if !pending_parallel.is_empty()
+            && !abort.as_ref().is_some_and(AbortSignal::is_aborted)
+            && steering_messages.is_none()
+        {
+            let batch = std::mem::take(&mut pending_parallel);
+            // Check steering one last time before final flush
+            let steering = self.drain_steering_messages().await;
+            if steering.is_empty() {
+                let results = self
+                    .execute_parallel_batch(batch, Arc::clone(&on_event), abort.clone())
+                    .await;
+                for (idx, result) in results {
+                    tool_outputs[idx] = Some(result);
+                }
+            } else {
+                steering_messages = Some(steering);
+            }
+        }
+
+        // Phase 3: Process results sequentially and handle skips.
+        for (index, tool_call) in tool_calls.iter().enumerate() {
+            // Check for new steering if we haven't already found some.
+            // This catches steering messages that arrived during the *last* tool's execution.
+            if steering_messages.is_none() && !abort.as_ref().is_some_and(AbortSignal::is_aborted) {
+                let steering = self.drain_steering_messages().await;
+                if !steering.is_empty() {
+                    steering_messages = Some(steering);
+                }
+            }
+
+            // Extract the result, tracking whether the tool actually executed.
+            // If `tool_outputs[index]` is `Some`, `execute_tool` ran.
+            // If `None`, the tool was skipped/aborted.
+            if let Some((output, is_error)) = tool_outputs[index].take() {
+                // Tool executed normally.
+                // Build ToolResultMessage first and wrap in Arc; the message
+                // clone below is O(1) Arc refcount bump since ToolResult is
+                // already Arc-wrapped in the Message enum.
+                let tool_result = Arc::new(ToolResultMessage {
+                    tool_call_id: tool_call.id.clone(),
+                    tool_name: tool_call.name.clone(),
+                    content: output.content,
+                    details: output.details,
+                    is_error,
+                    timestamp: Utc::now().timestamp_millis(),
+                });
+
+                // Emit ToolExecutionEnd. We clone content/details from the
+                // Arc'd result — same data, no extra source clone.
+                on_event(AgentEvent::ToolExecutionEnd {
+                    tool_call_id: tool_result.tool_call_id.clone(),
+                    tool_name: tool_result.tool_name.clone(),
+                    result: ToolOutput {
+                        content: tool_result.content.clone(),
+                        details: tool_result.details.clone(),
+                        is_error,
+                    },
+                    is_error,
+                });
+
+                let msg = Message::ToolResult(Arc::clone(&tool_result));
+                self.messages.push(msg.clone());
+                on_event(AgentEvent::MessageStart {
+                    message: msg.clone(),
+                });
+                new_messages.push(msg.clone());
+                on_event(AgentEvent::MessageEnd { message: msg });
+
+                results.push(tool_result);
+            } else if steering_messages.is_some() {
+                // Skipped due to steering.
+                results.push(self.skip_tool_call(tool_call, &on_event, new_messages));
+            } else {
+                // Aborted or otherwise failed to run (e.g. abort signal).
+                let output = ToolOutput {
+                    content: vec![ContentBlock::Text(TextContent::new(
+                        "Tool execution aborted",
+                    ))],
+                    details: None,
+                    is_error: true,
+                };
+
+                on_event(AgentEvent::ToolExecutionUpdate {
+                    tool_call_id: tool_call.id.clone(),
+                    tool_name: tool_call.name.clone(),
+                    args: tool_call.arguments.clone(),
+                    partial_result: ToolOutput {
+                        content: output.content.clone(),
+                        details: output.details.clone(),
+                        is_error: true,
+                    },
+                });
+
+                on_event(AgentEvent::ToolExecutionEnd {
+                    tool_call_id: tool_call.id.clone(),
+                    tool_name: tool_call.name.clone(),
+                    result: ToolOutput {
+                        content: output.content.clone(),
+                        details: output.details.clone(),
+                        is_error: true,
+                    },
+                    is_error: true,
+                });
+
+                let tool_result = Arc::new(ToolResultMessage {
+                    tool_call_id: tool_call.id.clone(),
+                    tool_name: tool_call.name.clone(),
+                    content: output.content,
+                    details: output.details,
+                    is_error: true,
+                    timestamp: Utc::now().timestamp_millis(),
+                });
+
+                let msg = Message::ToolResult(Arc::clone(&tool_result));
+                self.messages.push(msg.clone());
+                on_event(AgentEvent::MessageStart {
+                    message: msg.clone(),
+                });
+                let end_msg = msg.clone();
+                new_messages.push(msg);
+                on_event(AgentEvent::MessageEnd { message: end_msg });
+
+                results.push(tool_result);
+            }
+        }
+
+        Ok(ToolExecutionOutcome {
+            tool_results: results,
+            steering_messages,
+        })
+    }
+
+    async fn execute_tool(
+        &self,
+        tool_call: ToolCall,
+        on_event: AgentEventHandler,
+    ) -> (ToolOutput, bool) {
+        self.execute_tool_without_hooks(&tool_call, on_event).await
+    }
+
+    async fn execute_tool_owned(
+        &self,
+        tool_call: ToolCall,
+        on_event: AgentEventHandler,
+    ) -> (ToolOutput, bool) {
+        self.execute_tool(tool_call, on_event).await
+    }
+
+    async fn execute_tool_without_hooks(
+        &self,
+        tool_call: &ToolCall,
+        on_event: AgentEventHandler,
+    ) -> (ToolOutput, bool) {
+        // Find the tool
+        let Some(tool) = self.tools.get(&tool_call.name) else {
+            return (Self::tool_not_found_output(&tool_call.name), true);
+        };
+
+        let tool_name = tool_call.name.clone();
+        let tool_id = tool_call.id.clone();
+        let tool_args = tool_call.arguments.clone();
+        let on_event = Arc::clone(&on_event);
+
+        let update_callback = move |update: ToolUpdate| {
+            on_event(AgentEvent::ToolExecutionUpdate {
+                tool_call_id: tool_id.clone(),
+                tool_name: tool_name.clone(),
+                args: tool_args.clone(),
+                partial_result: ToolOutput {
+                    content: update.content,
+                    details: update.details,
+                    is_error: false,
+                },
+            });
+        };
+
+        match tool
+            .execute(
+                &tool_call.id,
+                tool_call.arguments.clone(),
+                Some(Box::new(update_callback)),
+            )
+            .await
+        {
+            Ok(output) => {
+                let is_error = output.is_error;
+                (output, is_error)
+            }
+            Err(e) => (
+                ToolOutput {
+                    content: vec![ContentBlock::Text(TextContent::new(format!("Error: {e}")))],
+                    details: None,
+                    is_error: true,
+                },
+                true,
+            ),
+        }
+    }
+
+    fn tool_not_found_output(tool_name: &str) -> ToolOutput {
+        ToolOutput {
+            content: vec![ContentBlock::Text(TextContent::new(format!(
+                "Error: Tool '{tool_name}' not found"
+            )))],
+            details: None,
+            is_error: true,
+        }
+    }
+
+    fn skip_tool_call(
+        &mut self,
+        tool_call: &ToolCall,
+        on_event: &Arc<dyn Fn(AgentEvent) + Send + Sync>,
+        new_messages: &mut Vec<Message>,
+    ) -> Arc<ToolResultMessage> {
+        let output = ToolOutput {
+            content: vec![ContentBlock::Text(TextContent::new(
+                "Skipped due to queued user message.",
+            ))],
+            details: None,
+            is_error: true,
+        };
+
+        // Note: Phase 1 already emitted ToolExecutionStart for all tools,
+        // so we only emit Update and End here.
+        on_event(AgentEvent::ToolExecutionUpdate {
+            tool_call_id: tool_call.id.clone(),
+            tool_name: tool_call.name.clone(),
+            args: tool_call.arguments.clone(),
+            partial_result: output.clone(),
+        });
+        on_event(AgentEvent::ToolExecutionEnd {
+            tool_call_id: tool_call.id.clone(),
+            tool_name: tool_call.name.clone(),
+            result: output.clone(),
+            is_error: true,
+        });
+
+        let tool_result = Arc::new(ToolResultMessage {
+            tool_call_id: tool_call.id.clone(),
+            tool_name: tool_call.name.clone(),
+            content: output.content,
+            details: output.details,
+            is_error: true,
+            timestamp: Utc::now().timestamp_millis(),
+        });
+
+        let msg = Message::ToolResult(Arc::clone(&tool_result));
+        self.messages.push(msg.clone());
+        new_messages.push(msg.clone());
+
+        on_event(AgentEvent::MessageStart {
+            message: msg.clone(),
+        });
+        on_event(AgentEvent::MessageEnd { message: msg });
+
+        tool_result
+    }
+}
+
+// ============================================================================
+// Agent Session (Agent + Session persistence)
+// ============================================================================
+
+struct ToolExecutionOutcome {
+    tool_results: Vec<Arc<ToolResultMessage>>,
+    steering_messages: Option<Vec<Message>>,
+}
+
+pub struct AgentSession {
+    pub agent: Agent,
+    pub session: Arc<Mutex<Session>>,
+    save_enabled: bool,
+    compaction_settings: ResolvedCompactionSettings,
+    compaction_runtime: Option<Runtime>,
+    runtime_handle: Option<RuntimeHandle>,
+    compaction_worker: CompactionWorkerState,
+    model_registry: Option<ModelRegistry>,
+}
+
+#[cfg(test)]
+mod message_queue_tests {
+    use super::*;
+
+    fn user_message(text: &str) -> Message {
+        Message::User(UserMessage {
+            content: UserContent::Text(text.to_string()),
+            timestamp: 0,
+        })
+    }
+
+    #[test]
+    fn message_queue_one_at_a_time() {
+        let mut queue = MessageQueue::new(QueueMode::OneAtATime, QueueMode::OneAtATime);
+        queue.push_steering(user_message("a"));
+        queue.push_steering(user_message("b"));
+
+        let first = queue.pop_steering();
+        assert_eq!(first.len(), 1);
+        assert!(matches!(
+            first.first(),
+            Some(Message::User(UserMessage { content, .. }))
+                if matches!(content, UserContent::Text(text) if text == "a")
+        ));
+
+        let second = queue.pop_steering();
+        assert_eq!(second.len(), 1);
+        assert!(matches!(
+            second.first(),
+            Some(Message::User(UserMessage { content, .. }))
+                if matches!(content, UserContent::Text(text) if text == "b")
+        ));
+
+        assert!(queue.pop_steering().is_empty());
+    }
+
+    #[test]
+    fn message_queue_all_mode() {
+        let mut queue = MessageQueue::new(QueueMode::All, QueueMode::OneAtATime);
+        queue.push_steering(user_message("a"));
+        queue.push_steering(user_message("b"));
+
+        let drained = queue.pop_steering();
+        assert_eq!(drained.len(), 2);
+        assert!(queue.pop_steering().is_empty());
+    }
+
+    #[test]
+    fn message_queue_separates_kinds() {
+        let mut queue = MessageQueue::new(QueueMode::OneAtATime, QueueMode::OneAtATime);
+        queue.push_steering(user_message("steer"));
+        queue.push_follow_up(user_message("follow"));
+
+        let steering = queue.pop_steering();
+        assert_eq!(steering.len(), 1);
+        assert_eq!(queue.pending_count(), 1);
+
+        let follow = queue.pop_follow_up();
+        assert_eq!(follow.len(), 1);
+        assert_eq!(queue.pending_count(), 0);
+    }
+
+    #[test]
+    fn message_queue_seq_increments() {
+        let mut queue = MessageQueue::new(QueueMode::OneAtATime, QueueMode::OneAtATime);
+        let first = queue.push_steering(user_message("a"));
+        let second = queue.push_follow_up(user_message("b"));
+        assert!(second > first);
+    }
+
+    #[test]
+    fn message_queue_seq_saturates_at_u64_max() {
+        let mut queue = MessageQueue::new(QueueMode::OneAtATime, QueueMode::OneAtATime);
+        queue.next_seq = u64::MAX;
+
+        let first = queue.push_steering(user_message("a"));
+        let second = queue.push_follow_up(user_message("b"));
+
+        assert_eq!(first, u64::MAX);
+        assert_eq!(second, u64::MAX);
+        assert_eq!(queue.pending_count(), 2);
+    }
+
+    #[test]
+    fn message_queue_follow_up_all_mode_drains_entire_queue_in_order() {
+        let mut queue = MessageQueue::new(QueueMode::OneAtATime, QueueMode::All);
+        queue.push_follow_up(user_message("f1"));
+        queue.push_follow_up(user_message("f2"));
+
+        let follow_up = queue.pop_follow_up();
+        assert_eq!(follow_up.len(), 2);
+        assert!(matches!(
+            follow_up.first(),
+            Some(Message::User(UserMessage { content, .. }))
+                if matches!(content, UserContent::Text(text) if text == "f1")
+        ));
+        assert!(matches!(
+            follow_up.get(1),
+            Some(Message::User(UserMessage { content, .. }))
+                if matches!(content, UserContent::Text(text) if text == "f2")
+        ));
+        assert!(queue.pop_follow_up().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod abort_tests {
+    use super::*;
+    use crate::session::Session;
+    use crate::tools::{Tool, ToolOutput, ToolRegistry, ToolUpdate};
+    use asupersync::runtime::RuntimeBuilder;
+    use async_trait::async_trait;
+    use futures::Stream;
+    use serde_json::json;
+    use std::pin::Pin;
+    use std::sync::Mutex as StdMutex;
+    use std::sync::atomic::AtomicUsize;
+    use std::task::{Context as TaskContext, Poll};
+
+    struct StartThenPending {
+        start: Option<StreamEvent>,
+    }
+
+    impl Stream for StartThenPending {
+        type Item = crate::error::Result<StreamEvent>;
+
+        fn poll_next(
+            mut self: Pin<&mut Self>,
+            _cx: &mut TaskContext<'_>,
+        ) -> Poll<Option<Self::Item>> {
+            if let Some(event) = self.start.take() {
+                return Poll::Ready(Some(Ok(event)));
+            }
+            Poll::Pending
+        }
+    }
+
+    #[derive(Debug)]
+    struct HangingProvider;
+
+    #[async_trait]
+    #[allow(clippy::unnecessary_literal_bound)]
+    impl Provider for HangingProvider {
+        fn name(&self) -> &str {
+            "test-provider"
+        }
+
+        fn api(&self) -> &str {
+            "test-api"
+        }
+
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+
+        async fn stream(
+            &self,
+            _context: &Context<'_>,
+            _options: &StreamOptions,
+        ) -> crate::error::Result<
+            Pin<Box<dyn Stream<Item = crate::error::Result<StreamEvent>> + Send>>,
+        > {
+            let partial = AssistantMessage {
+                content: Vec::new(),
+                api: self.api().to_string(),
+                provider: self.name().to_string(),
+                model: self.model_id().to_string(),
+                usage: Usage::default(),
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                timestamp: 0,
+            };
+
+            Ok(Box::pin(StartThenPending {
+                start: Some(StreamEvent::Start { partial }),
+            }))
+        }
+    }
+
+    #[derive(Debug)]
+    struct CountingProvider {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    #[allow(clippy::unnecessary_literal_bound)]
+    impl Provider for CountingProvider {
+        fn name(&self) -> &str {
+            "test-provider"
+        }
+
+        fn api(&self) -> &str {
+            "test-api"
+        }
+
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+
+        async fn stream(
+            &self,
+            _context: &Context<'_>,
+            _options: &StreamOptions,
+        ) -> crate::error::Result<
+            Pin<Box<dyn Stream<Item = crate::error::Result<StreamEvent>> + Send>>,
+        > {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::pin(futures::stream::empty()))
+        }
+    }
+
+    #[derive(Debug)]
+    struct PhasedProvider {
+        pending_calls: usize,
+        calls: AtomicUsize,
+    }
+
+    impl PhasedProvider {
+        const fn new(pending_calls: usize) -> Self {
+            Self {
+                pending_calls,
+                calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn base_message() -> AssistantMessage {
+            AssistantMessage {
+                content: Vec::new(),
+                api: "test-api".to_string(),
+                provider: "test-provider".to_string(),
+                model: "test-model".to_string(),
+                usage: Usage::default(),
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                timestamp: 0,
+            }
+        }
+    }
+
+    #[async_trait]
+    #[allow(clippy::unnecessary_literal_bound)]
+    impl Provider for PhasedProvider {
+        fn name(&self) -> &str {
+            "test-provider"
+        }
+
+        fn api(&self) -> &str {
+            "test-api"
+        }
+
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+
+        async fn stream(
+            &self,
+            _context: &Context<'_>,
+            _options: &StreamOptions,
+        ) -> crate::error::Result<
+            Pin<Box<dyn Stream<Item = crate::error::Result<StreamEvent>> + Send>>,
+        > {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call < self.pending_calls {
+                return Ok(Box::pin(StartThenPending {
+                    start: Some(StreamEvent::Start {
+                        partial: Self::base_message(),
+                    }),
+                }));
+            }
+
+            let partial = Self::base_message();
+            let mut done = Self::base_message();
+            done.content = vec![ContentBlock::Text(TextContent::new(format!(
+                "resumed-response-{call}"
+            )))];
+
+            Ok(Box::pin(futures::stream::iter(vec![
+                Ok(StreamEvent::Start { partial }),
+                Ok(StreamEvent::Done {
+                    reason: StopReason::Stop,
+                    message: done,
+                }),
+            ])))
+        }
+    }
+
+    #[derive(Debug)]
+    struct ToolCallProvider;
+
+    #[async_trait]
+    #[allow(clippy::unnecessary_literal_bound)]
+    impl Provider for ToolCallProvider {
+        fn name(&self) -> &str {
+            "test-provider"
+        }
+
+        fn api(&self) -> &str {
+            "test-api"
+        }
+
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+
+        async fn stream(
+            &self,
+            _context: &Context<'_>,
+            _options: &StreamOptions,
+        ) -> crate::error::Result<
+            Pin<Box<dyn Stream<Item = crate::error::Result<StreamEvent>> + Send>>,
+        > {
+            let message = AssistantMessage {
+                content: vec![ContentBlock::ToolCall(ToolCall {
+                    id: "call-1".to_string(),
+                    name: "hanging_tool".to_string(),
+                    arguments: json!({}),
+                    thought_signature: None,
+                })],
+                api: "test-api".to_string(),
+                provider: "test-provider".to_string(),
+                model: "test-model".to_string(),
+                usage: Usage::default(),
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                timestamp: 0,
+            };
+
+            Ok(Box::pin(futures::stream::iter(vec![Ok(
+                StreamEvent::Done {
+                    reason: StopReason::ToolUse,
+                    message,
+                },
+            )])))
+        }
+    }
+
+    #[derive(Debug)]
+    struct HangingTool;
+
+    #[async_trait]
+    #[allow(clippy::unnecessary_literal_bound)]
+    impl Tool for HangingTool {
+        fn name(&self) -> &str {
+            "hanging_tool"
+        }
+
+        fn label(&self) -> &str {
+            "Hanging Tool"
+        }
+
+        fn description(&self) -> &str {
+            "Never completes unless aborted by the host"
+        }
+
+        fn parameters(&self) -> serde_json::Value {
+            json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            })
+        }
+
+        async fn execute(
+            &self,
+            _tool_call_id: &str,
+            _input: serde_json::Value,
+            _on_update: Option<Box<dyn Fn(ToolUpdate) + Send + Sync>>,
+        ) -> crate::error::Result<ToolOutput> {
+            futures::future::pending::<()>().await;
+            unreachable!("hanging tool should be aborted by the agent")
+        }
+    }
+
+    fn event_tag(event: &AgentEvent) -> &'static str {
+        match event {
+            AgentEvent::AgentStart { .. } => "agent_start",
+            AgentEvent::AgentEnd { error, .. } => {
+                if error.as_deref() == Some("Aborted") {
+                    "agent_end_aborted"
+                } else {
+                    "agent_end"
+                }
+            }
+            AgentEvent::TurnStart { .. } => "turn_start",
+            AgentEvent::TurnEnd { .. } => "turn_end",
+            AgentEvent::MessageStart { .. } => "message_start",
+            AgentEvent::MessageUpdate {
+                assistant_message_event,
+                ..
+            } => match &assistant_message_event {
+                AssistantMessageEvent::Error {
+                    reason: StopReason::Aborted,
+                    ..
+                } => "assistant_error_aborted",
+                AssistantMessageEvent::Done { .. } => "assistant_done",
+                _ => "assistant_update",
+            },
+            AgentEvent::MessageEnd { .. } => "message_end",
+            AgentEvent::ToolExecutionStart { .. } => "tool_start",
+            AgentEvent::ToolExecutionUpdate { .. } => "tool_update",
+            AgentEvent::ToolExecutionEnd { .. } => "tool_end",
+            AgentEvent::AutoCompactionStart { .. } => "auto_compaction_start",
+            AgentEvent::AutoCompactionEnd { .. } => "auto_compaction_end",
+            AgentEvent::AutoRetryStart { .. } => "auto_retry_start",
+            AgentEvent::AutoRetryEnd { .. } => "auto_retry_end",
+            AgentEvent::IntegrationError { .. } => "integration_error",
+        }
+    }
+
+    fn assert_abort_resume_message_sequence(persisted: &[Message]) {
+        assert_eq!(
+            persisted.len(),
+            6,
+            "expected three user+assistant pairs, got: {persisted:?}"
+        );
+
+        let assistant_states = persisted
+            .iter()
+            .filter_map(|message| match message {
+                Message::Assistant(assistant) => Some(assistant.stop_reason),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            assistant_states,
+            vec![StopReason::Aborted, StopReason::Aborted, StopReason::Stop]
+        );
+    }
+
+    fn assert_abort_resume_timeline_boundaries(timeline: &[String]) {
+        assert!(
+            timeline
+                .iter()
+                .any(|event| event == "run0:agent_end_aborted"),
+            "missing aborted boundary for first run: {timeline:?}"
+        );
+        assert!(
+            timeline
+                .iter()
+                .any(|event| event == "run1:agent_end_aborted"),
+            "missing aborted boundary for second run: {timeline:?}"
+        );
+        assert!(
+            timeline.iter().any(|event| event == "run2:agent_end"),
+            "missing successful boundary for resumed run: {timeline:?}"
+        );
+    }
+
+    #[test]
+    fn abort_interrupts_in_flight_stream() {
+        let runtime = RuntimeBuilder::current_thread()
+            .build()
+            .expect("runtime build");
+        let handle = runtime.handle();
+
+        let started = Arc::new(Notify::new());
+        let started_wait = started.notified();
+
+        let (abort_handle, abort_signal) = AbortHandle::new();
+
+        let provider = Arc::new(HangingProvider);
+        let tools = ToolRegistry::empty();
+        let agent = Agent::new(provider, tools, AgentConfig::default());
+        let session = Arc::new(Mutex::new(Session::in_memory()));
+        let mut agent_session =
+            AgentSession::new(agent, session, false, ResolvedCompactionSettings::default());
+
+        let started_tx = Arc::clone(&started);
+        let join = handle.spawn(async move {
+            agent_session
+                .run_text_with_abort("hello".to_string(), Some(abort_signal), move |event| {
+                    if matches!(
+                        event,
+                        AgentEvent::MessageStart {
+                            message: Message::Assistant(_)
+                        }
+                    ) {
+                        started_tx.notify_one();
+                    }
+                })
+                .await
+        });
+
+        runtime.block_on(async move {
+            started_wait.await;
+            abort_handle.abort();
+
+            let message = join.await.expect("run_text_with_abort");
+            assert_eq!(message.stop_reason, StopReason::Aborted);
+            assert_eq!(message.error_message.as_deref(), Some("Aborted"));
+        });
+    }
+
+    #[test]
+    fn ambient_cancellation_interrupts_in_flight_stream() {
+        let runtime = RuntimeBuilder::current_thread()
+            .build()
+            .expect("runtime build");
+
+        runtime.block_on(async move {
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+
+            let provider = Arc::new(HangingProvider);
+            let tools = ToolRegistry::empty();
+            let agent = Agent::new(provider, tools, AgentConfig::default());
+            let session = Arc::new(Mutex::new(Session::in_memory()));
+            let mut agent_session =
+                AgentSession::new(agent, session, false, ResolvedCompactionSettings::default());
+
+            let ambient_cx = asupersync::Cx::for_testing();
+            let cancel_cx = ambient_cx.clone();
+            let _current = asupersync::Cx::set_current(Some(ambient_cx));
+
+            let cancel_thread = std::thread::spawn(move || {
+                started_rx
+                    .recv_timeout(std::time::Duration::from_secs(1))
+                    .expect("stream start");
+                cancel_cx.set_cancel_requested(true);
+            });
+
+            let run = agent_session.run_text_with_abort("hello".to_string(), None, move |event| {
+                if matches!(
+                    event,
+                    AgentEvent::MessageStart {
+                        message: Message::Assistant(_)
+                    }
+                ) {
+                    let _ = started_tx.send(());
+                }
+            });
+            futures::pin_mut!(run);
+
+            let message = asupersync::time::timeout(
+                asupersync::time::wall_now(),
+                std::time::Duration::from_secs(1),
+                run,
+            )
+            .await
+            .expect("ambient cancellation should finish before timeout")
+            .expect("run_text_with_abort");
+
+            cancel_thread.join().expect("cancel thread");
+
+            assert_eq!(message.stop_reason, StopReason::Aborted);
+            assert_eq!(message.error_message.as_deref(), Some("Aborted"));
+        });
+    }
+
+    #[test]
+    fn abort_before_run_skips_provider_stream_call() {
+        let runtime = RuntimeBuilder::current_thread()
+            .build()
+            .expect("runtime build");
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let provider = Arc::new(CountingProvider {
+            calls: Arc::clone(&calls),
+        });
+        let tools = ToolRegistry::empty();
+        let agent = Agent::new(provider, tools, AgentConfig::default());
+        let session = Arc::new(Mutex::new(Session::in_memory()));
+        let mut agent_session =
+            AgentSession::new(agent, session, false, ResolvedCompactionSettings::default());
+
+        let (abort_handle, abort_signal) = AbortHandle::new();
+        abort_handle.abort();
+
+        runtime.block_on(async move {
+            let message = agent_session
+                .run_text_with_abort("hello".to_string(), Some(abort_signal), |_| {})
+                .await
+                .expect("run_text_with_abort");
+            assert_eq!(message.stop_reason, StopReason::Aborted);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        });
+    }
+
+    #[test]
+    fn abort_then_resume_preserves_session_history() {
+        let runtime = RuntimeBuilder::current_thread()
+            .build()
+            .expect("runtime build");
+        let handle = runtime.handle();
+
+        runtime.block_on(async move {
+            let provider = Arc::new(PhasedProvider::new(1));
+            let tools = ToolRegistry::empty();
+            let agent = Agent::new(provider, tools, AgentConfig::default());
+            let session = Arc::new(Mutex::new(Session::in_memory()));
+            let mut agent_session = AgentSession::new(
+                agent,
+                Arc::clone(&session),
+                false,
+                ResolvedCompactionSettings::default(),
+            );
+
+            let started = Arc::new(Notify::new());
+            let (abort_handle, abort_signal) = AbortHandle::new();
+            let started_for_abort = Arc::clone(&started);
+            let abort_join = handle.spawn(async move {
+                started_for_abort.notified().await;
+                abort_handle.abort();
+            });
+
+            let aborted = agent_session
+                .run_text_with_abort("first".to_string(), Some(abort_signal), {
+                    let started = Arc::clone(&started);
+                    move |event| {
+                        if matches!(
+                            event,
+                            AgentEvent::MessageStart {
+                                message: Message::Assistant(_)
+                            }
+                        ) {
+                            started.notify_one();
+                        }
+                    }
+                })
+                .await
+                .expect("first run");
+            abort_join.await;
+
+            assert_eq!(aborted.stop_reason, StopReason::Aborted);
+            assert_eq!(aborted.error_message.as_deref(), Some("Aborted"));
+
+            let resumed = agent_session
+                .run_text("second".to_string(), |_| {})
+                .await
+                .expect("resumed run");
+            assert_eq!(resumed.stop_reason, StopReason::Stop);
+            assert!(resumed.error_message.is_none());
+
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let persisted = session
+                .lock(cx.cx())
+                .await
+                .expect("lock session")
+                .linear_messages();
+
+            assert_eq!(
+                persisted.len(),
+                4,
+                "unexpected message history after abort+resume: {persisted:?}"
+            );
+            assert!(matches!(persisted.first(), Some(Message::User(_))));
+            assert!(matches!(
+                persisted.get(1),
+                Some(Message::Assistant(assistant)) if assistant.stop_reason == StopReason::Aborted
+            ));
+            assert!(matches!(persisted.get(2), Some(Message::User(_))));
+            assert!(matches!(
+                persisted.get(3),
+                Some(Message::Assistant(assistant))
+                    if assistant.stop_reason == StopReason::Stop && assistant.error_message.is_none()
+            ));
+        });
+    }
+
+    #[test]
+    fn repeated_abort_then_resume_has_consistent_timeline_and_state() {
+        let runtime = RuntimeBuilder::current_thread()
+            .build()
+            .expect("runtime build");
+        let handle = runtime.handle();
+
+        runtime.block_on(async move {
+            let provider = Arc::new(PhasedProvider::new(2));
+            let tools = ToolRegistry::empty();
+            let agent = Agent::new(provider, tools, AgentConfig::default());
+            let session = Arc::new(Mutex::new(Session::in_memory()));
+            let mut agent_session = AgentSession::new(
+                agent,
+                Arc::clone(&session),
+                false,
+                ResolvedCompactionSettings::default(),
+            );
+
+            let timeline = Arc::new(StdMutex::new(Vec::<String>::new()));
+
+            for run_idx in 0..2 {
+                let started = Arc::new(Notify::new());
+                let (abort_handle, abort_signal) = AbortHandle::new();
+                let started_for_abort = Arc::clone(&started);
+                let abort_join = handle.spawn(async move {
+                    started_for_abort.notified().await;
+                    abort_handle.abort();
+                });
+
+                let run_timeline = Arc::clone(&timeline);
+                let aborted = agent_session
+                    .run_text_with_abort(format!("abort-run-{run_idx}"), Some(abort_signal), {
+                        let started = Arc::clone(&started);
+                        move |event| {
+                            if let Ok(mut events) = run_timeline.lock() {
+                                events.push(format!("run{run_idx}:{}", event_tag(&event)));
+                            }
+                            if matches!(
+                                event,
+                                AgentEvent::MessageStart {
+                                    message: Message::Assistant(_)
+                                }
+                            ) {
+                                started.notify_one();
+                            }
+                        }
+                    })
+                    .await
+                    .expect("aborted run");
+                abort_join.await;
+
+                assert_eq!(
+                    aborted.stop_reason,
+                    StopReason::Aborted,
+                    "run {run_idx} should abort cleanly"
+                );
+            }
+
+            let run_timeline = Arc::clone(&timeline);
+            let resumed = agent_session
+                .run_text("final-run".to_string(), move |event| {
+                    if let Ok(mut events) = run_timeline.lock() {
+                        events.push(format!("run2:{}", event_tag(&event)));
+                    }
+                })
+                .await
+                .expect("final resumed run");
+            assert_eq!(resumed.stop_reason, StopReason::Stop);
+            assert!(resumed.error_message.is_none());
+
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let persisted = session
+                .lock(cx.cx())
+                .await
+                .expect("lock session")
+                .linear_messages();
+
+            assert_abort_resume_message_sequence(&persisted);
+
+            let timeline = timeline
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            assert_abort_resume_timeline_boundaries(&timeline);
+        });
+    }
+
+    #[test]
+    fn abort_during_tool_execution_records_aborted_tool_result() {
+        let runtime = RuntimeBuilder::current_thread()
+            .build()
+            .expect("runtime build");
+        let handle = runtime.handle();
+
+        runtime.block_on(async move {
+            let provider = Arc::new(ToolCallProvider);
+            let tools = ToolRegistry::from_tools(vec![Box::new(HangingTool)]);
+            let agent = Agent::new(provider, tools, AgentConfig::default());
+            let session = Arc::new(Mutex::new(Session::in_memory()));
+            let mut agent_session = AgentSession::new(
+                agent,
+                Arc::clone(&session),
+                false,
+                ResolvedCompactionSettings::default(),
+            );
+
+            let tool_started = Arc::new(Notify::new());
+            let (abort_handle, abort_signal) = AbortHandle::new();
+            let tool_started_for_abort = Arc::clone(&tool_started);
+            let abort_join = handle.spawn(async move {
+                tool_started_for_abort.notified().await;
+                abort_handle.abort();
+            });
+
+            let result = agent_session
+                .run_text_with_abort("trigger tool".to_string(), Some(abort_signal), {
+                    let tool_started = Arc::clone(&tool_started);
+                    move |event| {
+                        if matches!(event, AgentEvent::ToolExecutionStart { .. }) {
+                            tool_started.notify_one();
+                        }
+                    }
+                })
+                .await
+                .expect("tool-abort run");
+            abort_join.await;
+            assert_eq!(result.stop_reason, StopReason::Aborted);
+
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let persisted = session
+                .lock(cx.cx())
+                .await
+                .expect("lock session")
+                .linear_messages();
+
+            let tool_result = persisted
+                .iter()
+                .find_map(|message| match message {
+                    Message::ToolResult(result) => Some(result),
+                    _ => None,
+                })
+                .expect("expected tool result message");
+            assert!(tool_result.is_error);
+            assert!(
+                tool_result.content.iter().any(|block| {
+                    matches!(
+                        block,
+                        ContentBlock::Text(text) if text.text.contains("Tool execution aborted")
+                    )
+                }),
+                "missing aborted tool marker in tool output: {:?}",
+                tool_result.content
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod turn_event_tests {
+    use super::*;
+    use crate::session::Session;
+    use crate::tools::{Tool, ToolOutput, ToolRegistry, ToolUpdate};
+    use asupersync::runtime::RuntimeBuilder;
+    use async_trait::async_trait;
+    use futures::Stream;
+    use serde_json::json;
+    use std::pin::Pin;
+    use std::sync::atomic::AtomicUsize;
+    // Note: Mutex from super::* is asupersync::sync::Mutex (for Session)
+    // Use std::sync::Mutex directly for synchronous event capture
+
+    fn assistant_message(text: &str) -> AssistantMessage {
+        AssistantMessage {
+            content: vec![ContentBlock::Text(TextContent::new(text))],
+            api: "test-api".to_string(),
+            provider: "test-provider".to_string(),
+            model: "test-model".to_string(),
+            usage: Usage::default(),
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            timestamp: 0,
+        }
+    }
+
+    struct SingleShotProvider;
+
+    #[async_trait]
+    #[allow(clippy::unnecessary_literal_bound)]
+    impl Provider for SingleShotProvider {
+        fn name(&self) -> &str {
+            "test-provider"
+        }
+
+        fn api(&self) -> &str {
+            "test-api"
+        }
+
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+
+        async fn stream(
+            &self,
+            _context: &Context<'_>,
+            _options: &StreamOptions,
+        ) -> crate::error::Result<
+            Pin<Box<dyn Stream<Item = crate::error::Result<StreamEvent>> + Send>>,
+        > {
+            let partial = assistant_message("");
+            let final_message = assistant_message("hello");
+            let events = vec![
+                Ok(StreamEvent::Start { partial }),
+                Ok(StreamEvent::Done {
+                    reason: StopReason::Stop,
+                    message: final_message,
+                }),
+            ];
+            Ok(Box::pin(futures::stream::iter(events)))
+        }
+    }
+
+    struct StreamSetupErrorProvider;
+
+    #[async_trait]
+    #[allow(clippy::unnecessary_literal_bound)]
+    impl Provider for StreamSetupErrorProvider {
+        fn name(&self) -> &str {
+            "test-provider"
+        }
+
+        fn api(&self) -> &str {
+            "test-api"
+        }
+
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+
+        async fn stream(
+            &self,
+            _context: &Context<'_>,
+            _options: &StreamOptions,
+        ) -> crate::error::Result<
+            Pin<Box<dyn Stream<Item = crate::error::Result<StreamEvent>> + Send>>,
+        > {
+            Err(Error::api("stream setup failed"))
+        }
+    }
+
+    #[derive(Debug)]
+    struct EchoTool;
+
+    #[async_trait]
+    #[allow(clippy::unnecessary_literal_bound)]
+    impl Tool for EchoTool {
+        fn name(&self) -> &str {
+            "echo_tool"
+        }
+
+        fn label(&self) -> &str {
+            "echo_tool"
+        }
+
+        fn description(&self) -> &str {
+            "echo test tool"
+        }
+
+        fn parameters(&self) -> serde_json::Value {
+            json!({ "type": "object" })
+        }
+
+        async fn execute(
+            &self,
+            _tool_call_id: &str,
+            _input: serde_json::Value,
+            _on_update: Option<Box<dyn Fn(ToolUpdate) + Send + Sync>>,
+        ) -> Result<ToolOutput> {
+            Ok(ToolOutput {
+                content: vec![ContentBlock::Text(TextContent::new("tool-ok"))],
+                details: None,
+                is_error: false,
+            })
+        }
+    }
+
+    #[derive(Debug)]
+    struct ToolTurnProvider {
+        calls: AtomicUsize,
+    }
+
+    impl ToolTurnProvider {
+        const fn new() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn assistant_message_with(
+            &self,
+            stop_reason: StopReason,
+            content: Vec<ContentBlock>,
+        ) -> AssistantMessage {
+            AssistantMessage {
+                content,
+                api: self.api().to_string(),
+                provider: self.name().to_string(),
+                model: self.model_id().to_string(),
+                usage: Usage::default(),
+                stop_reason,
+                error_message: None,
+                timestamp: 0,
+            }
+        }
+    }
+
+    #[async_trait]
+    #[allow(clippy::unnecessary_literal_bound)]
+    impl Provider for ToolTurnProvider {
+        fn name(&self) -> &str {
+            "test-provider"
+        }
+
+        fn api(&self) -> &str {
+            "test-api"
+        }
+
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+
+        async fn stream(
+            &self,
+            _context: &Context<'_>,
+            _options: &StreamOptions,
+        ) -> crate::error::Result<
+            Pin<Box<dyn Stream<Item = crate::error::Result<StreamEvent>> + Send>>,
+        > {
+            let call_index = self.calls.fetch_add(1, Ordering::SeqCst);
+            let partial = self.assistant_message_with(StopReason::Stop, Vec::new());
+            let done = if call_index == 0 {
+                self.assistant_message_with(
+                    StopReason::ToolUse,
+                    vec![ContentBlock::ToolCall(ToolCall {
+                        id: "tool-1".to_string(),
+                        name: "echo_tool".to_string(),
+                        arguments: json!({}),
+                        thought_signature: None,
+                    })],
+                )
+            } else {
+                self.assistant_message_with(
+                    StopReason::Stop,
+                    vec![ContentBlock::Text(TextContent::new("final"))],
+                )
+            };
+
+            Ok(Box::pin(futures::stream::iter(vec![
+                Ok(StreamEvent::Start { partial }),
+                Ok(StreamEvent::Done {
+                    reason: done.stop_reason,
+                    message: done,
+                }),
+            ])))
+        }
+    }
+
+    #[test]
+    fn turn_events_wrap_assistant_response() {
+        let runtime = RuntimeBuilder::current_thread()
+            .build()
+            .expect("runtime build");
+        let handle = runtime.handle();
+
+        let provider = Arc::new(SingleShotProvider);
+        let tools = ToolRegistry::empty();
+        let agent = Agent::new(provider, tools, AgentConfig::default());
+        let session = Arc::new(Mutex::new(Session::in_memory()));
+        let mut agent_session =
+            AgentSession::new(agent, session, false, ResolvedCompactionSettings::default());
+
+        let events: Arc<std::sync::Mutex<Vec<AgentEvent>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events_capture = Arc::clone(&events);
+
+        let join = handle.spawn(async move {
+            agent_session
+                .run_text("hello".to_string(), move |event| {
+                    events_capture
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(event);
+                })
+                .await
+                .expect("run_text")
+        });
+
+        runtime.block_on(async move {
+            let message = join.await;
+            assert_eq!(message.stop_reason, StopReason::Stop);
+
+            let events = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let turn_start_indices = events
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, event)| {
+                    matches!(event, AgentEvent::TurnStart { .. }).then_some(idx)
+                })
+                .collect::<Vec<_>>();
+            let turn_end_indices = events
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, event)| {
+                    matches!(event, AgentEvent::TurnEnd { .. }).then_some(idx)
+                })
+                .collect::<Vec<_>>();
+
+            assert_eq!(turn_start_indices.len(), 1);
+            assert_eq!(turn_end_indices.len(), 1);
+            assert!(turn_start_indices[0] < turn_end_indices[0]);
+
+            let assistant_message_end = events
+                .iter()
+                .enumerate()
+                .find_map(|(idx, event)| match event {
+                    AgentEvent::MessageEnd {
+                        message: Message::Assistant(_),
+                    } => Some(idx),
+                    _ => None,
+                })
+                .expect("assistant message end");
+
+            assert!(assistant_message_end < turn_end_indices[0]);
+
+            let (message_is_assistant, tool_results_empty) = {
+                let turn_end_event = &events[turn_end_indices[0]];
+                assert!(
+                    matches!(turn_end_event, AgentEvent::TurnEnd { .. }),
+                    "Expected TurnEnd event, got {turn_end_event:?}"
+                );
+                match turn_end_event {
+                    AgentEvent::TurnEnd {
+                        message,
+                        tool_results,
+                        ..
+                    } => (
+                        matches!(message, Message::Assistant(_)),
+                        tool_results.is_empty(),
+                    ),
+                    _ => (false, false),
+                }
+            };
+            drop(events);
+            assert!(message_is_assistant);
+            assert!(tool_results_empty);
+        });
+    }
+
+    #[test]
+    fn stream_setup_errors_still_emit_turn_end_before_agent_end() {
+        let runtime = RuntimeBuilder::current_thread()
+            .build()
+            .expect("runtime build");
+        let handle = runtime.handle();
+
+        let provider = Arc::new(StreamSetupErrorProvider);
+        let tools = ToolRegistry::empty();
+        let agent = Agent::new(provider, tools, AgentConfig::default());
+        let session = Arc::new(Mutex::new(Session::in_memory()));
+        let mut agent_session =
+            AgentSession::new(agent, session, false, ResolvedCompactionSettings::default());
+
+        let events: Arc<std::sync::Mutex<Vec<AgentEvent>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events_capture = Arc::clone(&events);
+
+        let join = handle.spawn(async move {
+            agent_session
+                .run_text("hello".to_string(), move |event| {
+                    events_capture
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(event);
+                })
+                .await
+                .expect_err("run_text should fail before streaming starts")
+        });
+
+        runtime.block_on(async move {
+            let err = join.await;
+            assert!(
+                err.to_string().contains("stream setup failed"),
+                "unexpected error: {err}"
+            );
+
+            let events = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let turn_start_idx = events
+                .iter()
+                .position(|event| matches!(event, AgentEvent::TurnStart { turn_index: 0, .. }))
+                .expect("turn start");
+            let turn_end_idx = events
+                .iter()
+                .position(|event| matches!(event, AgentEvent::TurnEnd { turn_index: 0, .. }))
+                .expect("turn end");
+            let agent_end_idx = events
+                .iter()
+                .position(|event| matches!(event, AgentEvent::AgentEnd { .. }))
+                .expect("agent end");
+
+            assert!(turn_start_idx < turn_end_idx);
+            assert!(turn_end_idx < agent_end_idx);
+
+            let assistant_message_end = events
+                .iter()
+                .position(|event| {
+                    matches!(
+                        event,
+                        AgentEvent::MessageEnd {
+                            message: Message::Assistant(_),
+                        }
+                    )
+                })
+                .expect("assistant message end");
+            assert!(assistant_message_end < turn_end_idx);
+
+            match &events[turn_end_idx] {
+                AgentEvent::TurnEnd {
+                    message,
+                    tool_results,
+                    ..
+                } => {
+                    assert!(tool_results.is_empty());
+                    match message {
+                        Message::Assistant(message) => {
+                            assert_eq!(message.stop_reason, StopReason::Error);
+                            assert_eq!(
+                                message.error_message.as_deref(),
+                                Some("API error: stream setup failed")
+                            );
+                            assert_eq!(message.api, "test-api");
+                            assert_eq!(message.provider, "test-provider");
+                            assert_eq!(message.model, "test-model");
+                        }
+                        other => panic!("expected assistant message in TurnEnd, got {other:?}"),
+                    }
+                }
+                other => panic!("expected TurnEnd event, got {other:?}"),
+            }
+
+            match &events[agent_end_idx] {
+                AgentEvent::AgentEnd { error, .. } => {
+                    assert_eq!(error.as_deref(), Some("API error: stream setup failed"));
+                }
+                other => panic!("expected AgentEnd event, got {other:?}"),
+            }
+        });
+    }
+
+    #[test]
+    fn turn_events_include_tool_execution_and_tool_result_messages() {
+        let runtime = RuntimeBuilder::current_thread()
+            .build()
+            .expect("runtime build");
+        let handle = runtime.handle();
+
+        let provider = Arc::new(ToolTurnProvider::new());
+        let tools = ToolRegistry::from_tools(vec![Box::new(EchoTool)]);
+        let agent = Agent::new(provider, tools, AgentConfig::default());
+        let session = Arc::new(Mutex::new(Session::in_memory()));
+        let mut agent_session =
+            AgentSession::new(agent, session, false, ResolvedCompactionSettings::default());
+
+        let events: Arc<std::sync::Mutex<Vec<AgentEvent>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events_capture = Arc::clone(&events);
+
+        let join = handle.spawn(async move {
+            agent_session
+                .run_text("hello".to_string(), move |event| {
+                    events_capture
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(event);
+                })
+                .await
+                .expect("run_text")
+        });
+
+        runtime.block_on(async move {
+            let message = join.await;
+            assert_eq!(message.stop_reason, StopReason::Stop);
+
+            let events = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let turn_start_count = events
+                .iter()
+                .filter(|event| matches!(event, AgentEvent::TurnStart { .. }))
+                .count();
+            let turn_end_count = events
+                .iter()
+                .filter(|event| matches!(event, AgentEvent::TurnEnd { .. }))
+                .count();
+            assert_eq!(
+                turn_start_count, 2,
+                "expected one tool turn and one final turn"
+            );
+            assert_eq!(
+                turn_end_count, 2,
+                "expected one tool turn and one final turn"
+            );
+
+            let tool_start_idx = events
+                .iter()
+                .position(|event| matches!(event, AgentEvent::ToolExecutionStart { .. }))
+                .expect("tool execution start event");
+            let tool_end_idx = events
+                .iter()
+                .position(|event| matches!(event, AgentEvent::ToolExecutionEnd { .. }))
+                .expect("tool execution end event");
+            assert!(tool_start_idx < tool_end_idx);
+
+            let first_turn_end_idx = events
+                .iter()
+                .position(|event| matches!(event, AgentEvent::TurnEnd { turn_index: 0, .. }))
+                .expect("first turn end");
+            assert!(
+                tool_end_idx < first_turn_end_idx,
+                "tool execution should complete before first turn end"
+            );
+
+            let first_turn_tool_results = events.iter().find_map(|event| match event {
+                AgentEvent::TurnEnd {
+                    turn_index,
+                    tool_results,
+                    ..
+                } if *turn_index == 0 => Some(tool_results),
+                _ => None,
+            });
+
+            let first_turn_tool_results =
+                first_turn_tool_results.expect("expected tool results for first turn");
+            assert_eq!(first_turn_tool_results.len(), 1);
+            let first_result = first_turn_tool_results.first().unwrap();
+            if let Message::ToolResult(tr) = first_result {
+                assert_eq!(tr.tool_name, "echo_tool");
+                assert!(!tr.is_error);
+            } else {
+                unreachable!("expected Message::ToolResult, got {:?}", first_result);
+            }
+            drop(events);
+        });
+    }
+}
+
+impl AgentSession {
+    pub fn new(
+        agent: Agent,
+        session: Arc<Mutex<Session>>,
+        save_enabled: bool,
+        compaction_settings: ResolvedCompactionSettings,
+    ) -> Self {
+        Self {
+            agent,
+            session,
+            save_enabled,
+            compaction_settings,
+            compaction_runtime: None,
+            runtime_handle: None,
+            compaction_worker: CompactionWorkerState::new(CompactionQuota::default()),
+            model_registry: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_runtime_handle(mut self, runtime_handle: RuntimeHandle) -> Self {
+        self.compaction_runtime = None;
+        self.runtime_handle = Some(runtime_handle);
+        self
+    }
+
+    #[must_use]
+    pub fn with_model_registry(mut self, registry: ModelRegistry) -> Self {
+        self.model_registry = Some(registry);
+        self
+    }
+
+    pub fn set_model_registry(&mut self, registry: ModelRegistry) {
+        self.model_registry = Some(registry);
+    }
+
+    pub fn set_queue_modes(&mut self, steering_mode: QueueMode, follow_up_mode: QueueMode) {
+        self.agent.set_queue_modes(steering_mode, follow_up_mode);
+    }
+
+    pub const fn set_compaction_context_window(&mut self, context_window_tokens: u32) {
+        self.compaction_settings.context_window_tokens = context_window_tokens;
+    }
+
+    pub async fn set_provider_model(&mut self, provider_id: &str, model_id: &str) -> Result<()> {
+        let already_active = {
+            let provider = self.agent.provider();
+            provider.name() == provider_id && provider.model_id() == model_id
+        };
+        let current_thinking = self
+            .agent
+            .stream_options()
+            .thinking_level
+            .unwrap_or_default();
+
+        let target_entry = self
+            .model_registry
+            .as_ref()
+            .and_then(|registry| registry.find(provider_id, model_id));
+        let next_thinking = if let Some(target_entry) = target_entry {
+            let resolved_key = self.resolve_stream_api_key_for_model(&target_entry);
+            if !already_active
+                && model_requires_configured_credential(&target_entry)
+                && resolved_key.is_none()
+            {
+                return Err(Error::auth(format!(
+                    "Missing credentials for {provider_id}/{model_id}"
+                )));
+            }
+            self.clamp_thinking_level_for_model(provider_id, model_id, current_thinking)
+        } else if already_active {
+            current_thinking
+        } else {
+            return Err(Error::validation(format!(
+                "Unable to switch provider/model to {provider_id}/{model_id}"
+            )));
+        };
+
+        if !already_active {
+            self.apply_session_model_selection(provider_id, model_id)?;
+        }
+        self.agent.stream_options_mut().thinking_level = Some(next_thinking);
+
+        {
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let mut session = self
+                .session
+                .lock(cx.cx())
+                .await
+                .map_err(|e| Error::session(e.to_string()))?;
+            let previous_model = (
+                session.header.provider.as_deref(),
+                session.header.model_id.as_deref(),
+            );
+            let previous_thinking = session
+                .header
+                .thinking_level
+                .as_deref()
+                .and_then(|value| value.parse::<crate::model::ThinkingLevel>().ok());
+            if previous_model != (Some(provider_id), Some(model_id)) {
+                session.append_model_change(provider_id.to_string(), model_id.to_string());
+            }
+            session.set_model_header(
+                Some(provider_id.to_string()),
+                Some(model_id.to_string()),
+                Some(next_thinking.to_string()),
+            );
+            if previous_thinking != Some(next_thinking) {
+                session.append_thinking_level_change(next_thinking.to_string());
+            }
+        }
+
+        self.persist_session().await
+    }
+
+    pub(crate) fn clamp_thinking_level_for_model(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        level: crate::model::ThinkingLevel,
+    ) -> crate::model::ThinkingLevel {
+        self.model_registry
+            .as_ref()
+            .and_then(|registry| registry.find(provider_id, model_id))
+            .map_or(level, |entry| entry.clamp_thinking_level(level))
+    }
+
+    fn resolve_stream_api_key_for_model(&self, entry: &ModelEntry) -> Option<String> {
+        let normalize = |key_opt: Option<String>| {
+            key_opt.and_then(|key| {
+                let trimmed = key.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            })
+        };
+
+        let current_provider_matches = self
+            .agent
+            .provider()
+            .name()
+            .eq_ignore_ascii_case(&entry.model.provider);
+
+        current_provider_matches
+            .then(|| normalize(self.agent.stream_options().api_key.clone()))
+            .flatten()
+            .or_else(|| {
+                provider_auth_env_keys(&entry.model.provider)
+                    .into_iter()
+                    .find_map(|env_var| normalize(std::env::var(env_var).ok()))
+            })
+            .or_else(|| normalize(entry.api_key.clone()))
+    }
+
+    pub(crate) async fn sync_runtime_selection_from_session_header(&mut self) -> Result<()> {
+        let session_state = {
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = self
+                .session
+                .lock(cx.cx())
+                .await
+                .map_err(|e| Error::session(e.to_string()))?;
+            (
+                session.header.provider.clone(),
+                session.header.model_id.clone(),
+                session.header.thinking_level.clone(),
+            )
+        };
+
+        let (session_provider, session_model, session_thinking) = session_state;
+        let current_thinking = self
+            .agent
+            .stream_options()
+            .thinking_level
+            .unwrap_or_default();
+
+        if let (Some(provider_id), Some(model_id)) =
+            (session_provider.as_deref(), session_model.as_deref())
+        {
+            self.apply_session_model_selection(provider_id, model_id)?;
+        }
+
+        let parsed_session_thinking = session_thinking.as_deref().and_then(|raw| {
+            raw.parse::<crate::model::ThinkingLevel>().map_or_else(
+                |_| {
+                    tracing::warn!("Ignoring invalid session thinking level: {raw}");
+                    None
+                },
+                Some,
+            )
+        });
+        let requested = parsed_session_thinking.unwrap_or(current_thinking);
+
+        let effective = if let (Some(provider_id), Some(model_id)) =
+            (session_provider.as_deref(), session_model.as_deref())
+        {
+            self.clamp_thinking_level_for_model(provider_id, model_id, requested)
+        } else {
+            requested
+        };
+
+        self.agent.stream_options_mut().thinking_level = Some(effective);
+
+        let thinking_changed = effective != current_thinking;
+        let persist_needed = if session_thinking.is_some() {
+            parsed_session_thinking != Some(effective)
+        } else {
+            thinking_changed
+        };
+        if !persist_needed {
+            return Ok(());
+        }
+
+        {
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let mut session = self
+                .session
+                .lock(cx.cx())
+                .await
+                .map_err(|e| Error::session(e.to_string()))?;
+            let previous_thinking = session
+                .header
+                .thinking_level
+                .as_deref()
+                .and_then(|value| value.parse::<crate::model::ThinkingLevel>().ok());
+            session.set_model_header(None, None, Some(effective.to_string()));
+            if thinking_changed && previous_thinking != Some(effective) {
+                session.append_thinking_level_change(effective.to_string());
+            }
+        }
+
+        self.persist_session().await
+    }
+
+    fn apply_session_model_selection(&mut self, provider_id: &str, model_id: &str) -> Result<()> {
+        if self.agent.provider().name() == provider_id
+            && self.agent.provider().model_id() == model_id
+        {
+            return Ok(());
+        }
+
+        let Some(registry) = &self.model_registry else {
+            return Err(Error::validation(format!(
+                "Unable to switch provider/model to {provider_id}/{model_id}"
+            )));
+        };
+
+        let Some(entry) = registry.find(provider_id, model_id) else {
+            return Err(Error::validation(format!(
+                "Unable to switch provider/model to {provider_id}/{model_id}"
+            )));
+        };
+
+        let resolved_key = self.resolve_stream_api_key_for_model(&entry);
+        if model_requires_configured_credential(&entry) && resolved_key.is_none() {
+            return Err(Error::auth(format!(
+                "Missing credentials for {provider_id}/{model_id}"
+            )));
+        }
+
+        match crate::providers::create_provider(&entry) {
+            Ok(provider) => {
+                tracing::info!("Updating agent provider to {provider_id}/{model_id}");
+                self.agent.set_provider(provider);
+
+                let stream_options = self.agent.stream_options_mut();
+                stream_options.api_key = resolved_key; // ubs:ignore - not a hardcoded secret
+                stream_options.headers.clone_from(&entry.headers);
+                Ok(())
+            }
+            Err(e) => Err(Error::validation(format!(
+                "Unable to switch provider/model to {provider_id}/{model_id}: {e}"
+            ))),
+        }
+    }
+
+    pub const fn save_enabled(&self) -> bool {
+        self.save_enabled
+    }
+
+    /// Force-run compaction synchronously (used by `/compact` slash command).
+    pub async fn compact_now(
+        &mut self,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<()> {
+        self.compact_synchronous(Arc::new(on_event)).await
+    }
+
+    /// Two-phase non-blocking compaction.
+    ///
+    /// **Phase 1** — apply a completed background compaction result (if any).
+    /// **Phase 2** — if quotas allow and the session needs compaction, start a
+    /// new background compaction task.
+    async fn maybe_compact(&mut self, on_event: AgentEventHandler) -> Result<()> {
+        if !self.compaction_settings.enabled {
+            return Ok(());
+        }
+
+        // Phase 1: apply completed background result.
+        if let Some(outcome) = self.compaction_worker.try_recv().await {
+            match outcome {
+                Ok(result) => {
+                    self.apply_compaction_result(result, Arc::clone(&on_event))
+                        .await?;
+                }
+                Err(e) => {
+                    on_event(AgentEvent::AutoCompactionEnd {
+                        result: None,
+                        aborted: false,
+                        will_retry: false,
+                        error_message: Some(e.to_string()),
+                    });
+                }
+            }
+        }
+
+        // Phase 2: start new background compaction if quotas allow.
+        if !self.compaction_worker.can_start() {
+            return Ok(());
+        }
+
+        let preparation = {
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = self
+                .session
+                .lock(cx.cx())
+                .await
+                .map_err(|e| Error::session(e.to_string()))?;
+            let entries = session
+                .linear_entries()
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>();
+            compaction::prepare_compaction(&entries, self.compaction_settings.clone())
+        };
+
+        if let Some(prep) = preparation {
+            on_event(AgentEvent::AutoCompactionStart {
+                reason: "threshold".to_string(),
+            });
+
+            let provider = self.agent.provider();
+            let api_key = self // ubs:ignore
+                .agent
+                .stream_options()
+                .api_key
+                .clone()
+                .unwrap_or_default();
+
+            let runtime_handle = match self.compaction_runtime_handle() {
+                Ok(runtime_handle) => runtime_handle,
+                Err(e) => {
+                    on_event(AgentEvent::AutoCompactionEnd {
+                        result: None,
+                        aborted: false,
+                        will_retry: false,
+                        error_message: Some(e.to_string()),
+                    });
+                    return Ok(());
+                }
+            };
+
+            self.compaction_worker
+                .start(&runtime_handle, prep, provider, api_key, None);
+        }
+
+        Ok(())
+    }
+
+    fn compaction_runtime_handle(&mut self) -> Result<RuntimeHandle> {
+        if let Some(runtime_handle) = self.runtime_handle.clone() {
+            return Ok(runtime_handle);
+        }
+
+        let runtime = RuntimeBuilder::new().build().map_err(|e| {
+            Error::session(format!("Background compaction runtime init failed: {e}"))
+        })?;
+        let runtime_handle = runtime.handle();
+        self.compaction_runtime = Some(runtime);
+        self.runtime_handle = Some(runtime_handle.clone());
+        Ok(runtime_handle)
+    }
+
+    /// Apply a completed compaction result to the session.
+    async fn apply_compaction_result(
+        &self,
+        result: compaction::CompactionResult,
+        on_event: AgentEventHandler,
+    ) -> Result<()> {
+        let cx = crate::agent_cx::AgentCx::for_request();
+        let mut session = self
+            .session
+            .lock(cx.cx())
+            .await
+            .map_err(|e| Error::session(e.to_string()))?;
+
+        let details = compaction::compaction_details_to_value(&result.details).ok();
+        let result_value = details.clone();
+
+        session.append_compaction(
+            result.summary,
+            result.first_kept_entry_id,
+            result.tokens_before,
+            details,
+            None, // from_hook
+        );
+
+        if self.save_enabled {
+            session
+                .flush_autosave(AutosaveFlushTrigger::Periodic)
+                .await?;
+        }
+
+        on_event(AgentEvent::AutoCompactionEnd {
+            result: result_value,
+            aborted: false,
+            will_retry: false,
+            error_message: None,
+        });
+
+        Ok(())
+    }
+
+    /// Run compaction synchronously (inline), blocking until completion.
+    async fn compact_synchronous(&self, on_event: AgentEventHandler) -> Result<()> {
+        if !self.compaction_settings.enabled {
+            return Ok(());
+        }
+
+        let preparation = {
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = self
+                .session
+                .lock(cx.cx())
+                .await
+                .map_err(|e| Error::session(e.to_string()))?;
+            let entries = session
+                .linear_entries()
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>();
+            compaction::prepare_compaction(&entries, self.compaction_settings.clone())
+        };
+
+        if let Some(prep) = preparation {
+            on_event(AgentEvent::AutoCompactionStart {
+                reason: "threshold".to_string(),
+            });
+            let provider = self.agent.provider();
+            let api_key = self // ubs:ignore
+                .agent
+                .stream_options()
+                .api_key
+                .clone()
+                .unwrap_or_default();
+
+            let compaction_result = compaction::compact(prep, provider, &api_key, None).await;
+            match compaction_result {
+                Ok(result) => {
+                    self.apply_compaction_result(result, Arc::clone(&on_event))
+                        .await?;
+                }
+                Err(e) => {
+                    on_event(AgentEvent::AutoCompactionEnd {
+                        result: None,
+                        aborted: false,
+                        will_retry: false,
+                        error_message: Some(e.to_string()),
+                    });
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn save_and_index(&mut self) -> Result<()> {
+        if self.save_enabled {
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let mut session = self
+                .session
+                .lock(cx.cx())
+                .await
+                .map_err(|e| Error::session(e.to_string()))?;
+            session
+                .flush_autosave(AutosaveFlushTrigger::Periodic)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn persist_session(&mut self) -> Result<()> {
+        if !self.save_enabled {
+            return Ok(());
+        }
+        let cx = crate::agent_cx::AgentCx::for_request();
+        let mut session = self
+            .session
+            .lock(cx.cx())
+            .await
+            .map_err(|e| Error::session(e.to_string()))?;
+        session
+            .flush_autosave(AutosaveFlushTrigger::Periodic)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn run_text(
+        &mut self,
+        input: String,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        self.run_text_with_abort(input, None, on_event).await
+    }
+
+    pub async fn run_text_with_abort(
+        &mut self,
+        input: String,
+        abort: Option<AbortSignal>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        self.run_agent_with_text(input, abort, on_event).await
+    }
+
+    pub async fn run_with_content(
+        &mut self,
+        content: Vec<ContentBlock>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        self.run_with_content_with_abort(content, None, on_event)
+            .await
+    }
+
+    pub async fn run_with_content_with_abort(
+        &mut self,
+        content: Vec<ContentBlock>,
+        abort: Option<AbortSignal>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        self.run_agent_with_content(content, abort, on_event).await
+    }
+
+    pub async fn revert_last_user_message(&mut self) -> Result<bool> {
+        let cx = crate::agent_cx::AgentCx::for_request();
+        let mut session = self
+            .session
+            .lock(cx.cx())
+            .await
+            .map_err(|e| Error::session(e.to_string()))?;
+
+        let reverted = session.revert_last_user_message();
+        if reverted {
+            let messages = session.linear_messages();
+            self.agent.replace_messages(messages);
+        }
+        Ok(reverted)
+    }
+
+    pub(crate) async fn run_agent_with_text(
+        &mut self,
+        input: String,
+        abort: Option<AbortSignal>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        let on_event: AgentEventHandler = Arc::new(on_event);
+        self.sync_runtime_selection_from_session_header().await?;
+
+        self.maybe_compact(Arc::clone(&on_event)).await?;
+        let history = {
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = self
+                .session
+                .lock(cx.cx())
+                .await
+                .map_err(|e| Error::session(e.to_string()))?;
+            session.linear_messages()
+        };
+        self.agent.replace_messages(history);
+
+        let start_len = self.agent.messages().len();
+
+        // Create and persist user message immediately to avoid data loss on API errors
+        let user_message = Message::User(UserMessage {
+            content: UserContent::Text(input),
+            timestamp: Utc::now().timestamp_millis(),
+        });
+
+        {
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let mut session = self
+                .session
+                .lock(cx.cx())
+                .await
+                .map_err(|e| Error::session(e.to_string()))?;
+            session.append_model_message(user_message.clone());
+            if self.save_enabled {
+                session.flush_autosave(AutosaveFlushTrigger::Manual).await?;
+            }
+        }
+
+        let on_event_for_run = Arc::clone(&on_event);
+        let result = self
+            .agent
+            .run_with_message_with_abort(user_message, abort, move |event| {
+                on_event_for_run(event);
+            })
+            .await;
+
+        // Persist any NEW messages (assistant/tools) generated before the agent stopped,
+        // even if it stopped due to an error, skipping the user message we already saved.
+        let persist_result = self.persist_new_messages(start_len + 1).await;
+
+        let result = result?;
+        persist_result?;
+        Ok(result)
+    }
+
+    pub(crate) async fn run_agent_with_content(
+        &mut self,
+        content: Vec<ContentBlock>,
+        abort: Option<AbortSignal>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Result<AssistantMessage> {
+        let on_event: AgentEventHandler = Arc::new(on_event);
+        self.sync_runtime_selection_from_session_header().await?;
+
+        self.maybe_compact(Arc::clone(&on_event)).await?;
+        let history = {
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = self
+                .session
+                .lock(cx.cx())
+                .await
+                .map_err(|e| Error::session(e.to_string()))?;
+            session.linear_messages()
+        };
+        self.agent.replace_messages(history);
+
+        let start_len = self.agent.messages().len();
+
+        // Create and persist user message immediately to avoid data loss on API errors
+        let user_message = Message::User(UserMessage {
+            content: UserContent::Blocks(content),
+            timestamp: Utc::now().timestamp_millis(),
+        });
+
+        {
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let mut session = self
+                .session
+                .lock(cx.cx())
+                .await
+                .map_err(|e| Error::session(e.to_string()))?;
+            session.append_model_message(user_message.clone());
+            if self.save_enabled {
+                session.flush_autosave(AutosaveFlushTrigger::Manual).await?;
+            }
+        }
+
+        let on_event_for_run = Arc::clone(&on_event);
+        let result = self
+            .agent
+            .run_with_message_with_abort(user_message, abort, move |event| {
+                on_event_for_run(event);
+            })
+            .await;
+
+        // Persist any NEW messages (assistant/tools) generated before the agent stopped,
+        // even if it stopped due to an error, skipping the user message we already saved.
+        let persist_result = self.persist_new_messages(start_len + 1).await;
+
+        let result = result?;
+        persist_result?;
+        Ok(result)
+    }
+
+    async fn persist_new_messages(&self, start_len: usize) -> Result<()> {
+        let new_messages = self.agent.messages()[start_len..].to_vec();
+        {
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let mut session = self
+                .session
+                .lock(cx.cx())
+                .await
+                .map_err(|e| Error::session(e.to_string()))?;
+            for message in new_messages {
+                session.append_model_message(message);
+            }
+            if self.save_enabled {
+                session
+                    .flush_autosave(AutosaveFlushTrigger::Periodic)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+// ============================================================================
+// Helper Functions
+// ============================================================================
+
+const BLOCK_IMAGES_PLACEHOLDER: &str = "Image reading is disabled.";
+
+#[derive(Debug, Default, Clone, Copy)]
+struct ImageFilterStats {
+    removed_images: usize,
+    affected_messages: usize,
+}
+
+fn filter_images_for_provider(messages: &mut [Message]) -> ImageFilterStats {
+    let mut stats = ImageFilterStats::default();
+    for message in messages {
+        let removed = filter_images_from_message(message);
+        if removed > 0 {
+            stats.removed_images += removed;
+            stats.affected_messages += 1;
+        }
+    }
+    stats
+}
+
+fn filter_images_from_message(message: &mut Message) -> usize {
+    match message {
+        Message::User(user) => match &mut user.content {
+            UserContent::Text(_) => 0,
+            UserContent::Blocks(blocks) => filter_image_blocks(blocks),
+        },
+        Message::Assistant(assistant) => {
+            let assistant = Arc::make_mut(assistant);
+            filter_image_blocks(&mut assistant.content)
+        }
+        Message::ToolResult(tool_result) => {
+            filter_image_blocks(&mut Arc::make_mut(tool_result).content)
+        }
+        Message::Custom(_) => 0,
+    }
+}
+
+fn filter_image_blocks(blocks: &mut Vec<ContentBlock>) -> usize {
+    let mut removed = 0usize;
+    let mut filtered = Vec::with_capacity(blocks.len());
+
+    for block in blocks.drain(..) {
+        match block {
+            ContentBlock::Image(_) => {
+                removed += 1;
+                let previous_is_placeholder =
+                    filtered
+                        .last()
+                        .is_some_and(|prev| matches!(prev, ContentBlock::Text(TextContent { text, .. }) if text == BLOCK_IMAGES_PLACEHOLDER));
+                if !previous_is_placeholder {
+                    filtered.push(ContentBlock::Text(TextContent::new(
+                        BLOCK_IMAGES_PLACEHOLDER,
+                    )));
+                }
+            }
+            other => filtered.push(other),
+        }
+    }
+
+    *blocks = filtered;
+    removed
+}
+
+/// Extract tool calls from content blocks.
+fn extract_tool_calls(content: &[ContentBlock]) -> Vec<ToolCall> {
+    content
+        .iter()
+        .filter_map(|block| {
+            if let ContentBlock::ToolCall(tc) = block {
+                Some(tc.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ImageContent;
+    use crate::provider::{InputType, Model, ModelCost};
+    use async_trait::async_trait;
+    use futures::Stream;
+    use std::collections::HashMap;
+    use std::pin::Pin;
+
+    fn user_message(text: &str) -> Message {
+        Message::User(UserMessage {
+            content: UserContent::Text(text.to_string()),
+            timestamp: 0,
+        })
+    }
+
+    fn assert_user_text(message: &Message, expected: &str) {
+        assert!(
+            matches!(
+                message,
+                Message::User(UserMessage {
+                    content: UserContent::Text(_),
+                    ..
+                })
+            ),
+            "expected user text message, got {message:?}"
+        );
+        if let Message::User(UserMessage {
+            content: UserContent::Text(text),
+            ..
+        }) = message
+        {
+            assert_eq!(text, expected);
+        }
+    }
+
+    fn sample_image_block() -> ContentBlock {
+        ContentBlock::Image(ImageContent {
+            data: "aGVsbG8=".to_string(),
+            mime_type: "image/png".to_string(),
+        })
+    }
+
+    fn image_count_in_message(message: &Message) -> usize {
+        let count_images = |blocks: &[ContentBlock]| {
+            blocks
+                .iter()
+                .filter(|block| matches!(block, ContentBlock::Image(_)))
+                .count()
+        };
+        match message {
+            Message::User(UserMessage {
+                content: UserContent::Blocks(blocks),
+                ..
+            }) => count_images(blocks),
+            Message::Assistant(msg) => count_images(&msg.content),
+            Message::ToolResult(tool_result) => count_images(&tool_result.content),
+            Message::User(UserMessage {
+                content: UserContent::Text(_),
+                ..
+            })
+            | Message::Custom(_) => 0,
+        }
+    }
+
+    fn test_model_entry(
+        provider: &str,
+        model_id: &str,
+        api_key: Option<&str>,
+        auth_header: bool,
+        reasoning: bool,
+    ) -> ModelEntry {
+        ModelEntry {
+            model: Model {
+                id: model_id.to_string(),
+                name: model_id.to_string(),
+                api: "openai-completions".to_string(),
+                provider: provider.to_string(),
+                base_url: "https://example.invalid/v1".to_string(),
+                reasoning,
+                input: vec![InputType::Text],
+                cost: ModelCost {
+                    input: 0.0,
+                    output: 0.0,
+                    cache_read: 0.0,
+                    cache_write: 0.0,
+                },
+                context_window: 128_000,
+                max_tokens: 8_192,
+                headers: HashMap::new(),
+            },
+            api_key: api_key.map(ToString::to_string),
+            headers: HashMap::new(),
+            auth_header,
+            compat: None,
+        }
+    }
+
+    #[derive(Debug)]
+    struct SilentProvider;
+
+    #[async_trait]
+    #[allow(clippy::unnecessary_literal_bound)]
+    impl Provider for SilentProvider {
+        fn name(&self) -> &str {
+            "silent-provider"
+        }
+
+        fn api(&self) -> &str {
+            "test-api"
+        }
+
+        fn model_id(&self) -> &str {
+            "test-model"
+        }
+
+        async fn stream(
+            &self,
+            _context: &Context<'_>,
+            _options: &StreamOptions,
+        ) -> crate::error::Result<
+            Pin<Box<dyn Stream<Item = crate::error::Result<StreamEvent>> + Send>>,
+        > {
+            Ok(Box::pin(futures::stream::empty()))
+        }
+    }
+
+    #[test]
+    fn test_extract_tool_calls() {
+        let content = vec![
+            ContentBlock::Text(TextContent::new("Hello")),
+            ContentBlock::ToolCall(ToolCall {
+                id: "tc1".to_string(),
+                name: "read".to_string(),
+                arguments: serde_json::json!({"path": "file.txt"}),
+                thought_signature: None,
+            }),
+            ContentBlock::Text(TextContent::new("World")),
+            ContentBlock::ToolCall(ToolCall {
+                id: "tc2".to_string(),
+                name: "bash".to_string(),
+                arguments: serde_json::json!({"command": "ls"}),
+                thought_signature: None,
+            }),
+        ];
+
+        let tool_calls = extract_tool_calls(&content);
+        assert_eq!(tool_calls.len(), 2);
+        assert_eq!(tool_calls[0].name, "read");
+        assert_eq!(tool_calls[1].name, "bash");
+    }
+
+    #[test]
+    fn test_agent_config_default() {
+        let config = AgentConfig::default();
+        assert_eq!(config.max_tool_iterations, 50);
+        assert!(config.system_prompt.is_none());
+        assert!(!config.block_images);
+    }
+
+    #[test]
+    fn filter_image_blocks_replaces_images_with_deduped_placeholder_text() {
+        let mut blocks = vec![
+            sample_image_block(),
+            sample_image_block(),
+            ContentBlock::Text(TextContent::new("tail")),
+            sample_image_block(),
+        ];
+
+        let removed = filter_image_blocks(&mut blocks);
+
+        assert_eq!(removed, 3);
+        assert!(
+            !blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Image(_)))
+        );
+        assert!(matches!(
+            blocks.first(),
+            Some(ContentBlock::Text(TextContent { text, .. })) if text == BLOCK_IMAGES_PLACEHOLDER
+        ));
+        assert!(matches!(
+            blocks.get(1),
+            Some(ContentBlock::Text(TextContent { text, .. })) if text == "tail"
+        ));
+        assert!(matches!(
+            blocks.get(2),
+            Some(ContentBlock::Text(TextContent { text, .. })) if text == BLOCK_IMAGES_PLACEHOLDER
+        ));
+    }
+
+    #[test]
+    fn filter_images_for_provider_filters_images_from_all_block_message_types() {
+        let mut messages = vec![
+            Message::User(UserMessage {
+                content: UserContent::Blocks(vec![
+                    ContentBlock::Text(TextContent::new("hello")),
+                    sample_image_block(),
+                ]),
+                timestamp: 0,
+            }),
+            Message::Assistant(Arc::new(AssistantMessage {
+                content: vec![sample_image_block()],
+                api: "test".to_string(),
+                provider: "test".to_string(),
+                model: "test".to_string(),
+                usage: Usage::default(),
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                timestamp: 0,
+            })),
+            Message::tool_result(ToolResultMessage {
+                tool_call_id: "tc1".to_string(),
+                tool_name: "read".to_string(),
+                content: vec![
+                    sample_image_block(),
+                    ContentBlock::Text(TextContent::new("ok")),
+                ],
+                details: None,
+                is_error: false,
+                timestamp: 0,
+            }),
+        ];
+
+        let stats = filter_images_for_provider(&mut messages);
+
+        assert_eq!(stats.removed_images, 3);
+        assert_eq!(stats.affected_messages, 3);
+        assert_eq!(
+            messages.iter().map(image_count_in_message).sum::<usize>(),
+            0,
+            "no images should remain in provider-bound context"
+        );
+    }
+
+    #[test]
+    fn build_context_strips_images_when_block_images_enabled() {
+        let mut agent = Agent::new(
+            Arc::new(SilentProvider),
+            ToolRegistry::empty(),
+            AgentConfig {
+                system_prompt: None,
+                max_tool_iterations: 50,
+                stream_options: StreamOptions::default(),
+                block_images: true,
+            },
+        );
+        agent.add_message(Message::User(UserMessage {
+            content: UserContent::Blocks(vec![sample_image_block()]),
+            timestamp: 0,
+        }));
+
+        let context = agent.build_context();
+        assert_eq!(context.messages.len(), 1);
+        assert_eq!(image_count_in_message(&context.messages[0]), 0);
+        assert!(matches!(
+            &context.messages[0],
+            Message::User(UserMessage {
+                content: UserContent::Blocks(blocks),
+                ..
+            }) if blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Text(TextContent { text, .. }) if text == BLOCK_IMAGES_PLACEHOLDER))
+        ));
+    }
+
+    #[test]
+    fn build_context_keeps_images_when_block_images_disabled() {
+        let mut agent = Agent::new(
+            Arc::new(SilentProvider),
+            ToolRegistry::empty(),
+            AgentConfig {
+                system_prompt: None,
+                max_tool_iterations: 50,
+                stream_options: StreamOptions::default(),
+                block_images: false,
+            },
+        );
+        agent.add_message(Message::User(UserMessage {
+            content: UserContent::Blocks(vec![sample_image_block()]),
+            timestamp: 0,
+        }));
+
+        let context = agent.build_context();
+        assert_eq!(context.messages.len(), 1);
+        assert_eq!(image_count_in_message(&context.messages[0]), 1);
+    }
+
+    #[test]
+    fn auto_compaction_start_serializes_with_gateway_compatible_type_tag() {
+        let event = AgentEvent::AutoCompactionStart {
+            reason: "threshold".to_string(),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_compaction_start");
+        assert_eq!(json["reason"], "threshold");
+    }
+
+    #[test]
+    fn auto_compaction_end_serializes_with_gateway_compatible_fields() {
+        let event = AgentEvent::AutoCompactionEnd {
+            result: Some(serde_json::json!({"tokens_before": 5000, "tokens_after": 2000})),
+            aborted: false,
+            will_retry: false,
+            error_message: None,
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_compaction_end");
+        assert_eq!(json["aborted"], false);
+        assert_eq!(json["willRetry"], false);
+        assert!(json.get("errorMessage").is_none()); // skipped when None
+        assert!(json["result"].is_object());
+    }
+
+    #[test]
+    fn auto_compaction_end_includes_error_message_when_present() {
+        let event = AgentEvent::AutoCompactionEnd {
+            result: None,
+            aborted: true,
+            will_retry: false,
+            error_message: Some("Compaction failed".to_string()),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_compaction_end");
+        assert_eq!(json["aborted"], true);
+        assert_eq!(json["errorMessage"], "Compaction failed");
+    }
+
+    #[test]
+    fn auto_retry_start_serializes_with_camel_case_fields() {
+        let event = AgentEvent::AutoRetryStart {
+            attempt: 1,
+            max_attempts: 3,
+            delay_ms: 2000,
+            error_message: "Rate limited".to_string(),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_retry_start");
+        assert_eq!(json["attempt"], 1);
+        assert_eq!(json["maxAttempts"], 3);
+        assert_eq!(json["delayMs"], 2000);
+        assert_eq!(json["errorMessage"], "Rate limited");
+    }
+
+    #[test]
+    fn auto_retry_end_serializes_success_and_omits_null_final_error() {
+        let event = AgentEvent::AutoRetryEnd {
+            success: true,
+            attempt: 2,
+            final_error: None,
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_retry_end");
+        assert_eq!(json["success"], true);
+        assert_eq!(json["attempt"], 2);
+        assert!(json.get("finalError").is_none());
+    }
+
+    #[test]
+    fn auto_retry_end_includes_final_error_on_failure() {
+        let event = AgentEvent::AutoRetryEnd {
+            success: false,
+            attempt: 3,
+            final_error: Some("Max retries exceeded".to_string()),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_retry_end");
+        assert_eq!(json["success"], false);
+        assert_eq!(json["attempt"], 3);
+        assert_eq!(json["finalError"], "Max retries exceeded");
+    }
+
+    #[test]
+    fn message_queue_push_increments_seq_and_counts_both_queues() {
+        let mut queue = MessageQueue::new(QueueMode::OneAtATime, QueueMode::OneAtATime);
+        assert_eq!(queue.pending_count(), 0);
+
+        assert_eq!(queue.push_steering(user_message("s1")), 0);
+        assert_eq!(queue.push_follow_up(user_message("f1")), 1);
+        assert_eq!(queue.push_steering(user_message("s2")), 2);
+
+        assert_eq!(queue.pending_count(), 3);
+    }
+
+    #[test]
+    fn message_queue_pop_steering_one_at_a_time_preserves_order() {
+        let mut queue = MessageQueue::new(QueueMode::OneAtATime, QueueMode::OneAtATime);
+        queue.push_steering(user_message("s1"));
+        queue.push_steering(user_message("s2"));
+
+        let first = queue.pop_steering();
+        assert_eq!(first.len(), 1);
+        assert_user_text(&first[0], "s1");
+        assert_eq!(queue.pending_count(), 1);
+
+        let second = queue.pop_steering();
+        assert_eq!(second.len(), 1);
+        assert_user_text(&second[0], "s2");
+        assert_eq!(queue.pending_count(), 0);
+
+        let empty = queue.pop_steering();
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn message_queue_pop_respects_queue_modes_per_kind() {
+        let mut queue = MessageQueue::new(QueueMode::All, QueueMode::OneAtATime);
+        queue.push_steering(user_message("s1"));
+        queue.push_steering(user_message("s2"));
+        queue.push_follow_up(user_message("f1"));
+        queue.push_follow_up(user_message("f2"));
+
+        let steering = queue.pop_steering();
+        assert_eq!(steering.len(), 2);
+        assert_user_text(&steering[0], "s1");
+        assert_user_text(&steering[1], "s2");
+        assert_eq!(queue.pending_count(), 2);
+
+        let follow_up = queue.pop_follow_up();
+        assert_eq!(follow_up.len(), 1);
+        assert_user_text(&follow_up[0], "f1");
+        assert_eq!(queue.pending_count(), 1);
+
+        let follow_up = queue.pop_follow_up();
+        assert_eq!(follow_up.len(), 1);
+        assert_user_text(&follow_up[0], "f2");
+        assert_eq!(queue.pending_count(), 0);
+    }
+
+    #[test]
+    fn message_queue_set_modes_applies_to_existing_messages() {
+        let mut queue = MessageQueue::new(QueueMode::OneAtATime, QueueMode::OneAtATime);
+        queue.push_steering(user_message("s1"));
+        queue.push_steering(user_message("s2"));
+
+        let first = queue.pop_steering();
+        assert_eq!(first.len(), 1);
+        assert_user_text(&first[0], "s1");
+
+        queue.set_modes(QueueMode::All, QueueMode::OneAtATime);
+        let remaining = queue.pop_steering();
+        assert_eq!(remaining.len(), 1);
+        assert_user_text(&remaining[0], "s2");
+    }
+
+    fn build_switch_test_session() -> AgentSession {
+        let registry = ModelRegistry::load(None);
+        let current_entry = registry
+            .find("openai", "gpt-5.4")
+            .expect("openai model in registry");
+        let provider =
+            crate::providers::create_provider(&current_entry).expect("create openai provider");
+        let tools = ToolRegistry::empty();
+        let mut stream_options = StreamOptions {
+            api_key: Some("stale-key".to_string()),
+            ..Default::default()
+        };
+        let _ = stream_options
+            .headers
+            .insert("x-stale-header".to_string(), "stale-value".to_string());
+        let agent = Agent::new(
+            provider,
+            tools,
+            AgentConfig {
+                system_prompt: None,
+                max_tool_iterations: 50,
+                stream_options,
+                block_images: false,
+            },
+        );
+
+        let mut session = Session::in_memory();
+        session.header.provider = Some("openai".to_string());
+        session.header.model_id = Some("gpt-5.4".to_string());
+
+        let mut agent_session = AgentSession::new(
+            agent,
+            Arc::new(Mutex::new(session)),
+            false,
+            ResolvedCompactionSettings::default(),
+        );
+        agent_session.set_model_registry(registry);
+        agent_session
+    }
+
+    #[test]
+    fn compaction_runtime_handle_creates_fallback_runtime() {
+        let mut agent_session = build_switch_test_session();
+
+        assert!(agent_session.compaction_runtime.is_none());
+        assert!(agent_session.runtime_handle.is_none());
+
+        let runtime_handle = agent_session
+            .compaction_runtime_handle()
+            .expect("create fallback compaction runtime");
+        let join = runtime_handle.spawn(async { 7_u8 });
+        assert_eq!(futures::executor::block_on(join), 7);
+
+        assert!(agent_session.compaction_runtime.is_some());
+        assert!(agent_session.runtime_handle.is_some());
+    }
+
+    #[test]
+    fn apply_session_model_selection_updates_stream_credentials_and_headers() {
+        let mut agent_session = build_switch_test_session();
+        let mut registry = ModelRegistry::load(None);
+        registry.merge_entries(vec![test_model_entry(
+            "acme",
+            "acme-switch",
+            Some("acme-key"),
+            true,
+            true,
+        )]);
+        agent_session.set_model_registry(registry);
+        agent_session
+            .apply_session_model_selection("acme", "acme-switch")
+            .expect("switch should update stream options");
+
+        assert_eq!(agent_session.agent.provider().name(), "acme");
+        assert_eq!(agent_session.agent.provider().model_id(), "acme-switch");
+        assert_eq!(
+            agent_session.agent.stream_options().api_key.as_deref(),
+            Some("acme-key")
+        );
+        assert!(
+            agent_session.agent.stream_options().headers.is_empty(),
+            "stream headers should be refreshed from selected model entry"
+        );
+    }
+
+    #[test]
+    fn apply_session_model_selection_clears_stale_key_for_keyless_target() {
+        let mut registry = ModelRegistry::load(None);
+        registry.merge_entries(vec![ModelEntry {
+            model: Model {
+                id: "local-model".to_string(),
+                name: "Local Model".to_string(),
+                api: "openai-completions".to_string(),
+                provider: "acme-local".to_string(),
+                base_url: "https://example.invalid/v1".to_string(),
+                reasoning: true,
+                input: vec![InputType::Text],
+                cost: ModelCost {
+                    input: 0.0,
+                    output: 0.0,
+                    cache_read: 0.0,
+                    cache_write: 0.0,
+                },
+                context_window: 128_000,
+                max_tokens: 8_192,
+                headers: HashMap::new(),
+            },
+            api_key: None,
+            headers: HashMap::new(),
+            auth_header: false,
+            compat: None,
+        }]);
+
+        let mut agent_session = build_switch_test_session();
+        agent_session.set_model_registry(registry);
+        agent_session
+            .apply_session_model_selection("acme-local", "local-model")
+            .expect("keyless local model should still activate");
+
+        assert_eq!(agent_session.agent.provider().name(), "acme-local");
+        assert_eq!(
+            agent_session.agent.stream_options().api_key,
+            None,
+            "stale key must be cleared when target model has no configured key"
+        );
+    }
+
+    #[test]
+    fn apply_session_model_selection_treats_blank_model_key_as_missing_credential() {
+        let mut registry = ModelRegistry::load(None);
+        registry.merge_entries(vec![ModelEntry {
+            model: Model {
+                id: "blank-model".to_string(),
+                name: "Blank Model".to_string(),
+                api: "openai-completions".to_string(),
+                provider: "acme".to_string(),
+                base_url: "https://example.invalid/v1".to_string(),
+                reasoning: true,
+                input: vec![InputType::Text],
+                cost: ModelCost {
+                    input: 0.0,
+                    output: 0.0,
+                    cache_read: 0.0,
+                    cache_write: 0.0,
+                },
+                context_window: 128_000,
+                max_tokens: 8_192,
+                headers: HashMap::new(),
+            },
+            api_key: Some("   ".to_string()),
+            headers: HashMap::new(),
+            auth_header: true,
+            compat: None,
+        }]);
+
+        let mut agent_session = build_switch_test_session();
+        agent_session.set_model_registry(registry);
+        let err = agent_session
+            .apply_session_model_selection("acme", "blank-model")
+            .expect_err("blank keys must not satisfy credential requirements");
+
+        assert!(
+            err.to_string()
+                .contains("Missing credentials for acme/blank-model"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(agent_session.agent.provider().name(), "openai");
+        assert_eq!(
+            agent_session.agent.stream_options().api_key,
+            Some("stale-key".to_string()),
+            "failed switches must preserve the prior runtime credentials"
+        );
+    }
+
+    #[test]
+    fn set_provider_model_preserves_session_header_when_switch_fails() {
+        let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
+            .build()
+            .expect("build runtime");
+
+        runtime.block_on(async {
+            let mut agent_session = build_switch_test_session();
+
+            {
+                let cx = crate::agent_cx::AgentCx::for_request();
+                let mut session = agent_session
+                    .session
+                    .lock(cx.cx())
+                    .await
+                    .expect("session lock");
+                session.header.provider = Some("openai".to_string());
+                session.header.model_id = Some("gpt-5.4".to_string());
+            }
+
+            let err = agent_session
+                .set_provider_model("missing-provider", "missing-model")
+                .await
+                .expect_err("missing model should not switch");
+            assert!(
+                err.to_string()
+                    .contains("Unable to switch provider/model to missing-provider/missing-model"),
+                "unexpected error: {err}"
+            );
+            assert_eq!(agent_session.agent.provider().name(), "openai");
+            assert_eq!(agent_session.agent.provider().model_id(), "gpt-5.4");
+
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = agent_session
+                .session
+                .lock(cx.cx())
+                .await
+                .expect("session lock");
+            assert_eq!(session.header.provider.as_deref(), Some("openai"));
+            assert_eq!(session.header.model_id.as_deref(), Some("gpt-5.4"));
+        });
+    }
+
+    #[test]
+    fn set_provider_model_rejects_missing_credentials_without_switching() {
+        let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
+            .build()
+            .expect("build runtime");
+
+        runtime.block_on(async {
+            let mut agent_session = build_switch_test_session();
+            let mut registry = ModelRegistry::load(None);
+            registry.merge_entries(vec![test_model_entry(
+                "acme",
+                "credentialed-model",
+                None,
+                true,
+                true,
+            )]);
+            agent_session.set_model_registry(registry);
+
+            {
+                let cx = crate::agent_cx::AgentCx::for_request();
+                let mut session = agent_session
+                    .session
+                    .lock(cx.cx())
+                    .await
+                    .expect("session lock");
+                session.header.provider = Some("openai".to_string());
+                session.header.model_id = Some("gpt-5.4".to_string());
+            }
+
+            let err = agent_session
+                .set_provider_model("acme", "credentialed-model")
+                .await
+                .expect_err("missing credentials should abort model switch");
+            assert!(
+                err.to_string()
+                    .contains("Missing credentials for acme/credentialed-model"),
+                "unexpected error: {err}"
+            );
+            assert_eq!(agent_session.agent.provider().name(), "openai");
+            assert_eq!(agent_session.agent.provider().model_id(), "gpt-5.4");
+
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = agent_session
+                .session
+                .lock(cx.cx())
+                .await
+                .expect("session lock");
+            assert_eq!(session.header.provider.as_deref(), Some("openai"));
+            assert_eq!(session.header.model_id.as_deref(), Some("gpt-5.4"));
+        });
+    }
+
+    #[test]
+    fn set_provider_model_clamps_thinking_for_non_reasoning_targets() {
+        let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
+            .build()
+            .expect("build runtime");
+
+        runtime.block_on(async {
+            let mut registry = ModelRegistry::load(None);
+            registry.merge_entries(vec![ModelEntry {
+                model: Model {
+                    id: "plain-model".to_string(),
+                    name: "Plain Model".to_string(),
+                    api: "openai-completions".to_string(),
+                    provider: "acme".to_string(),
+                    base_url: "https://example.invalid/v1".to_string(),
+                    reasoning: false,
+                    input: vec![InputType::Text],
+                    cost: ModelCost {
+                        input: 0.0,
+                        output: 0.0,
+                        cache_read: 0.0,
+                        cache_write: 0.0,
+                    },
+                    context_window: 128_000,
+                    max_tokens: 8_192,
+                    headers: HashMap::new(),
+                },
+                api_key: None,
+                headers: HashMap::new(),
+                auth_header: false,
+                compat: None,
+            }]);
+
+            let mut agent_session = build_switch_test_session();
+            agent_session.set_model_registry(registry);
+            agent_session.agent.stream_options_mut().thinking_level =
+                Some(crate::model::ThinkingLevel::High);
+
+            {
+                let cx = crate::agent_cx::AgentCx::for_request();
+                let mut session = agent_session
+                    .session
+                    .lock(cx.cx())
+                    .await
+                    .expect("session lock");
+                session.header.thinking_level = Some("high".to_string());
+            }
+
+            agent_session
+                .set_provider_model("acme", "plain-model")
+                .await
+                .expect("switch should clamp unsupported thinking");
+
+            assert_eq!(agent_session.agent.provider().name(), "acme");
+            assert_eq!(agent_session.agent.provider().model_id(), "plain-model");
+            assert_eq!(
+                agent_session.agent.stream_options().thinking_level,
+                Some(crate::model::ThinkingLevel::Off)
+            );
+
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = agent_session
+                .session
+                .lock(cx.cx())
+                .await
+                .expect("session lock");
+            assert_eq!(session.header.provider.as_deref(), Some("acme"));
+            assert_eq!(session.header.model_id.as_deref(), Some("plain-model"));
+            assert_eq!(session.header.thinking_level.as_deref(), Some("off"));
+        });
+    }
+
+    #[test]
+    fn set_provider_model_records_model_change_once() {
+        let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
+            .build()
+            .expect("build runtime");
+
+        runtime.block_on(async {
+            let mut agent_session = build_switch_test_session();
+            let mut registry = ModelRegistry::load(None);
+            registry.merge_entries(vec![test_model_entry(
+                "acme",
+                "recorded-model",
+                None,
+                false,
+                true,
+            )]);
+            agent_session.set_model_registry(registry);
+            agent_session
+                .set_provider_model("acme", "recorded-model")
+                .await
+                .expect("switch model");
+            agent_session
+                .set_provider_model("acme", "recorded-model")
+                .await
+                .expect("repeat same model");
+
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = agent_session
+                .session
+                .lock(cx.cx())
+                .await
+                .expect("session lock");
+            let model_changes = session
+                .linear_entries()
+                .iter()
+                .filter(|entry| matches!(entry, crate::session::SessionEntry::ModelChange(_)))
+                .count();
+            assert_eq!(model_changes, 1);
+        });
+    }
+
+    #[test]
+    fn sync_runtime_selection_from_session_header_clamps_and_normalizes_thinking() {
+        let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
+            .build()
+            .expect("build runtime");
+
+        runtime.block_on(async {
+            let mut registry = ModelRegistry::load(None);
+            registry.merge_entries(vec![ModelEntry {
+                model: Model {
+                    id: "plain-model".to_string(),
+                    name: "Plain Model".to_string(),
+                    api: "openai-completions".to_string(),
+                    provider: "acme".to_string(),
+                    base_url: "https://example.invalid/v1".to_string(),
+                    reasoning: false,
+                    input: vec![InputType::Text],
+                    cost: ModelCost {
+                        input: 0.0,
+                        output: 0.0,
+                        cache_read: 0.0,
+                        cache_write: 0.0,
+                    },
+                    context_window: 128_000,
+                    max_tokens: 8_192,
+                    headers: HashMap::new(),
+                },
+                api_key: None,
+                headers: HashMap::new(),
+                auth_header: false,
+                compat: None,
+            }]);
+
+            let mut agent_session = build_switch_test_session();
+            agent_session.set_model_registry(registry);
+            agent_session.agent.stream_options_mut().thinking_level =
+                Some(crate::model::ThinkingLevel::High);
+
+            {
+                let cx = crate::agent_cx::AgentCx::for_request();
+                let mut session = agent_session
+                    .session
+                    .lock(cx.cx())
+                    .await
+                    .expect("session lock");
+                session.header.provider = Some("acme".to_string());
+                session.header.model_id = Some("plain-model".to_string());
+                session.header.thinking_level = Some("high".to_string());
+            }
+
+            agent_session
+                .sync_runtime_selection_from_session_header()
+                .await
+                .expect("sync runtime selection");
+
+            assert_eq!(agent_session.agent.provider().name(), "acme");
+            assert_eq!(agent_session.agent.provider().model_id(), "plain-model");
+            assert_eq!(
+                agent_session.agent.stream_options().thinking_level,
+                Some(crate::model::ThinkingLevel::Off)
+            );
+
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = agent_session
+                .session
+                .lock(cx.cx())
+                .await
+                .expect("session lock");
+            assert_eq!(session.header.thinking_level.as_deref(), Some("off"));
+            let thinking_changes = session
+                .linear_entries()
+                .iter()
+                .filter(|entry| {
+                    matches!(entry, crate::session::SessionEntry::ThinkingLevelChange(_))
+                })
+                .count();
+            assert_eq!(thinking_changes, 1);
+        });
+    }
+
+    #[test]
+    fn sync_runtime_selection_from_session_header_clamps_current_thinking_when_header_omits_it() {
+        let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
+            .build()
+            .expect("build runtime");
+
+        runtime.block_on(async {
+            let mut registry = ModelRegistry::load(None);
+            registry.merge_entries(vec![ModelEntry {
+                model: Model {
+                    id: "plain-model".to_string(),
+                    name: "Plain Model".to_string(),
+                    api: "openai-completions".to_string(),
+                    provider: "acme".to_string(),
+                    base_url: "https://example.invalid/v1".to_string(),
+                    reasoning: false,
+                    input: vec![InputType::Text],
+                    cost: ModelCost {
+                        input: 0.0,
+                        output: 0.0,
+                        cache_read: 0.0,
+                        cache_write: 0.0,
+                    },
+                    context_window: 128_000,
+                    max_tokens: 8_192,
+                    headers: HashMap::new(),
+                },
+                api_key: None,
+                headers: HashMap::new(),
+                auth_header: false,
+                compat: None,
+            }]);
+
+            let mut agent_session = build_switch_test_session();
+            agent_session.set_model_registry(registry);
+            agent_session.agent.stream_options_mut().thinking_level =
+                Some(crate::model::ThinkingLevel::High);
+
+            {
+                let cx = crate::agent_cx::AgentCx::for_request();
+                let mut session = agent_session
+                    .session
+                    .lock(cx.cx())
+                    .await
+                    .expect("session lock");
+                session.header.provider = Some("acme".to_string());
+                session.header.model_id = Some("plain-model".to_string());
+                session.header.thinking_level = None;
+            }
+
+            agent_session
+                .sync_runtime_selection_from_session_header()
+                .await
+                .expect("sync runtime selection");
+
+            assert_eq!(agent_session.agent.provider().name(), "acme");
+            assert_eq!(agent_session.agent.provider().model_id(), "plain-model");
+            assert_eq!(
+                agent_session.agent.stream_options().thinking_level,
+                Some(crate::model::ThinkingLevel::Off)
+            );
+
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = agent_session
+                .session
+                .lock(cx.cx())
+                .await
+                .expect("session lock");
+            assert_eq!(session.header.thinking_level.as_deref(), Some("off"));
+            let thinking_changes = session
+                .linear_entries()
+                .iter()
+                .filter(|entry| {
+                    matches!(entry, crate::session::SessionEntry::ThinkingLevelChange(_))
+                })
+                .count();
+            assert_eq!(thinking_changes, 1);
+        });
+    }
+
+    #[test]
+    fn sync_runtime_selection_from_session_header_rejects_missing_credentials() {
+        let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
+            .build()
+            .expect("build runtime");
+
+        runtime.block_on(async {
+            let mut agent_session = build_switch_test_session();
+            let mut registry = ModelRegistry::load(None);
+            registry.merge_entries(vec![test_model_entry(
+                "acme",
+                "credentialed-model",
+                None,
+                true,
+                true,
+            )]);
+            agent_session.set_model_registry(registry);
+
+            {
+                let cx = crate::agent_cx::AgentCx::for_request();
+                let mut session = agent_session
+                    .session
+                    .lock(cx.cx())
+                    .await
+                    .expect("session lock");
+                session.header.provider = Some("acme".to_string());
+                session.header.model_id = Some("credentialed-model".to_string());
+            }
+
+            let err = agent_session
+                .sync_runtime_selection_from_session_header()
+                .await
+                .expect_err("sync should reject switching to a credentialed target without a key");
+            assert!(
+                err.to_string()
+                    .contains("Missing credentials for acme/credentialed-model"),
+                "unexpected error: {err}"
+            );
+            assert_eq!(agent_session.agent.provider().name(), "openai");
+            assert_eq!(agent_session.agent.provider().model_id(), "gpt-5.4");
+
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = agent_session
+                .session
+                .lock(cx.cx())
+                .await
+                .expect("session lock");
+            assert_eq!(session.header.provider.as_deref(), Some("acme"));
+            assert_eq!(
+                session.header.model_id.as_deref(),
+                Some("credentialed-model")
+            );
+        });
+    }
+
+    #[test]
+    fn set_provider_model_allows_current_model_without_registry() {
+        let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
+            .build()
+            .expect("build runtime");
+
+        runtime.block_on(async {
+            let mut agent_session = build_switch_test_session();
+            agent_session.model_registry = None;
+            agent_session.agent.stream_options_mut().thinking_level =
+                Some(crate::model::ThinkingLevel::High);
+
+            agent_session
+                .set_provider_model("openai", "gpt-5.4")
+                .await
+                .expect("re-persisting the current model should succeed without a registry");
+
+            assert_eq!(agent_session.agent.provider().name(), "openai");
+            assert_eq!(agent_session.agent.provider().model_id(), "gpt-5.4");
+            assert_eq!(
+                agent_session.agent.stream_options().thinking_level,
+                Some(crate::model::ThinkingLevel::High)
+            );
+
+            let cx = crate::agent_cx::AgentCx::for_request();
+            let session = agent_session
+                .session
+                .lock(cx.cx())
+                .await
+                .expect("session lock");
+            assert_eq!(session.header.provider.as_deref(), Some("openai"));
+            assert_eq!(session.header.model_id.as_deref(), Some("gpt-5.4"));
+            assert_eq!(session.header.thinking_level.as_deref(), Some("high"));
+        });
+    }
+
+    #[test]
+    fn auto_compaction_start_serializes_to_gateway_format() {
+        let event = AgentEvent::AutoCompactionStart {
+            reason: "threshold".to_string(),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_compaction_start");
+        assert_eq!(json["reason"], "threshold");
+    }
+
+    #[test]
+    fn auto_compaction_end_serializes_to_gateway_format() {
+        let event = AgentEvent::AutoCompactionEnd {
+            result: Some(serde_json::json!({
+                "summary": "Compacted",
+                "firstKeptEntryId": "abc123",
+                "tokensBefore": 50000,
+                "details": { "readFiles": [], "modifiedFiles": [] }
+            })),
+            aborted: false,
+            will_retry: true,
+            error_message: None,
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_compaction_end");
+        assert!(json["result"].is_object());
+        assert_eq!(json["aborted"], false);
+        assert_eq!(json["willRetry"], true);
+        assert!(json.get("errorMessage").is_none());
+    }
+
+    #[test]
+    fn auto_compaction_end_with_error_serializes_error_message() {
+        let event = AgentEvent::AutoCompactionEnd {
+            result: None,
+            aborted: false,
+            will_retry: false,
+            error_message: Some("compaction failed".to_string()),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_compaction_end");
+        assert!(json["result"].is_null());
+        assert_eq!(json["errorMessage"], "compaction failed");
+    }
+
+    #[test]
+    fn auto_retry_start_serializes_to_gateway_format() {
+        let event = AgentEvent::AutoRetryStart {
+            attempt: 2,
+            max_attempts: 3,
+            delay_ms: 4000,
+            error_message: "rate limited".to_string(),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_retry_start");
+        assert_eq!(json["attempt"], 2);
+        assert_eq!(json["maxAttempts"], 3);
+        assert_eq!(json["delayMs"], 4000);
+        assert_eq!(json["errorMessage"], "rate limited");
+    }
+
+    #[test]
+    fn auto_retry_end_success_serializes_to_gateway_format() {
+        let event = AgentEvent::AutoRetryEnd {
+            success: true,
+            attempt: 2,
+            final_error: None,
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_retry_end");
+        assert_eq!(json["success"], true);
+        assert_eq!(json["attempt"], 2);
+        assert!(json.get("finalError").is_none());
+    }
+
+    #[test]
+    fn auto_retry_end_failure_serializes_final_error() {
+        let event = AgentEvent::AutoRetryEnd {
+            success: false,
+            attempt: 3,
+            final_error: Some("max retries exceeded".to_string()),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "auto_retry_end");
+        assert_eq!(json["success"], false);
+        assert_eq!(json["attempt"], 3);
+        assert_eq!(json["finalError"], "max retries exceeded");
+    }
+}

@@ -10,9 +10,11 @@ defmodule Prehen.Agents.Transports.Nif.Native do
 
   @transport_unavailable {:error, :transport_unavailable}
 
-  def open_session(_attrs), do: @transport_unavailable
-  def submit_turn(_attrs), do: @transport_unavailable
-  def send_control(_attrs), do: @transport_unavailable
-  def recv_event(_attrs), do: @transport_unavailable
-  def abort(_attrs), do: @transport_unavailable
+  # Task 3: host-backed NIF entrypoints (thin surface).
+  def open_session(_session_context_json), do: @transport_unavailable
+  def register_notifier(_host_session, _owner_pid, _session_token), do: @transport_unavailable
+  def send_message(_host_session, _request_json), do: @transport_unavailable
+  def abort(_host_session), do: @transport_unavailable
+  def drain_events(_host_session), do: @transport_unavailable
+  def close_session(_host_session), do: @transport_unavailable
 end
