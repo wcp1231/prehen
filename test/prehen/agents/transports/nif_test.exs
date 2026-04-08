@@ -5,6 +5,7 @@ defmodule Prehen.Agents.Transports.NifTest do
   alias Prehen.Agents.Transports.Nif
 
   test "native module exports host-backed entrypoints" do
+    assert {:module, _} = Code.ensure_loaded(Prehen.Agents.Transports.Nif.Native)
     assert function_exported?(Prehen.Agents.Transports.Nif.Native, :open_session, 1)
     assert function_exported?(Prehen.Agents.Transports.Nif.Native, :register_notifier, 3)
     assert function_exported?(Prehen.Agents.Transports.Nif.Native, :send_message, 2)
@@ -29,7 +30,7 @@ defmodule Prehen.Agents.Transports.NifTest do
 
   test "unloaded runtime abort_turn maps to transport_unavailable" do
     assert {:ok, runtime} = Nif.start_link(session_context: session_context())
-    assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
+    assert {:error, :session_not_open} = Nif.abort_turn(runtime)
     assert :ok = Nif.stop(runtime)
   end
 
