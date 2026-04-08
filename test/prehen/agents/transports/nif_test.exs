@@ -38,7 +38,7 @@ defmodule Prehen.Agents.Transports.NifTest do
              Nif.open_session(runtime, session_context())
 
     assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
-    assert :native_host_session ==
+    assert 42 ==
              Prehen.Agents.Transports.NifTest.NativeStub.last_abort_session(runtime)
 
     Prehen.Agents.Transports.NifTest.NativeStub.reset(runtime)
@@ -57,10 +57,28 @@ defmodule Prehen.Agents.Transports.NifTest do
 
     assert {:error, :session_already_open} = Nif.open_session(runtime, session_context())
     assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
-    assert :native_host_session ==
+    assert 42 ==
              Prehen.Agents.Transports.NifTest.NativeStub.last_abort_session(runtime)
 
     Prehen.Agents.Transports.NifTest.NativeStub.reset(runtime)
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "map-shaped native reply returns stable success without leaking host_session" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: Prehen.Agents.Transports.NifTest.MapHostSessionStub
+             )
+
+    assert {:ok, %{status: :connected}} =
+             Nif.open_session(runtime, session_context())
+
+    assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
+    assert 42 ==
+             Prehen.Agents.Transports.NifTest.MapHostSessionStub.last_abort_session(runtime)
+
+    Prehen.Agents.Transports.NifTest.MapHostSessionStub.reset(runtime)
     assert :ok = Nif.stop(runtime)
   end
 
@@ -93,6 +111,21 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
     assert nil ==
              Prehen.Agents.Transports.NifTest.MalformedNativeStub.last_abort_session(runtime)
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "malformed native open reply with scalar payload fails and state stays closed" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: Prehen.Agents.Transports.NifTest.MalformedNativeScalarStub
+             )
+
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
+    assert nil ==
+             Prehen.Agents.Transports.NifTest.MalformedNativeScalarStub.last_abort_session(runtime)
     assert :ok = Nif.stop(runtime)
   end
 
@@ -143,7 +176,6 @@ defmodule Prehen.Agents.Transports.NifTest do
 
   defmodule NativeStub do
     @table :prehen_nif_test_native_stub
-    @response_table :prehen_nif_test_native_stub_responses
 
     def ensure_table do
       case :ets.whereis(@table) do
@@ -152,8 +184,7 @@ defmodule Prehen.Agents.Transports.NifTest do
       end
     end
 
-    def open_session(_), do: response_for(self()) || {:ok, :native_host_session}
-    def open_session_malformed(_), do: {:ok, nil}
+    def open_session(_), do: {:ok, 42}
     def submit_turn(_), do: {:error, :transport_unavailable}
     def send_control(_), do: {:error, :transport_unavailable}
     def recv_event(_), do: {:error, :transport_unavailable}
@@ -177,29 +208,43 @@ defmodule Prehen.Agents.Transports.NifTest do
     def reset(runtime) do
       ensure_table()
       :ets.delete(@table, runtime)
-      ensure_response_table()
-      :ets.delete(@response_table, runtime)
+    end
+  end
+
+  defmodule MapHostSessionStub do
+    @table :prehen_nif_test_map_host_stub
+
+    def ensure_table do
+      case :ets.whereis(@table) do
+        :undefined -> :ets.new(@table, [:named_table, :public, :set])
+        _ -> :ok
+      end
     end
 
-    def set_next_open_response(runtime, response) do
-      ensure_response_table()
-      :ets.insert(@response_table, {runtime, response})
+    def open_session(_), do: {:ok, %{host_session: 42, extra: "value"}}
+    def submit_turn(_), do: {:error, :transport_unavailable}
+    def send_control(_), do: {:error, :transport_unavailable}
+    def recv_event(_), do: {:error, :transport_unavailable}
+
+    def abort(host_session) do
+      ensure_table()
+      :ets.insert(@table, {self(), host_session})
+
+      {:error, :transport_unavailable}
     end
 
-    defp response_for(runtime) do
-      ensure_response_table()
+    def last_abort_session(runtime) do
+      ensure_table()
 
-      case :ets.take(@response_table, runtime) do
-        [{^runtime, response}] -> response
+      case :ets.lookup(@table, runtime) do
+        [{^runtime, session}] -> session
         _ -> nil
       end
     end
 
-    defp ensure_response_table do
-      case :ets.whereis(@response_table) do
-        :undefined -> :ets.new(@response_table, [:named_table, :public, :set])
-        _ -> :ok
-      end
+    def reset(runtime) do
+      ensure_table()
+      :ets.delete(@table, runtime)
     end
   end
 
@@ -214,6 +259,43 @@ defmodule Prehen.Agents.Transports.NifTest do
     end
 
     def open_session(_), do: {:ok, nil}
+    def submit_turn(_), do: {:error, :transport_unavailable}
+    def send_control(_), do: {:error, :transport_unavailable}
+    def recv_event(_), do: {:error, :transport_unavailable}
+
+    def abort(host_session) do
+      ensure_table()
+      :ets.insert(@table, {self(), host_session})
+
+      {:error, :transport_unavailable}
+    end
+
+    def last_abort_session(runtime) do
+      ensure_table()
+
+      case :ets.lookup(@table, runtime) do
+        [{^runtime, session}] -> session
+        _ -> nil
+      end
+    end
+
+    def reset(runtime) do
+      ensure_table()
+      :ets.delete(@table, runtime)
+    end
+  end
+
+  defmodule MalformedNativeScalarStub do
+    @table :prehen_nif_test_malformed_scalar_stub
+
+    def ensure_table do
+      case :ets.whereis(@table) do
+        :undefined -> :ets.new(@table, [:named_table, :public, :set])
+        _ -> :ok
+      end
+    end
+
+    def open_session(_), do: {:ok, :unexpected}
     def submit_turn(_), do: {:error, :transport_unavailable}
     def send_control(_), do: {:error, :transport_unavailable}
     def recv_event(_), do: {:error, :transport_unavailable}

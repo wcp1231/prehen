@@ -97,10 +97,12 @@ defmodule Prehen.Agents.Transports.Nif do
     {:reply, state.native.abort(state.host_session), state}
   end
 
-  defp extract_host_session(%{host_session: host_session}) when not is_nil(host_session),
+  defp extract_host_session(%{host_session: host_session})
+       when is_integer(host_session) and host_session > 0,
     do: {:ok, host_session}
 
-  defp extract_host_session(host_session) when not is_nil(host_session) and not is_map(host_session),
+  defp extract_host_session(host_session)
+       when is_integer(host_session) and host_session > 0 and not is_map(host_session),
     do: {:ok, host_session}
 
   defp extract_host_session(_), do: :error
