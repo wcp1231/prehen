@@ -104,71 +104,40 @@ mod tests {
     use rustler::codegen_runtime::inventory;
 
     #[test]
+    #[allow(unsafe_code)]
     fn nif_host_exports_registered_in_inventory() {
         // Rustler registers `#[rustler::nif]` functions via inventory collection.
         // This test asserts the *exact* Elixir-visible surface and fails if any
         // extra NIF exports are added to this crate.
-        use rustler::codegen_runtime::c_char;
         use std::collections::BTreeMap;
+        use std::ffi::CStr;
 
-        // NOTE: This crate forbids `unsafe` at build time (`-F unsafe-code`), and Rustler's
-        // inventory stores raw C string pointers (`*const c_char`) for function names. We can't
-        // safely dereference these pointers to read the string contents. Instead, we compare
-        // against the exact pointers Rustler_codegen generates (`concat!(name, "\\0").as_ptr()`),
-        // and assert the export set is exactly our expected surface.
-        let expected: BTreeMap<usize, (String, u32)> = [
-            (
-                concat!("open_session", "\0").as_ptr() as *const c_char as usize,
-                ("open_session".to_string(), 1_u32),
-            ),
-            (
-                concat!("register_notifier", "\0").as_ptr() as *const c_char as usize,
-                ("register_notifier".to_string(), 3_u32),
-            ),
-            (
-                concat!("send_message", "\0").as_ptr() as *const c_char as usize,
-                ("send_message".to_string(), 2_u32),
-            ),
-            (
-                concat!("abort", "\0").as_ptr() as *const c_char as usize,
-                ("abort".to_string(), 1_u32),
-            ),
-            (
-                concat!("drain_events", "\0").as_ptr() as *const c_char as usize,
-                ("drain_events".to_string(), 1_u32),
-            ),
-            (
-                concat!("close_session", "\0").as_ptr() as *const c_char as usize,
-                ("close_session".to_string(), 1_u32),
-            ),
+        let expected: BTreeMap<String, u32> = [
+            ("open_session".to_string(), 1_u32),
+            ("register_notifier".to_string(), 3_u32),
+            ("send_message".to_string(), 2_u32),
+            ("abort".to_string(), 1_u32),
+            ("drain_events".to_string(), 1_u32),
+            ("close_session".to_string(), 1_u32),
         ]
         .into_iter()
         .collect();
 
-        let exported: BTreeMap<usize, u32> = inventory::iter::<rustler::Nif>()
-            .map(|nif| (nif.name as usize, nif.arity as u32))
+        let items: Vec<(String, u32)> = inventory::iter::<rustler::Nif>()
+            .map(|nif| {
+                let name = unsafe { CStr::from_ptr(nif.name) }
+                    .to_str()
+                    .expect("NIF name must be valid UTF-8")
+                    .to_string();
+                (name, nif.arity as u32)
+            })
             .collect();
 
+        let exported: BTreeMap<String, u32> = items.into_iter().collect();
+
         assert_eq!(
-            exported.len(),
-            expected.len(),
-            "expected exactly {} NIF exports, got {}",
-            expected.len(),
-            exported.len()
+            exported, expected,
+            "unexpected Rustler NIF surface; this must match the Elixir-visible API exactly"
         );
-
-        for (ptr, (name, arity)) in &expected {
-            let Some(actual_arity) = exported.get(ptr) else {
-                panic!("missing NIF export for {name}/{arity}");
-            };
-            assert_eq!(actual_arity, arity, "wrong arity for {name}");
-        }
-
-        // Fail if there are any unexpected exports (this catches accidental extra `#[rustler::nif]`).
-        for (ptr, arity) in &exported {
-            if !expected.contains_key(ptr) {
-                panic!("unexpected NIF export with arity {arity} (name pointer {ptr})");
-            }
-        }
     }
 }

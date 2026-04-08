@@ -12,7 +12,10 @@
 //! [`prehen_agent::headless`] and [`prehen_agent::rpc`] are process-facing layers over that facade,
 //! not the preferred SDK surface.
 
-#![forbid(unsafe_code)]
+// Keep production code unsafe-free. For tests, allow narrowly-scoped `unsafe`
+// where needed (e.g. Rustler inventory name introspection).
+#![cfg_attr(not(test), forbid(unsafe_code))]
+#![cfg_attr(test, allow(unsafe_code))]
 #![allow(dead_code, clippy::unused_async, unused_attributes)]
 #![cfg_attr(
     test,

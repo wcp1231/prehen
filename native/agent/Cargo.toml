@@ -107,7 +107,10 @@ debug = 1
 strip = false
 
 [lints.rust]
-unsafe_code = "forbid"
+# For production code, we keep `unsafe` forbidden via `src/lib.rs` for non-test builds.
+# For unit tests, we allow narrowly-scoped `unsafe` only where required (e.g. Rustler
+# inventory name introspection), so we can't use `forbid` here.
+unsafe_code = "deny"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
