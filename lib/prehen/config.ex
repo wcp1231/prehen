@@ -179,7 +179,6 @@ defmodule Prehen.Config do
       |> normalize_agent_profiles()
     end
   end
-
   defp bridge_user_profiles(profiles) when is_list(profiles) do
     Enum.reduce(profiles, [], fn profile, acc ->
       case bridge_user_profile(profile) do

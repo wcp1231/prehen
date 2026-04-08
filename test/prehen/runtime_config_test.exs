@@ -24,7 +24,6 @@ defmodule Prehen.RuntimeConfigTest do
                "args" => ["--mode", "json"]
              })
   end
-
   test "rejects missing command for pi runtimes" do
     assert {:error, {:launch_config_invalid, :missing_command}} =
              RuntimeConfig.build_implementation("pi", %{
