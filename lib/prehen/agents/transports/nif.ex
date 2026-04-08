@@ -61,6 +61,15 @@ defmodule Prehen.Agents.Transports.Nif do
   end
 
   @impl true
+  def terminate(_reason, state) do
+    if is_integer(state.host_session) do
+      _ = state.native.close_session(state.host_session)
+    end
+
+    :ok
+  end
+
+  @impl true
   def handle_call({:open_session, %SessionContext{} = _session_context}, _from, state)
       when not is_nil(state.host_session) do
     {:reply, {:error, :session_already_open}, state}

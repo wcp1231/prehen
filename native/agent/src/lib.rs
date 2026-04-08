@@ -82,17 +82,8 @@ pub mod nif_host;
 pub use error::{Error, Result};
 pub type PiResult<T> = Result<T>;
 
-rustler::init!(
-    "Elixir.Prehen.Agents.Transports.Nif.Native",
-    [
-        nif_host::open_session,
-        nif_host::register_notifier,
-        nif_host::send_message,
-        nif_host::abort,
-        nif_host::drain_events,
-        nif_host::close_session
-    ]
-);
+// Rustler registers `#[rustler::nif]` functions via inventory collection.
+rustler::init!("Elixir.Prehen.Agents.Transports.Nif.Native");
 // Conditional re-exports for fuzz harnesses.
 // These expose internal parsing functions that are normally private,
 // gated behind the `fuzzing` feature so they do not appear in the
