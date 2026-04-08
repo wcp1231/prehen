@@ -763,36 +763,37 @@ defmodule Prehen.ConfigTest do
            ] = config.agent_implementations
   end
 
-  test "drops runtimes with args before support-check probing and still leaves bridged profiles unresolved" do
+  test "loads disk-configured runtimes with args as rejected runtime implementations while still bridging the profile" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_config_runtime_args_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(root)
+
+    File.write!(Path.join(root, "config.yaml"), """
+    profiles:
+      - id: coder
+        label: Coder
+        runtime: pi
+        default_provider: github-copilot
+        default_model: gpt-5.4-mini
+        enabled: true
+    runtimes:
+      pi:
+        command: pi
+        args:
+          - --mode
+          - json
+    """)
+
     log =
       capture_log(fn ->
-        config =
-          Config.load(
-            user_config: %{
-              profiles: [
-                %{
-                  id: "coder",
-                  label: "Coder",
-                  runtime: "pi",
-                  default_provider: "github-copilot",
-                  default_model: "gpt-5.4-mini",
-                  enabled: true
-                }
-              ],
-              providers: %{},
-              channels: %{},
-              mounts: %{},
-              runtimes: %{
-                "pi" => %{
-                  "command" => "pi",
-                  "args" => ["--mode", "json"]
-                }
-              }
-            }
-          )
+        config = Config.load(prehen_home: root)
 
-        assert config.agent_implementations == []
         assert [%Profile{name: "coder"}] = config.agent_profiles
+        assert config.agent_implementations == []
 
         assert_raise KeyError, fn ->
           Config.resolve_session_config!(config, agent: "coder")

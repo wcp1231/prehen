@@ -16,9 +16,6 @@ defmodule Prehen.Config do
 
   @spec load(keyword()) :: map()
   def load(overrides \\ []) do
-    explicit_user_config? = Keyword.has_key?(overrides, :user_config)
-    raw_user_config = Keyword.get(overrides, :user_config)
-
     user_config =
       cond do
         Keyword.has_key?(overrides, :user_config) ->
@@ -32,15 +29,11 @@ defmodule Prehen.Config do
       end
 
     {llm_catalog, llm_catalog_status} = build_llm_catalog(user_config)
-    runtime_source =
-      if explicit_user_config? do
-        raw_user_config
-      else
-        user_config
-      end
 
-    agent_implementations = agent_implementations_config(overrides, runtime_source)
-    agent_profiles = agent_profiles_config(overrides, user_config, agent_implementations, explicit_user_config?)
+    log_dropped_user_runtimes(user_config)
+
+    agent_implementations = agent_implementations_config(overrides, user_config)
+    agent_profiles = agent_profiles_config(overrides, user_config)
 
     %{
       timeout_ms: int_config(overrides, :timeout_ms, "PREHEN_TIMEOUT_MS", @default_timeout_ms),
@@ -174,35 +167,17 @@ defmodule Prehen.Config do
     end
   end
 
-  defp agent_profiles_config(overrides, user_config, agent_implementations, explicit_user_config?) do
-    profiles =
-      if Keyword.has_key?(overrides, :agent_profiles) do
-        overrides
-        |> Keyword.fetch!(:agent_profiles)
-        |> normalize_agent_profiles()
-      else
-        user_config
-        |> Map.get(:profiles, [])
-        |> bridge_user_profiles()
-        |> normalize_agent_profiles()
-      end
-
-    if explicit_user_config? or Keyword.has_key?(overrides, :agent_profiles) do
-      profiles
+  defp agent_profiles_config(overrides, user_config) do
+    if Keyword.has_key?(overrides, :agent_profiles) do
+      overrides
+      |> Keyword.fetch!(:agent_profiles)
+      |> normalize_agent_profiles()
     else
-      filter_profiles_by_available_implementations(profiles, agent_implementations)
+      user_config
+      |> Map.get(:profiles, [])
+      |> bridge_user_profiles()
+      |> normalize_agent_profiles()
     end
-  end
-
-  defp filter_profiles_by_available_implementations(profiles, agent_implementations) do
-    implementation_names =
-      agent_implementations
-      |> Enum.map(& &1.name)
-      |> MapSet.new()
-
-    Enum.filter(profiles, fn profile ->
-      MapSet.member?(implementation_names, profile.implementation)
-    end)
   end
 
   defp bridge_user_profiles(profiles) when is_list(profiles) do
@@ -549,10 +524,19 @@ defmodule Prehen.Config do
   end
 
   defp user_runtimes_present?(user_config) do
+    runtime_count = user_config |> Map.get(:runtimes, %{}) |> map_size()
+    error_count = user_config |> Map.get(:runtime_errors, %{}) |> map_size()
+    runtime_count + error_count > 0
+  end
+
+  defp log_dropped_user_runtimes(user_config) do
     user_config
-    |> Map.get(:runtimes, %{})
-    |> map_size()
-    |> Kernel.>(0)
+    |> Map.get(:runtime_errors, %{})
+    |> Enum.each(fn {name, reason} ->
+      Logger.warning(
+        "Dropped user runtime #{inspect(name)}: #{format_runtime_drop_reason(reason)}"
+      )
+    end)
   end
 
   defp enabled_profile(profile) do

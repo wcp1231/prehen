@@ -92,8 +92,9 @@ defmodule Prehen.UserConfigTest do
              },
              channels: %{"web" => %{"enabled" => true}},
              mounts: %{},
-             runtimes: %{
-               "pi" => %{"command" => "pi", "env" => %{}}
+             runtimes: %{},
+             runtime_errors: %{
+               "pi" => {:launch_config_invalid, :unsupported_args}
              }
            }
   end
@@ -138,7 +139,8 @@ defmodule Prehen.UserConfigTest do
              providers: %{},
              llm_routes: %{},
              channels: %{},
-             runtimes: %{}
+             runtimes: %{},
+             runtime_errors: %{}
            }
   end
 
@@ -152,5 +154,32 @@ defmodule Prehen.UserConfigTest do
     File.mkdir_p!(root)
 
     assert {:error, _reason} = UserConfig.load(root: root)
+  end
+
+  test "rejects runtime args from config.yaml without normalizing them away" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_user_config_args_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(root)
+
+    File.write!(Path.join(root, "config.yaml"), """
+    runtimes:
+      pi:
+        command: pi
+        args:
+          - --mode
+          - json
+    """)
+
+    assert {:ok, config} = UserConfig.load(root: root)
+
+    assert config.runtimes == %{}
+
+    assert config.runtime_errors == %{
+             "pi" => {:launch_config_invalid, :unsupported_args}
+           }
   end
 end

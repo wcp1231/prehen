@@ -6,23 +6,16 @@ defmodule Prehen.RuntimeConfig do
   @spec build_implementation(String.t(), map()) ::
           {:ok, map()} | {:error, {:launch_config_invalid, term()}}
   def build_implementation("pi", attrs) when is_map(attrs) do
-    cond do
-      Map.has_key?(attrs, "args") and not is_nil(Map.get(attrs, "args")) ->
-        {:error, {:launch_config_invalid, :unsupported_args}}
-
-      Map.has_key?(attrs, :args) and not is_nil(Map.get(attrs, :args)) ->
-        {:error, {:launch_config_invalid, :unsupported_args}}
-
-      true ->
-        {:ok,
-         %{
-           name: "pi_coding_agent",
-           command: normalize_optional_string(Map.get(attrs, "command") || Map.get(attrs, :command)) ||
-             "pi",
-           args: [],
-           env: normalize_env(Map.get(attrs, "env") || Map.get(attrs, :env)),
-           wrapper: PiCodingAgent
-         }}
+    with :ok <- reject_runtime_args(attrs),
+         {:ok, command} <- command(attrs) do
+      {:ok,
+       %{
+         name: "pi_coding_agent",
+         command: command,
+         args: [],
+         env: normalize_env(Map.get(attrs, "env") || Map.get(attrs, :env)),
+         wrapper: PiCodingAgent
+       }}
     end
   end
 
@@ -37,6 +30,25 @@ defmodule Prehen.RuntimeConfig do
   end
 
   defp normalize_env(_env), do: %{}
+
+  defp reject_runtime_args(attrs) do
+    if runtime_args_present?(attrs) do
+      {:error, {:launch_config_invalid, :unsupported_args}}
+    else
+      :ok
+    end
+  end
+
+  defp command(attrs) do
+    case normalize_optional_string(Map.get(attrs, "command") || Map.get(attrs, :command)) do
+      nil -> {:error, {:launch_config_invalid, :missing_command}}
+      command -> {:ok, command}
+    end
+  end
+
+  defp runtime_args_present?(attrs) do
+    Map.has_key?(attrs, "args") or Map.has_key?(attrs, :args)
+  end
 
   defp normalize_optional_string(nil), do: nil
 
