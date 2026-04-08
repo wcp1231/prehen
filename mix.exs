@@ -24,6 +24,7 @@ defmodule Prehen.MixProject do
     [
       {:jason, "~> 1.4"},
       {:yaml_elixir, "~> 2.11"},
+      {:rustler, "~> 0.37"},
       {:req_llm, github: "agentjido/req_llm"},
       {:req, "~> 0.5"},
 
