@@ -66,6 +66,11 @@ defmodule Prehen.Integration.PiSupportCheckSmokeTest do
         system_prompt: system_prompt
     }
 
+    assert is_binary(session_config.session_id)
+    assert session_config.session_id =~ ~r/^sess_\d+$/
+    assert session_config.session_dir ==
+             Path.join([config.prehen_home, "agents", profile.name, "sessions"])
+
     # Config and launch prechecks can still fail first with local, non-structured errors.
     # Once the support probe runs, drift failures should expose structured reason/phase diagnostics.
     case PiCodingAgent.support_check(session_config) do

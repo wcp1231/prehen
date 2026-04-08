@@ -226,8 +226,13 @@ defmodule Prehen.Agents.RegistryTest do
                     %Prehen.Agents.SessionConfig{
                       provider: "prehen",
                       model: "coder_default",
-                      llm_route: "coder_default"
+                      llm_route: "coder_default",
+                      session_id: session_id,
+                      session_dir: session_dir
                     }}
+
+    assert session_id =~ ~r/^sess_\d+$/
+    assert session_dir == Path.join([prehen_home, "agents", "coder", "sessions"])
   end
 
   test "support check session config uses the explicit registry prehen_home for session_dir" do
@@ -266,10 +271,14 @@ defmodule Prehen.Agents.RegistryTest do
 
     assert_receive {:registry_support_check_session_config,
                     %Prehen.Agents.SessionConfig{
+                      session_id: session_id,
+                      session_dir: session_dir,
                       profile_name: "coder",
-                      session_dir: session_dir
+                      profile_dir: profile_dir
                     }}
 
+    assert session_id =~ ~r/^sess_\d+$/
+    assert profile_dir == Path.join([explicit_root, "profiles", "coder"])
     assert session_dir == Path.join([explicit_root, "agents", "coder", "sessions"])
   end
 
