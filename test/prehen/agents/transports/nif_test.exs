@@ -82,6 +82,51 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert :ok = Nif.stop(runtime)
   end
 
+  test "native reply with zero host_session id fails" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: Prehen.Agents.Transports.NifTest.ZeroHostSessionStub
+             )
+
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
+    assert nil ==
+             Prehen.Agents.Transports.NifTest.ZeroHostSessionStub.last_abort_session(runtime)
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "native reply with negative host_session id fails" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: Prehen.Agents.Transports.NifTest.NegativeHostSessionStub
+             )
+
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
+    assert nil ==
+             Prehen.Agents.Transports.NifTest.NegativeHostSessionStub.last_abort_session(runtime)
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "native reply with overflow host_session id fails" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: Prehen.Agents.Transports.NifTest.OverflowHostSessionStub
+             )
+
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
+    assert nil ==
+             Prehen.Agents.Transports.NifTest.OverflowHostSessionStub.last_abort_session(runtime)
+    assert :ok = Nif.stop(runtime)
+  end
+
   test "unloaded runtime calls map to transport_unavailable" do
     assert {:ok, runtime} = Nif.start_link(session_context: session_context())
 
@@ -222,6 +267,118 @@ defmodule Prehen.Agents.Transports.NifTest do
     end
 
     def open_session(_), do: {:ok, %{host_session: 42, extra: "value"}}
+    def submit_turn(_), do: {:error, :transport_unavailable}
+    def send_control(_), do: {:error, :transport_unavailable}
+    def recv_event(_), do: {:error, :transport_unavailable}
+
+    def abort(host_session) do
+      ensure_table()
+      :ets.insert(@table, {self(), host_session})
+
+      {:error, :transport_unavailable}
+    end
+
+    def last_abort_session(runtime) do
+      ensure_table()
+
+      case :ets.lookup(@table, runtime) do
+        [{^runtime, session}] -> session
+        _ -> nil
+      end
+    end
+
+    def reset(runtime) do
+      ensure_table()
+      :ets.delete(@table, runtime)
+    end
+  end
+
+  defmodule ZeroHostSessionStub do
+    @table :prehen_nif_test_zero_stub
+
+    def ensure_table do
+      case :ets.whereis(@table) do
+        :undefined -> :ets.new(@table, [:named_table, :public, :set])
+        _ -> :ok
+      end
+    end
+
+    def open_session(_), do: {:ok, 0}
+    def submit_turn(_), do: {:error, :transport_unavailable}
+    def send_control(_), do: {:error, :transport_unavailable}
+    def recv_event(_), do: {:error, :transport_unavailable}
+
+    def abort(host_session) do
+      ensure_table()
+      :ets.insert(@table, {self(), host_session})
+
+      {:error, :transport_unavailable}
+    end
+
+    def last_abort_session(runtime) do
+      ensure_table()
+
+      case :ets.lookup(@table, runtime) do
+        [{^runtime, session}] -> session
+        _ -> nil
+      end
+    end
+
+    def reset(runtime) do
+      ensure_table()
+      :ets.delete(@table, runtime)
+    end
+  end
+
+  defmodule NegativeHostSessionStub do
+    @table :prehen_nif_test_negative_stub
+
+    def ensure_table do
+      case :ets.whereis(@table) do
+        :undefined -> :ets.new(@table, [:named_table, :public, :set])
+        _ -> :ok
+      end
+    end
+
+    def open_session(_), do: {:ok, -1}
+    def submit_turn(_), do: {:error, :transport_unavailable}
+    def send_control(_), do: {:error, :transport_unavailable}
+    def recv_event(_), do: {:error, :transport_unavailable}
+
+    def abort(host_session) do
+      ensure_table()
+      :ets.insert(@table, {self(), host_session})
+
+      {:error, :transport_unavailable}
+    end
+
+    def last_abort_session(runtime) do
+      ensure_table()
+
+      case :ets.lookup(@table, runtime) do
+        [{^runtime, session}] -> session
+        _ -> nil
+      end
+    end
+
+    def reset(runtime) do
+      ensure_table()
+      :ets.delete(@table, runtime)
+    end
+  end
+
+  defmodule OverflowHostSessionStub do
+    @table :prehen_nif_test_overflow_stub
+    @host_session_max 18_446_744_073_709_551_615
+
+    def ensure_table do
+      case :ets.whereis(@table) do
+        :undefined -> :ets.new(@table, [:named_table, :public, :set])
+        _ -> :ok
+      end
+    end
+
+    def open_session(_), do: {:ok, @host_session_max + 1}
     def submit_turn(_), do: {:error, :transport_unavailable}
     def send_control(_), do: {:error, :transport_unavailable}
     def recv_event(_), do: {:error, :transport_unavailable}
