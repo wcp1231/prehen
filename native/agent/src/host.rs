@@ -195,6 +195,12 @@ impl PrehenAgentHost {
     }
 
     pub fn close_session(&self, id: HostSessionId) -> Result<()> {
+        // Ensure any in-flight work is stopped before dropping the session from
+        // the host registry. This keeps shutdown behavior "real" (best-effort)
+        // instead of just forgetting the handle.
+        let session = self.session_handle(id)?;
+        let _ = self.block_on(async move { session.abort().await });
+
         let removed = self
             .inner
             .sessions
@@ -283,5 +289,50 @@ fn parse_host_delivery_mode(value: &str) -> Result<PrehenAgentDeliveryMode> {
         "steer" => Ok(PrehenAgentDeliveryMode::Steer),
         "follow_up" => Ok(PrehenAgentDeliveryMode::FollowUp),
         other => Err(Error::validation(format!("invalid delivery_mode: {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_session_aborts_underlying_session_handle() {
+        let host = PrehenAgentHost::new().expect("host init");
+        let session_dir = tempfile::tempdir().expect("tempdir");
+        let workspace = tempfile::tempdir().expect("tempdir");
+
+        let config = json!({
+            "model": "test-model",
+            "session_dir": session_dir.path(),
+            "session_id": "sess_close_aborts",
+            "workspace": workspace.path(),
+            "system_prompt": "test system prompt",
+            "base_url": "http://127.0.0.1:1/llm/openai/v1",
+            "api_key": "test-key",
+            "mcp_url": null,
+            "mcp_token": null,
+        });
+        let config_json = serde_json::to_string(&config).expect("config json");
+
+        let id = host.open_session(&config_json).expect("open session");
+        let handle = host.session_handle(id).expect("session handle");
+
+        let initial = host
+            .block_on({
+                let handle = handle.clone();
+                async move { handle.state().await }
+            })
+            .expect("state");
+        assert_eq!(initial["aborted"], json!(false));
+
+        host.close_session(id).expect("close session");
+
+        let after = host
+            .block_on(async move { handle.state().await })
+            .expect("state after close");
+        assert_eq!(after["aborted"], json!(true));
+
+        assert!(host.close_session(id).is_err(), "second close should fail");
     }
 }
