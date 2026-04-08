@@ -93,6 +93,10 @@ defmodule Prehen.Agents.Registry do
           {:error, reason} ->
             log_unsupported_profile(profile, reason)
             acc
+
+          :error ->
+            log_unsupported_profile(profile, :invalid_profile)
+            acc
         end
       end)
       |> Enum.reverse()
