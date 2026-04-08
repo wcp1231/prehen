@@ -44,27 +44,19 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1 do
 
   def consume_event(%__MODULE__{completed?: true}, _event), do: {:error, :contract_failed}
 
-  def consume_event(%__MODULE__{} = state, %{"type" => "message_end"} = event) do
-    case EventProjector.message_end_assistant_text(event) do
-      assistant_text when is_binary(assistant_text) ->
-        {:ok, %{state | assistant_text: assistant_text}, []}
-
-      _other ->
-        {:ok, state, []}
-    end
-  end
-
-  def consume_event(%__MODULE__{} = state, %{"type" => "agent_end"} = event) do
-    with {:ok, assistant_text} <- EventProjector.agent_end_assistant_text(event),
-         {:ok, projected} <- EventProjector.project(event, message_id: state.message_id) do
-      next_state = %{state | assistant_text: assistant_text, completed?: true}
-      {:completed, next_state, projected}
-    end
-  end
-
   def consume_event(%__MODULE__{} = state, %{"type" => _} = event) do
-    with {:ok, projected} <- EventProjector.project(event, message_id: state.message_id) do
-      {:ok, append_assistant_text_deltas(state, projected), projected}
+    with {:ok, projection} <- EventProjector.project_for_parser(event, message_id: state.message_id) do
+      next_state =
+        state
+        |> maybe_append_text(projection.append_text)
+        |> maybe_replace_text(projection.replace_text)
+        |> maybe_mark_completed(projection.completed?)
+
+      if projection.completed? do
+        {:completed, next_state, projection.events}
+      else
+        {:ok, next_state, projection.events}
+      end
     end
   end
 
@@ -123,24 +115,20 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1 do
     end
   end
 
-  defp append_assistant_text_deltas(state, []), do: state
+  defp maybe_append_text(state, nil), do: state
 
-  defp append_assistant_text_deltas(%__MODULE__{} = state, events) when is_list(events) do
-    delta =
-      events
-      |> Enum.reduce("", fn
-        %{"type" => "session.output.delta", "payload" => %{"text" => text}}, acc
-        when is_binary(text) ->
-          acc <> text
+  defp maybe_append_text(%__MODULE__{} = state, text) when is_binary(text),
+    do: %{state | assistant_text: state.assistant_text <> text}
 
-        _other, acc ->
-          acc
-      end)
+  defp maybe_append_text(state, _other), do: state
 
-    if delta == "" do
-      state
-    else
-      %{state | assistant_text: state.assistant_text <> delta}
-    end
-  end
+  defp maybe_replace_text(state, nil), do: state
+
+  defp maybe_replace_text(%__MODULE__{} = state, text) when is_binary(text),
+    do: %{state | assistant_text: text}
+
+  defp maybe_replace_text(state, _other), do: state
+
+  defp maybe_mark_completed(state, true), do: %{state | completed?: true}
+  defp maybe_mark_completed(state, _other), do: state
 end

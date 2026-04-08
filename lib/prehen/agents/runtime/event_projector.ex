@@ -81,13 +81,78 @@ defmodule Prehen.Agents.Runtime.EventProjector do
 
   @spec project_many(list(map()), keyword()) :: {:ok, list(map())} | {:error, term()}
   def project_many(raw_events, opts) when is_list(raw_events) and is_list(opts) do
-    Enum.reduce_while(raw_events, {:ok, []}, fn raw, {:ok, acc} ->
+    raw_events
+    |> Enum.reduce_while({:ok, []}, fn raw, {:ok, acc_lists_rev} ->
       case project(raw, opts) do
-        {:ok, projected} -> {:cont, {:ok, acc ++ projected}}
+        {:ok, projected} -> {:cont, {:ok, [projected | acc_lists_rev]}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
+    |> case do
+      {:ok, acc_lists_rev} ->
+        {:ok, acc_lists_rev |> Enum.reverse() |> List.flatten()}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
+
+  @type parser_projection :: %{
+          events: list(map()),
+          append_text: binary() | nil,
+          replace_text: binary() | nil,
+          completed?: boolean()
+        }
+
+  @spec project_for_parser(map(), keyword()) :: {:ok, parser_projection()} | {:error, term()}
+  def project_for_parser(raw, opts \\ [])
+
+  # PiJsonV1 is a raw protocol parser, not a runtime event consumer. Keep this strict so
+  # stdout streams cannot "smuggle" canonical session events.
+  def project_for_parser(%{"type" => <<"session.", _::binary>>}, _opts), do: {:error, :contract_failed}
+
+  def project_for_parser(%{"type" => "message_end"} = event, _opts) do
+    {:ok,
+     %{
+       events: [],
+       append_text: nil,
+       replace_text: message_end_assistant_text(event),
+       completed?: false
+     }}
+  end
+
+  def project_for_parser(%{"type" => "agent_end"} = event, opts) do
+    with {:ok, assistant_text} <- agent_end_assistant_text(event),
+         {:ok, projected} <- project(event, opts) do
+      {:ok,
+       %{
+         events: projected,
+         append_text: nil,
+         replace_text: assistant_text,
+         completed?: true
+       }}
+    end
+  end
+
+  def project_for_parser(%{"type" => "message_update"} = event, opts) do
+    with {:ok, projected} <- project(event, opts) do
+      {:ok,
+       %{
+         events: projected,
+         append_text: extract_assistant_text_delta(event),
+         replace_text: nil,
+         completed?: false
+       }}
+    end
+  end
+
+  def project_for_parser(%{"type" => _} = event, opts) do
+    with {:ok, projected} <- project(event, opts) do
+      {:ok, %{events: projected, append_text: nil, replace_text: nil, completed?: false}}
+    end
+  end
+
+  def project_for_parser(_raw, _opts), do: {:error, :contract_failed}
 
   defp fetch_message_id(opts) when is_list(opts) do
     case Keyword.get(opts, :message_id) do
@@ -95,6 +160,15 @@ defmodule Prehen.Agents.Runtime.EventProjector do
       _other -> {:error, :contract_failed}
     end
   end
+
+  defp extract_assistant_text_delta(%{
+         "message" => %{"role" => "assistant"},
+         "assistantMessageEvent" => %{"type" => "text_delta", "delta" => delta}
+       })
+       when is_binary(delta),
+       do: delta
+
+  defp extract_assistant_text_delta(_event), do: nil
 
   defp extract_latest_assistant_text(messages) when is_list(messages) do
     messages
