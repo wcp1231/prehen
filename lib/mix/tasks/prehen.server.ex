@@ -5,7 +5,7 @@ defmodule Mix.Tasks.Prehen.Server do
 
   @moduledoc """
   Starts the Prehen OTP application and keeps the VM alive so the HTTP,
-  Phoenix Channel, and inbox surfaces stay available for local use.
+  Phoenix Channel, and app surfaces stay available for local use.
   """
 
   @impl Mix.Task
@@ -43,6 +43,6 @@ defmodule Mix.Tasks.Prehen.Server do
     host = Keyword.get(url_config, :host, "localhost")
     port = Keyword.get(http_config, :port, 4000)
 
-    "http://#{host}:#{port}/inbox"
+    "http://#{host}:#{port}/app"
   end
 end

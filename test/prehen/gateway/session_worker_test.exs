@@ -382,7 +382,7 @@ defmodule Prehen.Gateway.SessionWorkerTest do
     assert attrs.profile_name == "coder"
     assert attrs.agent == "coder"
     assert is_binary(attrs.mcp_token) and attrs.mcp_token != ""
-    assert is_binary(attrs.mcp_url) and String.ends_with?(attrs.mcp_url, "/mcp")
+    assert is_binary(attrs.mcp_url) and String.ends_with?(attrs.mcp_url, "/mcp/v1")
   end
 
   defp session_config(workspace, overrides \\ []) do

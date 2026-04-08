@@ -1,0 +1,8 @@
+[package]
+name = "prehen-vfs"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "prehen-vfs"
+path = "src/main.rs"

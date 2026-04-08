@@ -500,6 +500,6 @@ defmodule Prehen.Gateway.SessionWorker do
     http = Keyword.get(endpoint_config, :http, [])
     port = Keyword.get(http, :port, 4000)
 
-    {:ok, URI.to_string(%URI{scheme: "http", host: "127.0.0.1", port: port, path: "/mcp"})}
+    {:ok, URI.to_string(%URI{scheme: "http", host: "127.0.0.1", port: port, path: "/mcp/v1"})}
   end
 end

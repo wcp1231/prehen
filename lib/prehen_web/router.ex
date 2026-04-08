@@ -14,26 +14,42 @@ defmodule PrehenWeb.Router do
   scope "/", PrehenWeb do
     pipe_through(:browser)
 
-    get("/inbox", InboxPageController, :show)
+    get("/", RootController, :show)
+    get("/app", InboxPageController, :show)
   end
 
   scope "/", PrehenWeb do
     pipe_through(:api)
 
-    post("/mcp", MCPController, :handle)
-    post("/compat/openai/v1/chat/completions", LLMOpenAIController, :create_chat_completion)
-    post("/compat/openai/v1/responses", LLMOpenAIController, :create_response)
+    get("/healthz", OpsController, :healthz)
+    get("/version", OpsController, :version)
+    get("/auth/providers/:provider/start", ProviderAuthController, :start)
+    get("/auth/providers/:provider/callback", ProviderAuthController, :callback)
+    get("/auth/providers/:provider/status", ProviderAuthController, :status)
+    post("/auth/providers/:provider/disconnect", ProviderAuthController, :disconnect)
+    post("/mcp/v1", MCPController, :handle)
+  end
+
+  scope "/llm/openai/v1", PrehenWeb do
+    pipe_through(:api)
+
+    post("/chat/completions", LLMOpenAIController, :create_chat_completion)
+    post("/responses", LLMOpenAIController, :create_response)
+  end
+
+  scope "/api", PrehenWeb do
+    pipe_through(:api)
+
+    get("/agents", AgentController, :index)
     post("/providers", ProviderController, :create)
     get("/providers", ProviderController, :index)
     put("/providers/:provider/credentials", ProviderController, :put_credentials)
-    get("/inbox/sessions", InboxController, :index)
-    post("/inbox/sessions", InboxController, :create)
-    get("/inbox/sessions/:id", InboxController, :show)
-    get("/inbox/sessions/:id/history", InboxController, :history)
-    delete("/inbox/sessions/:id", InboxController, :delete)
 
-    resources("/sessions", SessionController, only: [:create, :show, :delete])
+    get("/sessions", InboxController, :index)
+    post("/sessions", InboxController, :create)
+    get("/sessions/:id", InboxController, :show)
+    get("/sessions/:id/history", InboxController, :history)
+    delete("/sessions/:id", InboxController, :delete)
     post("/sessions/:id/messages", SessionController, :create_message)
-    get("/agents", AgentController, :index)
   end
 end

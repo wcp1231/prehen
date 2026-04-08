@@ -15,12 +15,18 @@ Current direction:
 
 Included today:
 
-- `POST /sessions`
-- `POST /sessions/:id/messages`
-- `GET /sessions/:id`
-- `GET /agents`
-- `GET /inbox`
-- `/inbox/sessions` JSON endpoints
+- `GET /app`
+- `GET /api/agents`
+- `GET /api/sessions`
+- `POST /api/sessions`
+- `GET /api/sessions/:id`
+- `POST /api/sessions/:id/messages`
+- `GET /api/sessions/:id/history`
+- `GET /api/providers`
+- `PUT /api/providers/:provider/credentials`
+- `POST /llm/openai/v1/chat/completions`
+- `POST /llm/openai/v1/responses`
+- `POST /mcp/v1`
 - `session:<gateway_session_id>` Phoenix Channel streaming
 - profile-based prompt and workspace resolution
 - session-scoped MCP auth
@@ -47,7 +53,7 @@ Start the local gateway:
 mix prehen.server
 ```
 
-Then open `http://localhost:4000/inbox`.
+Then open `http://localhost:4000/app`.
 
 For a one-shot CLI run through the same gateway flow:
 
@@ -108,14 +114,19 @@ Provider credentials are stored locally under `~/.prehen/providers/<auth_ref>/cr
 
 Current provider control-plane endpoints:
 
-- `GET /providers`
-- `PUT /providers/:provider/credentials`
+- `GET /api/providers`
+- `PUT /api/providers/:provider/credentials`
 
-Current local LLM gateway endpoint:
+Current local LLM gateway endpoints:
 
 - `POST /llm/openai/v1/chat/completions`
+- `POST /llm/openai/v1/responses`
 
-Current `/agents` payload also exposes each profile's default `provider` and `model`.
+Current MCP endpoint:
+
+- `POST /mcp/v1`
+
+Current `/api/agents` payload also exposes each profile's default `provider` and `model`.
 When a profile uses a virtual route-backed default, that will be `provider: "prehen"` plus `model: "<llm_route_key>"`.
 
 ## Profile Layout
@@ -212,13 +223,18 @@ This published slice is output-only, so `steer` and `followUp` are not covered b
 ## Manual Validation
 
 1. Create `~/.prehen/config.yaml` and the profile directory shown above.
-2. Configure provider credentials through Prehen, for example with `PUT /providers/:provider/credentials`.
+2. Configure provider credentials through Prehen, for example with `PUT /api/providers/:provider/credentials`.
 3. Start the gateway with `mix prehen.server`.
-4. Check `GET /agents` or load `/inbox`.
+4. Check `GET /api/agents` or load `/app`.
 5. Create a `coder` session and send a short prompt.
 6. Confirm streamed output appears and the session remains readable after stop.
+7. Verify the product build entrypoints locally:
+   `make check`
+   `make build-frontend`
+   `make build-vfs`
+   `make package`
 
-If `/agents` is empty, the configured profile failed wrapper support validation in the current environment.
+If `/api/agents` is empty, the configured profile failed wrapper support validation in the current environment.
 
 ## Tests
 
@@ -231,6 +247,51 @@ mix test --no-start test/prehen/agents/wrappers/pi_launch_contract_test.exs test
 PORT=4044 mix test test/prehen/integration/mcp_fs_test.exs test/prehen/client/surface_test.exs test/prehen/gateway/session_worker_test.exs test/prehen/integration/platform_runtime_test.exs
 PORT=4033 mix test test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs
 ```
+
+## Product Build
+
+Prehen treats this repository as the local-first product repository for the Gateway, packaged frontend, and native VFS.
+
+Install frontend dependencies with the checked-in Bun lockfile:
+
+```bash
+cd frontend && bun install --frozen-lockfile
+```
+
+Install a local Rust toolchain with `cargo` on your `PATH` before using the VFS and packaging commands.
+
+The frontend can still be exercised directly with Bun when needed:
+
+```bash
+cd frontend && bun run test
+cd frontend && bun run build
+```
+
+Product-level workflows use the stable `make` entrypoints below:
+
+Test commands:
+
+```bash
+make test-gateway
+make test-frontend
+make test-vfs
+make test-integration
+make check
+```
+
+Build and packaging commands:
+
+```bash
+make build-frontend
+make build-vfs
+make package
+```
+
+`make package` builds a prod release. You can override the default packaging environment with `SECRET_KEY_BASE=... PORT=... make package`.
+
+CI mirrors these same local commands. If a workflow cannot be run locally through `make`, `mix`, `bun`, or `cargo`, it should not be introduced as a CI-only path.
+
+The Rust agent stays separate from this repository and is not packaged here.
 
 ## Architecture
 

@@ -4,7 +4,7 @@ defmodule PrehenWeb.FrontendAssets do
   alias Prehen.Build.Artifacts
 
   @entrypoint "index.html"
-  @asset_prefix "/frontend"
+  @asset_prefix "/app"
 
   def load_manifest do
     with {:ok, body} <- File.read(manifest_path()),

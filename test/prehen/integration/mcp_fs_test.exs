@@ -48,13 +48,13 @@ defmodule Prehen.Integration.MCPFSTest do
     {:ok, table: table}
   end
 
-  test "POST /mcp lists and calls filesystem tools for an authorized session", %{table: table} do
+  test "POST /mcp/v1 lists and calls filesystem tools for an authorized session", %{table: table} do
     assert {:ok, token} = SessionAuth.issue("gw_fs", "coder", mount_table: table)
 
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "list-1",
         "method" => "tools/list",
@@ -72,7 +72,7 @@ defmodule Prehen.Integration.MCPFSTest do
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "ls-1",
         "method" => "tools/call",
@@ -91,7 +91,7 @@ defmodule Prehen.Integration.MCPFSTest do
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "read-1",
         "method" => "tools/call",
@@ -112,7 +112,7 @@ defmodule Prehen.Integration.MCPFSTest do
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "find-1",
         "method" => "tools/call",
@@ -130,7 +130,7 @@ defmodule Prehen.Integration.MCPFSTest do
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "grep-1",
         "method" => "tools/call",
@@ -146,13 +146,13 @@ defmodule Prehen.Integration.MCPFSTest do
     assert matches == [%{"path" => "/workspace/lib/app.ex", "line" => 1}]
   end
 
-  test "POST /mcp writes and edits files through the VFS", %{table: table} do
+  test "POST /mcp/v1 writes and edits files through the VFS", %{table: table} do
     assert {:ok, token} = SessionAuth.issue("gw_fs_write", "coder", mount_table: table)
 
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "write-1",
         "method" => "tools/call",
@@ -172,7 +172,7 @@ defmodule Prehen.Integration.MCPFSTest do
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "edit-1",
         "method" => "tools/call",
@@ -203,14 +203,14 @@ defmodule Prehen.Integration.MCPFSTest do
              "hello world"
   end
 
-  test "POST /mcp rejects writes to a read-only mount", %{table: table} do
+  test "POST /mcp/v1 rejects writes to a read-only mount", %{table: table} do
     session_id = "gw_fs_write_ro"
     assert {:ok, token} = SessionAuth.issue(session_id, "coder", mount_table: table)
 
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "write-ro-1",
         "method" => "tools/call",
@@ -240,7 +240,7 @@ defmodule Prehen.Integration.MCPFSTest do
            end)
   end
 
-  test "POST /mcp keeps mounts isolated per session" do
+  test "POST /mcp/v1 keeps mounts isolated per session" do
     root_a = Path.join(System.tmp_dir!(), "prehen_fs_iso_a_#{System.unique_integer([:positive])}")
     root_b = Path.join(System.tmp_dir!(), "prehen_fs_iso_b_#{System.unique_integer([:positive])}")
 
@@ -291,7 +291,7 @@ defmodule Prehen.Integration.MCPFSTest do
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token_a)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "fs-read-iso-1",
         "method" => "tools/call",
@@ -310,7 +310,7 @@ defmodule Prehen.Integration.MCPFSTest do
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token_b)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "fs-read-iso-2",
         "method" => "tools/call",
@@ -327,14 +327,14 @@ defmodule Prehen.Integration.MCPFSTest do
            } = json_response(conn, 200)
   end
 
-  test "POST /mcp records fs tool audit events", %{table: table} do
+  test "POST /mcp/v1 records fs tool audit events", %{table: table} do
     session_id = "gw_fs_audit"
     assert {:ok, token} = SessionAuth.issue(session_id, "coder", mount_table: table)
 
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "read-audit-1",
         "method" => "tools/call",
@@ -362,7 +362,7 @@ defmodule Prehen.Integration.MCPFSTest do
            end)
   end
 
-  test "POST /mcp returns permission_denied for unreadable files", %{table: table} do
+  test "POST /mcp/v1 returns permission_denied for unreadable files", %{table: table} do
     session_id = "gw_fs_permission_denied"
     path = Path.join(table.mounts["/workspace"].source, "secret.txt")
 
@@ -378,7 +378,7 @@ defmodule Prehen.Integration.MCPFSTest do
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "read-denied-1",
         "method" => "tools/call",
@@ -393,5 +393,21 @@ defmodule Prehen.Integration.MCPFSTest do
              "id" => "read-denied-1",
              "error" => %{"code" => -32004, "message" => "permission_denied"}
            } = json_response(conn, 200)
+  end
+
+  test "POST /mcp is no longer routed", %{table: table} do
+    assert {:ok, token} = SessionAuth.issue("gw_fs_legacy_route", "coder", mount_table: table)
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "legacy-1",
+        "method" => "tools/list",
+        "params" => %{}
+      })
+
+    assert response(conn, 404)
   end
 end

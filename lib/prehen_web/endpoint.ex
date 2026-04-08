@@ -8,8 +8,8 @@ defmodule PrehenWeb.Endpoint do
 
   plug(Plug.Static,
     at: "/",
-    from: :prehen,
-    only: ~w(frontend)
+    from: {:prehen, "priv/static"},
+    only: ~w(app)
   )
 
   plug(Plug.Parsers,

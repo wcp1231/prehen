@@ -41,13 +41,13 @@ defmodule Prehen.Integration.MCPSkillsTest do
     {:ok, prehen_home: prehen_home}
   end
 
-  test "POST /mcp lists and calls skill tools for an authorized session" do
+  test "POST /mcp/v1 lists and calls skill tools for an authorized session" do
     assert {:ok, token} = SessionAuth.issue("gw_1", "coder")
 
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "list-1",
         "method" => "tools/list",
@@ -63,7 +63,7 @@ defmodule Prehen.Integration.MCPSkillsTest do
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "search-1",
         "method" => "tools/call",
@@ -87,7 +87,7 @@ defmodule Prehen.Integration.MCPSkillsTest do
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "load-1",
         "method" => "tools/call",
@@ -106,9 +106,9 @@ defmodule Prehen.Integration.MCPSkillsTest do
     assert body =~ "Coder body."
   end
 
-  test "POST /mcp returns a JSON-RPC unauthorized error without a valid bearer token" do
+  test "POST /mcp/v1 returns a JSON-RPC unauthorized error without a valid bearer token" do
     conn =
-      post(build_conn(), "/mcp", %{
+      post(build_conn(), "/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "unauthorized-1",
         "method" => "tools/list",
@@ -122,13 +122,13 @@ defmodule Prehen.Integration.MCPSkillsTest do
            } = json_response(conn, 401)
   end
 
-  test "POST /mcp keeps tools scoped to the session capability set" do
+  test "POST /mcp/v1 keeps tools scoped to the session capability set" do
     assert {:ok, token} = SessionAuth.issue("gw_2", "coder", capabilities: ["skills.search"])
 
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "restricted-list-1",
         "method" => "tools/list",
@@ -144,7 +144,7 @@ defmodule Prehen.Integration.MCPSkillsTest do
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "restricted-load-1",
         "method" => "tools/call",
@@ -161,14 +161,14 @@ defmodule Prehen.Integration.MCPSkillsTest do
            } = json_response(conn, 200)
   end
 
-  test "POST /mcp rejects non-local requests even with a valid bearer token" do
+  test "POST /mcp/v1 rejects non-local requests even with a valid bearer token" do
     assert {:ok, token} = SessionAuth.issue("gw_3", "coder")
 
     conn =
       build_conn()
       |> Map.put(:remote_ip, {203, 0, 113, 10})
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "remote-1",
         "method" => "tools/list",
@@ -182,13 +182,13 @@ defmodule Prehen.Integration.MCPSkillsTest do
            } = json_response(conn, 403)
   end
 
-  test "POST /mcp returns method_not_found for an unknown JSON-RPC method" do
+  test "POST /mcp/v1 returns method_not_found for an unknown JSON-RPC method" do
     assert {:ok, token} = SessionAuth.issue("gw_1", "coder")
 
     conn =
       build_conn()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> post("/mcp", %{
+      |> post("/mcp/v1", %{
         "jsonrpc" => "2.0",
         "id" => "unknown-1",
         "method" => "unknown/method",
@@ -200,6 +200,22 @@ defmodule Prehen.Integration.MCPSkillsTest do
              "id" => "unknown-1",
              "error" => %{"code" => -32601, "message" => "method_not_found"}
            } = json_response(conn, 200)
+  end
+
+  test "POST /mcp is no longer routed" do
+    assert {:ok, token} = SessionAuth.issue("gw_legacy_route", "coder")
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "legacy-1",
+        "method" => "tools/list",
+        "params" => %{}
+      })
+
+    assert response(conn, 404)
   end
 
   defp tmp_prehen_home(label) do

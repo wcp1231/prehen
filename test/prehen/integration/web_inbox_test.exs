@@ -37,13 +37,13 @@ defmodule Prehen.Integration.WebInboxTest do
   end
 
   test "lists sessions for the inbox page" do
-    conn = get(build_conn(), "/inbox/sessions")
+    conn = get(build_conn(), "/api/sessions")
 
     assert %{"sessions" => []} = json_response(conn, 200)
   end
 
   test "lists agents for the inbox page" do
-    conn = get(build_conn(), "/agents")
+    conn = get(build_conn(), "/api/agents")
 
     assert %{"agents" => agents} = json_response(conn, 200)
 
@@ -62,7 +62,7 @@ defmodule Prehen.Integration.WebInboxTest do
     alpha = fake_profile("alpha", "Alpha")
     set_registry([zebra, alpha], fake_implementations(), ["zebra", "alpha"])
 
-    conn = get(build_conn(), "/agents")
+    conn = get(build_conn(), "/api/agents")
 
     assert %{"agents" => agents} = json_response(conn, 200)
 
@@ -72,12 +72,12 @@ defmodule Prehen.Integration.WebInboxTest do
            ] = Enum.map(agents, &Map.take(&1, ["agent", "default"]))
   end
 
-  test "GET /agents only exposes supported profiles" do
+  test "GET /api/agents only exposes supported profiles" do
     unsupported = fake_profile("unsupported", "Unsupported")
     coder = fake_profile("coder", "Coder")
     set_registry([unsupported, coder], fake_implementations(), ["coder"])
 
-    conn = get(build_conn(), "/agents")
+    conn = get(build_conn(), "/api/agents")
 
     assert %{"agents" => [%{"agent" => "coder", "default" => true}]} = json_response(conn, 200)
   end
@@ -85,16 +85,31 @@ defmodule Prehen.Integration.WebInboxTest do
   test "returns an empty agent list when no agents are configured" do
     set_registry([], [])
 
-    conn = get(build_conn(), "/agents")
+    conn = get(build_conn(), "/api/agents")
 
     assert %{"agents" => []} = json_response(conn, 200)
+  end
+
+  test "legacy inbox and flat protocol routes are gone" do
+    assert response(get(build_conn(), "/inbox"), 404)
+    assert response(get(build_conn(), "/agents"), 404)
+
+    conn =
+      post(build_conn(), "/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => "legacy-mcp-1",
+        "method" => "tools/list",
+        "params" => %{}
+      })
+
+    assert response(conn, 404)
   end
 
   test "supports create detail history and stop through inbox JSON endpoints", %{
     prehen_home: prehen_home
   } do
     conn =
-      post(build_conn(), "/inbox/sessions", %{
+      post(build_conn(), "/api/sessions", %{
         "agent" => "coder",
         "provider" => "anthropic",
         "model" => "claude-sonnet"
@@ -105,20 +120,34 @@ defmodule Prehen.Integration.WebInboxTest do
 
     on_exit(fn -> cleanup_session(session_id) end)
 
-    conn = post(build_conn(), "/sessions/#{session_id}/messages", %{"text" => "hello inbox"})
+    conn = post(build_conn(), "/api/sessions/#{session_id}/messages", %{"text" => "hello inbox"})
 
     assert %{"status" => "accepted", "session_id" => ^session_id, "request_id" => request_id} =
              json_response(conn, 202)
 
-    assert {:ok, history_conn} =
+    assert {:ok, history_response} =
              wait_until(fn ->
-               conn = get(build_conn(), "/inbox/sessions/#{session_id}/history")
+               conn = get(build_conn(), "/api/sessions/#{session_id}/history")
 
                case json_response(conn, 200) do
-                 %{"history" => [_user, _assistant] = history} -> {:ok, history}
-                 _ -> :retry
+                 %{
+                   "history" => [_user, _assistant] = history,
+                   "session" => %{"session_id" => ^session_id} = session,
+                   "events" => events
+                 }
+                 when is_list(events) ->
+                   if Enum.any?(events, &(&1["type"] == "session.output.delta")) do
+                     {:ok, %{history: history, session: session, events: events}}
+                   else
+                     :retry
+                   end
+
+                 _ ->
+                   :retry
                end
              end)
+
+    history_conn = history_response.history
 
     assert [
              %{"kind" => "user_message", "message_id" => ^request_id, "text" => "hello inbox"},
@@ -129,24 +158,30 @@ defmodule Prehen.Integration.WebInboxTest do
              }
            ] = history_conn
 
-    conn = get(build_conn(), "/inbox/sessions/#{session_id}")
+    assert history_response.session["status"] in ["idle", "running", "attached"]
+    assert Enum.any?(history_response.events, &(&1["type"] == "session.output.delta"))
+
+    conn = get(build_conn(), "/api/sessions/#{session_id}")
     assert %{"session" => session} = json_response(conn, 200)
     assert session["session_id"] == session_id
     assert session["agent_name"] == "coder"
     assert session["status"] in ["idle", "running", "attached"]
 
-    conn = get(build_conn(), "/sessions/#{session_id}")
-    assert %{"session" => gateway_session} = json_response(conn, 200)
-    assert gateway_session["provider"] == "anthropic"
-    assert gateway_session["model"] == "claude-sonnet"
-    assert gateway_session["workspace"] == profile_workspace(prehen_home, "coder")
+    conn = get(build_conn(), "/api/sessions/#{session_id}")
+    assert %{"session" => projected_session} = json_response(conn, 200)
+    assert projected_session["session_id"] == session_id
+    assert projected_session["agent_name"] == "coder"
+    assert projected_session["status"] in ["idle", "running", "attached"]
+    refute Map.has_key?(projected_session, "provider")
+    refute Map.has_key?(projected_session, "model")
+    refute Map.has_key?(projected_session, "workspace")
 
-    conn = delete(build_conn(), "/inbox/sessions/#{session_id}")
+    conn = delete(build_conn(), "/api/sessions/#{session_id}")
     assert response(conn, 204) == ""
 
     assert {:ok, detail_conn} =
              wait_until(fn ->
-               conn = get(build_conn(), "/inbox/sessions/#{session_id}")
+               conn = get(build_conn(), "/api/sessions/#{session_id}")
 
                case json_response(conn, 200) do
                  %{"session" => %{"status" => "stopped"} = session} -> {:ok, session}
@@ -160,7 +195,7 @@ defmodule Prehen.Integration.WebInboxTest do
   test "returns a structured create failure when no agents are configured" do
     set_registry([], [])
 
-    conn = post(build_conn(), "/inbox/sessions", %{})
+    conn = post(build_conn(), "/api/sessions", %{})
 
     assert %{"error" => %{"type" => "unprocessable_entity", "message" => message}} =
              json_response(conn, 422)
@@ -170,7 +205,7 @@ defmodule Prehen.Integration.WebInboxTest do
 
   test "rejects workspace overrides for inbox session creation" do
     conn =
-      post(build_conn(), "/inbox/sessions", %{"agent" => "coder", "workspace" => "/tmp/other"})
+      post(build_conn(), "/api/sessions", %{"agent" => "coder", "workspace" => "/tmp/other"})
 
     assert %{"error" => %{"type" => "unprocessable_entity", "message" => message}} =
              json_response(conn, 422)
@@ -183,7 +218,7 @@ defmodule Prehen.Integration.WebInboxTest do
     coder = fake_profile("coder", "Coder")
     set_registry([unsupported, coder], fake_implementations(), ["coder"])
 
-    conn = post(build_conn(), "/inbox/sessions", %{})
+    conn = post(build_conn(), "/api/sessions", %{})
 
     assert %{"session_id" => session_id, "agent" => "coder", "status" => "attached"} =
              json_response(conn, 201)
@@ -191,22 +226,24 @@ defmodule Prehen.Integration.WebInboxTest do
     on_exit(fn -> cleanup_session(session_id) end)
   end
 
-  test "creates an inbox session in the fixed profile workspace", %{prehen_home: prehen_home} do
-    conn = post(build_conn(), "/inbox/sessions", %{"agent" => "coder"})
+  test "creates an inbox session with projection-backed detail", %{} do
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
 
     assert %{"session_id" => session_id, "agent" => "coder", "status" => "attached"} =
              json_response(conn, 201)
 
-    conn = get(build_conn(), "/sessions/#{session_id}")
-    assert %{"session" => %{"workspace" => workspace}} = json_response(conn, 200)
-    assert workspace == profile_workspace(prehen_home, "coder")
-    assert File.dir?(workspace)
+    conn = get(build_conn(), "/api/sessions/#{session_id}")
+    assert %{"session" => session} = json_response(conn, 200)
+    assert session["session_id"] == session_id
+    assert session["agent_name"] == "coder"
+    assert session["status"] == "attached"
+    refute Map.has_key?(session, "workspace")
 
     on_exit(fn -> cleanup_session(session_id) end)
   end
 
   test "returns a structured create failure when the requested profile name is unsupported" do
-    conn = post(build_conn(), "/inbox/sessions", %{"agent" => "missing_profile"})
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "missing_profile"})
 
     assert %{"error" => %{"type" => "unprocessable_entity", "message" => message}} =
              json_response(conn, 422)
@@ -218,7 +255,7 @@ defmodule Prehen.Integration.WebInboxTest do
   test "returns a classified create failure when the profile implementation is misconfigured" do
     set_registry([fake_profile()], [])
 
-    conn = post(build_conn(), "/inbox/sessions", %{"agent" => "coder"})
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
 
     assert %{"error" => %{"type" => "unprocessable_entity", "message" => message}} =
              json_response(conn, 422)
@@ -228,25 +265,25 @@ defmodule Prehen.Integration.WebInboxTest do
   end
 
   test "stopping a retained inbox session is idempotent" do
-    conn = post(build_conn(), "/inbox/sessions", %{"agent" => "coder"})
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
     assert %{"session_id" => session_id, "status" => "attached"} = json_response(conn, 201)
 
     on_exit(fn -> cleanup_session(session_id) end)
 
-    conn = delete(build_conn(), "/inbox/sessions/#{session_id}")
+    conn = delete(build_conn(), "/api/sessions/#{session_id}")
     assert response(conn, 204) == ""
 
-    conn = delete(build_conn(), "/inbox/sessions/#{session_id}")
+    conn = delete(build_conn(), "/api/sessions/#{session_id}")
     assert response(conn, 204) == ""
 
-    conn = get(build_conn(), "/inbox/sessions/#{session_id}")
+    conn = get(build_conn(), "/api/sessions/#{session_id}")
 
     assert %{"session" => %{"session_id" => ^session_id, "status" => "stopped"}} =
              json_response(conn, 200)
   end
 
   test "web inbox flow can create over HTTP and submit over SessionChannel" do
-    conn = post(build_conn(), "/inbox/sessions", %{"agent" => "coder"})
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
     assert %{"session_id" => session_id} = json_response(conn, 201)
 
     {:ok, _, socket} =
@@ -265,15 +302,15 @@ defmodule Prehen.Integration.WebInboxTest do
       1_000
     )
 
-    conn = delete(build_conn(), "/inbox/sessions/#{session_id}")
+    conn = delete(build_conn(), "/api/sessions/#{session_id}")
     assert response(conn, 204)
 
-    conn = get(build_conn(), "/inbox/sessions/#{session_id}")
+    conn = get(build_conn(), "/api/sessions/#{session_id}")
 
     assert %{"session" => %{"session_id" => ^session_id, "status" => "stopped"}} =
              json_response(conn, 200)
 
-    conn = get(build_conn(), "/inbox/sessions/#{session_id}/history")
+    conn = get(build_conn(), "/api/sessions/#{session_id}/history")
     assert %{"history" => history} = json_response(conn, 200)
 
     assert [
@@ -283,7 +320,7 @@ defmodule Prehen.Integration.WebInboxTest do
   end
 
   test "stops a live inbox session even when projection state is missing" do
-    conn = post(build_conn(), "/inbox/sessions", %{"agent" => "coder"})
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
     assert %{"session_id" => session_id, "status" => "attached"} = json_response(conn, 201)
 
     on_exit(fn -> cleanup_session(session_id) end)
@@ -292,7 +329,7 @@ defmodule Prehen.Integration.WebInboxTest do
 
     log =
       capture_log(fn ->
-        conn = delete(build_conn(), "/inbox/sessions/#{session_id}")
+        conn = delete(build_conn(), "/api/sessions/#{session_id}")
         assert response(conn, 204) == ""
 
         assert {:ok, %{session_id: ^session_id, status: :stopped, agent_name: "coder"}} =
@@ -310,12 +347,12 @@ defmodule Prehen.Integration.WebInboxTest do
 
   test "recreates retained row on idempotent delete when registry is already terminal and projection is missing",
        %{} do
-    conn = post(build_conn(), "/inbox/sessions", %{"agent" => "coder"})
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
     assert %{"session_id" => session_id, "status" => "attached"} = json_response(conn, 201)
 
     on_exit(fn -> cleanup_session(session_id) end)
 
-    conn = delete(build_conn(), "/inbox/sessions/#{session_id}")
+    conn = delete(build_conn(), "/api/sessions/#{session_id}")
     assert response(conn, 204) == ""
 
     assert {:ok, %{session_id: ^session_id, status: :stopped, agent_name: "coder"}} =
@@ -328,7 +365,7 @@ defmodule Prehen.Integration.WebInboxTest do
 
     InboxProjection.reset()
 
-    conn = delete(build_conn(), "/inbox/sessions/#{session_id}")
+    conn = delete(build_conn(), "/api/sessions/#{session_id}")
     assert response(conn, 204) == ""
 
     assert {:ok, %{session_id: ^session_id, status: :stopped, agent_name: "coder"}} =

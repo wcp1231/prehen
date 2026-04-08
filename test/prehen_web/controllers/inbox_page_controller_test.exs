@@ -22,7 +22,7 @@ defmodule PrehenWeb.InboxPageControllerTest do
     :ok
   end
 
-  test "serves the packaged inbox HTML shell" do
+  test "serves the packaged app HTML shell" do
     suffix = System.unique_integer([:positive])
 
     manifest = %{
@@ -35,7 +35,7 @@ defmodule PrehenWeb.InboxPageControllerTest do
     manifest_path = write_manifest_fixture!(manifest)
     Application.put_env(:prehen, :frontend_manifest_path, manifest_path)
 
-    conn = get(build_conn(), "/inbox")
+    conn = get(build_conn(), "/app")
     body = html_response(conn, 200)
 
     {:ok, loaded_manifest} = FrontendAssets.load_manifest()
@@ -45,7 +45,7 @@ defmodule PrehenWeb.InboxPageControllerTest do
     assert body =~ "Prehen Inbox"
     assert body =~ ~s(<div id="root"></div>)
     assert body =~ asset_tags
-    assert body =~ ~s(src="/frontend/#{entry["file"]}")
+    assert body =~ ~s(src="/app/#{entry["file"]}")
   end
 
   test "serves the built frontend static assets" do
@@ -70,17 +70,29 @@ defmodule PrehenWeb.InboxPageControllerTest do
     entry = Map.fetch!(manifest, "index.html")
     [loaded_css_path | _] = Map.fetch!(entry, "css")
 
-    js_conn = get(build_conn(), "/frontend/#{entry["file"]}")
-    css_conn = get(build_conn(), "/frontend/#{loaded_css_path}")
+    js_conn = get(build_conn(), "/app/#{entry["file"]}")
+    css_conn = get(build_conn(), "/app/#{loaded_css_path}")
 
     assert response(js_conn, 200) =~ "createRoot"
     assert response(css_conn, 200) =~ "#root"
   end
 
+  test "legacy /inbox path is gone" do
+    legacy_conn = get(build_conn(), "/inbox")
+
+    assert response(legacy_conn, 404)
+  end
+
+  test "legacy /frontend static path is gone" do
+    legacy_conn = get(build_conn(), "/frontend/assets/legacy.js")
+
+    assert response(legacy_conn, 404)
+  end
+
   test "renders a fallback message when the frontend manifest is missing" do
     Application.put_env(:prehen, :frontend_manifest_path, missing_manifest_path())
 
-    conn = get(build_conn(), "/inbox")
+    conn = get(build_conn(), "/app")
     body = html_response(conn, 200)
 
     assert body =~ "mix prehen.build_frontend"
@@ -91,7 +103,7 @@ defmodule PrehenWeb.InboxPageControllerTest do
     manifest_path = write_manifest_fixture!(%{"index.html" => %{}})
     Application.put_env(:prehen, :frontend_manifest_path, manifest_path)
 
-    conn = get(build_conn(), "/inbox")
+    conn = get(build_conn(), "/app")
     body = html_response(conn, 200)
 
     assert body =~ "mix prehen.build_frontend"

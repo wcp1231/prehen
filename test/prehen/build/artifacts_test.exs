@@ -5,9 +5,18 @@ defmodule Prehen.Build.ArtifactsTest do
 
   test "returns stable frontend and native artifact paths" do
     assert Artifacts.repo_root() == Path.expand("../../..", __DIR__)
-    assert Artifacts.frontend_build_dir() =~ "/priv/static/frontend"
-    assert Artifacts.frontend_manifest_path() =~ "/priv/static/frontend/manifest.json"
+    assert Artifacts.frontend_build_dir() =~ "/priv/static/app"
+    assert Artifacts.frontend_manifest_path() =~ "/priv/static/app/manifest.json"
+    assert File.read!(Path.join(Artifacts.repo_root(), "frontend/vite.config.ts")) =~
+             ~s(outDir: "../priv/static/app")
     assert Artifacts.native_dir() =~ "/priv/native"
-    assert Artifacts.native_vfs_target_path() =~ "/priv/native/prehen-vfs"
+    assert Artifacts.native_vfs_target_path() =~ "/priv/native/prehen-vfs#{executable_suffix()}"
+  end
+
+  defp executable_suffix do
+    case :os.type() do
+      {:win32, _} -> ".exe"
+      _ -> ""
+    end
   end
 end

@@ -55,7 +55,7 @@ defmodule Prehen.Integration.LLMOpenAIResponsesGatewayTest do
     %{conn: build_conn(), bypass: bypass}
   end
 
-  test "POST /compat/openai/v1/responses routes through the responses upstream contract", %{
+  test "POST /llm/openai/v1/responses routes through the responses upstream contract", %{
     conn: conn,
     bypass: bypass
   } do
@@ -94,7 +94,7 @@ defmodule Prehen.Integration.LLMOpenAIResponsesGatewayTest do
     end)
 
     conn =
-      post(conn, "/compat/openai/v1/responses", %{
+      post(conn, "/llm/openai/v1/responses", %{
         "model" => "openai/gpt-5",
         "input" => "hello"
       })
@@ -115,7 +115,7 @@ defmodule Prehen.Integration.LLMOpenAIResponsesGatewayTest do
            } = json_response(conn, 200)
   end
 
-  test "POST /compat/openai/v1/responses streams responses-compatible events", %{
+  test "POST /llm/openai/v1/responses streams responses-compatible events", %{
     conn: conn,
     bypass: bypass
   } do
@@ -149,7 +149,7 @@ defmodule Prehen.Integration.LLMOpenAIResponsesGatewayTest do
     end)
 
     conn =
-      post(conn, "/compat/openai/v1/responses", %{
+      post(conn, "/llm/openai/v1/responses", %{
         "model" => "openai/gpt-5",
         "stream" => true,
         "input" => "hello"
@@ -171,7 +171,7 @@ defmodule Prehen.Integration.LLMOpenAIResponsesGatewayTest do
     assert body =~ "data: [DONE]"
   end
 
-  test "POST /compat/openai/v1/responses accepts responses-native tools and tool_choice", %{
+  test "POST /llm/openai/v1/responses accepts responses-native tools and tool_choice", %{
     conn: conn,
     bypass: bypass
   } do
@@ -222,7 +222,7 @@ defmodule Prehen.Integration.LLMOpenAIResponsesGatewayTest do
     end)
 
     conn =
-      post(conn, "/compat/openai/v1/responses", %{
+      post(conn, "/llm/openai/v1/responses", %{
         "model" => "openai/gpt-5",
         "input" => "read file",
         "tools" => [
@@ -257,5 +257,15 @@ defmodule Prehen.Integration.LLMOpenAIResponsesGatewayTest do
                }
              ]
            } = json_response(conn, 200)
+  end
+
+  test "POST /compat/openai/v1/responses is no longer routed", %{conn: conn} do
+    conn =
+      post(conn, "/compat/openai/v1/responses", %{
+        "model" => "openai/gpt-5",
+        "input" => "hello"
+      })
+
+    assert response(conn, 404)
   end
 end

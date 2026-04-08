@@ -879,7 +879,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
     end
   end
 
-  defp local_llm_gateway_base_url, do: "http://127.0.0.1:#{endpoint_port()}/compat/openai/v1"
+  defp local_llm_gateway_base_url, do: "http://127.0.0.1:#{endpoint_port()}/llm/openai/v1"
 
   defp endpoint_port do
     endpoint_config = Application.get_env(:prehen, PrehenWeb.Endpoint, [])

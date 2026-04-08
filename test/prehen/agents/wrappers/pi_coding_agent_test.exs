@@ -102,14 +102,14 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     session_config =
       session_config(workspace,
         implementation: fake_pi_implementation(%{"FAKE_PI_HELP_CONTRACT" => "http_flags"}),
-        mcp_url: "http://127.0.0.1:4010/mcp",
+        mcp_url: "http://127.0.0.1:4010/mcp/v1",
         mcp_token: "token_flags"
       )
 
     assert {:ok, launch} = PiCodingAgent.build_launch_spec(session_config)
 
     assert launch.mcp_status == :configured
-    assert launch.runtime_args |> Enum.join(" ") =~ "--mcp-url http://127.0.0.1:4010/mcp"
+    assert launch.runtime_args |> Enum.join(" ") =~ "--mcp-url http://127.0.0.1:4010/mcp/v1"
     assert launch.runtime_args |> Enum.join(" ") =~ "--mcp-bearer-token token_flags"
     refute Map.has_key?(launch.env, "PREHEN_MCP_URL")
     refute Map.has_key?(launch.env, "PREHEN_MCP_TOKEN")
@@ -121,14 +121,14 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     session_config =
       session_config(workspace,
         implementation: fake_pi_implementation(%{"FAKE_PI_HELP_CONTRACT" => "http_env"}),
-        mcp_url: "http://127.0.0.1:4020/mcp",
+        mcp_url: "http://127.0.0.1:4020/mcp/v1",
         mcp_token: "token_env"
       )
 
     assert {:ok, launch} = PiCodingAgent.build_launch_spec(session_config)
 
     assert launch.mcp_status == :configured
-    assert launch.env["PREHEN_MCP_URL"] == "http://127.0.0.1:4020/mcp"
+    assert launch.env["PREHEN_MCP_URL"] == "http://127.0.0.1:4020/mcp/v1"
     assert launch.env["PREHEN_MCP_TOKEN"] == "token_env"
     refute Enum.member?(launch.runtime_args, "--mcp-url")
     refute Enum.member?(launch.runtime_args, "--mcp-bearer-token")
@@ -140,7 +140,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     session_config =
       session_config(workspace,
         implementation: fake_pi_implementation(%{"FAKE_PI_HELP_CONTRACT" => "none"}),
-        mcp_url: "http://127.0.0.1:4030/mcp",
+        mcp_url: "http://127.0.0.1:4030/mcp/v1",
         mcp_token: "token_none"
       )
 
@@ -255,7 +255,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
             "FAKE_PI_CAPTURE_PATH" => capture_path
           }),
         system_prompt: "PREHEN GLOBAL\n\nSOUL\n\nAGENTS",
-        mcp_url: "http://127.0.0.1:4040/mcp",
+        mcp_url: "http://127.0.0.1:4040/mcp/v1",
         mcp_token: "token_capture"
       )
 
@@ -301,7 +301,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     assert capture["model_arg"] == "openai/gpt-5"
     assert capture["openai_base_url_env"] == llm_gateway_base_url()
     assert capture["openai_api_key_env"] == "prehen-local-gateway"
-    assert capture["mcp_url_arg"] == "http://127.0.0.1:4040/mcp"
+    assert capture["mcp_url_arg"] == "http://127.0.0.1:4040/mcp/v1"
     assert capture["mcp_token_arg"] == "token_capture"
   end
 
@@ -1042,6 +1042,6 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
     http = Keyword.get(endpoint_config, :http, [])
     port = Keyword.get(http, :port, 4000)
 
-    "http://127.0.0.1:#{port}/compat/openai/v1"
+    "http://127.0.0.1:#{port}/llm/openai/v1"
   end
 end

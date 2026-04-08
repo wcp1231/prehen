@@ -46,7 +46,7 @@ defmodule PrehenWeb.ProviderControllerTest do
   end
 
   test "lists configured providers with credential status", %{conn: conn} do
-    conn = get(conn, "/providers")
+    conn = get(conn, "/api/providers")
 
     assert %{"providers" => providers} = json_response(conn, 200)
 
@@ -69,7 +69,7 @@ defmodule PrehenWeb.ProviderControllerTest do
 
   test "stores api key credentials", %{conn: conn, prehen_home: prehen_home} do
     conn =
-      put(conn, "/providers/openai/credentials", %{
+      put(conn, "/api/providers/openai/credentials", %{
         "type" => "api_key",
         "api_key" => "sk-test"
       })
@@ -88,7 +88,7 @@ defmodule PrehenWeb.ProviderControllerTest do
     prehen_home: prehen_home
   } do
     conn =
-      put(conn, "/providers/acme-openai/credentials", %{
+      put(conn, "/api/providers/acme-openai/credentials", %{
         "type" => "api_key",
         "api_key" => "sk-acme"
       })
@@ -112,7 +112,7 @@ defmodule PrehenWeb.ProviderControllerTest do
     prehen_home: prehen_home
   } do
     conn =
-      post(conn, "/providers", %{
+      post(conn, "/api/providers", %{
         "name" => "moonshot",
         "base_url" => "https://moonshot.example/v1",
         "api_key" => "sk-moonshot"
@@ -134,7 +134,7 @@ defmodule PrehenWeb.ProviderControllerTest do
     assert body =~ "moonshot:"
     assert body =~ "https://moonshot.example/v1"
 
-    conn = get(build_conn(), "/providers")
+    conn = get(build_conn(), "/api/providers")
     assert %{"providers" => providers} = json_response(conn, 200)
     assert Enum.any?(providers, &(&1["name"] == "moonshot" and &1["status"] == "configured"))
   end
@@ -164,7 +164,7 @@ defmodule PrehenWeb.ProviderControllerTest do
     )
 
     conn =
-      post(conn, "/providers", %{
+      post(conn, "/api/providers", %{
         "name" => "moonshot",
         "base_url" => "https://new.moonshot.example/v1",
         "api_key" => "sk-new"

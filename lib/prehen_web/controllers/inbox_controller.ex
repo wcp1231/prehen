@@ -2,6 +2,8 @@ defmodule PrehenWeb.InboxController do
   use Phoenix.Controller, formats: [:json]
 
   alias Prehen.Gateway.Inbox
+  alias Prehen.Trace
+  alias PrehenWeb.EventSerializer
 
   action_fallback(PrehenWeb.FallbackController)
 
@@ -30,8 +32,13 @@ defmodule PrehenWeb.InboxController do
   end
 
   def history(conn, %{"id" => session_id}) do
-    with {:ok, history} <- Inbox.history(session_id) do
-      json(conn, %{history: history})
+    with {:ok, history} <- Inbox.history(session_id),
+         {:ok, session} <- Inbox.session_detail(session_id) do
+      json(conn, %{
+        history: history,
+        session: session,
+        events: replay_events(session_id)
+      })
     end
   end
 
@@ -53,6 +60,13 @@ defmodule PrehenWeb.InboxController do
     case Map.get(params, key) do
       nil -> opts
       value -> Keyword.put(opts, opt_key, value)
+    end
+  end
+
+  defp replay_events(session_id) do
+    case Trace.for_session(session_id) do
+      {:ok, events} -> Enum.map(events, &EventSerializer.serialize/1)
+      _ -> []
     end
   end
 end

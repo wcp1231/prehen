@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Prehen.ServerTest do
   use ExUnit.Case, async: false
 
-  test "starts the app and announces the inbox entrypoint" do
+  test "starts the app and announces the app entrypoint" do
     parent = self()
     http = Application.get_env(:prehen, PrehenWeb.Endpoint, []) |> Keyword.get(:http, [])
     port = Keyword.get(http, :port, 4010)
@@ -24,7 +24,7 @@ defmodule Mix.Tasks.Prehen.ServerTest do
 
     assert_receive {:start_task, "app.start", []}
     assert_receive {:announce, announce}
-    assert announce == "Prehen server listening on http://localhost:#{port}/inbox"
+    assert announce == "Prehen server listening on http://localhost:#{port}/app"
     assert_receive :wait_forever
   end
 

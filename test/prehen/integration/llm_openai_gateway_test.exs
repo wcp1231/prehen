@@ -58,7 +58,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     %{conn: build_conn(), bypass: bypass}
   end
 
-  test "POST /compat/openai/v1/chat/completions routes prehen/coder_default through the configured route",
+  test "POST /llm/openai/v1/chat/completions routes prehen/coder_default through the configured route",
        %{
          conn: conn,
          bypass: bypass
@@ -87,7 +87,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     end)
 
     conn =
-      post(conn, "/compat/openai/v1/chat/completions", %{
+      post(conn, "/llm/openai/v1/chat/completions", %{
         "model" => "prehen/coder_default",
         "messages" => [%{"role" => "user", "content" => "hello"}]
       })
@@ -95,7 +95,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     assert %{"choices" => [%{"message" => %{"content" => "ok"}}]} = json_response(conn, 200)
   end
 
-  test "POST /compat/openai/v1/chat/completions accepts direct provider/model refs",
+  test "POST /llm/openai/v1/chat/completions accepts direct provider/model refs",
        %{
          conn: conn,
          bypass: bypass
@@ -124,7 +124,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     end)
 
     conn =
-      post(conn, "/compat/openai/v1/chat/completions", %{
+      post(conn, "/llm/openai/v1/chat/completions", %{
         "model" => "openai/gpt-4.1-mini",
         "messages" => [%{"role" => "user", "content" => "hello"}]
       })
@@ -132,9 +132,9 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     assert %{"choices" => [%{"message" => %{"content" => "direct"}}]} = json_response(conn, 200)
   end
 
-  test "POST /compat/openai/v1/chat/completions rejects bare model ids", %{conn: conn} do
+  test "POST /llm/openai/v1/chat/completions rejects bare model ids", %{conn: conn} do
     conn =
-      post(conn, "/compat/openai/v1/chat/completions", %{
+      post(conn, "/llm/openai/v1/chat/completions", %{
         "model" => "gpt-4.1-mini",
         "messages" => [%{"role" => "user", "content" => "hello"}]
       })
@@ -148,11 +148,11 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
            } = json_response(conn, 400)
   end
 
-  test "POST /compat/openai/v1/chat/completions rejects malformed payloads with 400", %{
+  test "POST /llm/openai/v1/chat/completions rejects malformed payloads with 400", %{
     conn: conn
   } do
     conn =
-      post(conn, "/compat/openai/v1/chat/completions", %{
+      post(conn, "/llm/openai/v1/chat/completions", %{
         "model" => "openai/gpt-4.1-mini",
         "messages" => "not-a-list"
       })
@@ -166,7 +166,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
            } = json_response(conn, 400)
   end
 
-  test "POST /compat/openai/v1/chat/completions bridges req_llm responses into openai-compatible json",
+  test "POST /llm/openai/v1/chat/completions bridges req_llm responses into openai-compatible json",
        %{
          conn: conn,
          bypass: bypass
@@ -198,7 +198,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     end)
 
     conn =
-      post(conn, "/compat/openai/v1/chat/completions", %{
+      post(conn, "/llm/openai/v1/chat/completions", %{
         "model" => "openai/gpt-4.1-mini",
         "messages" => [%{"role" => "user", "content" => "hello"}]
       })
@@ -219,7 +219,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
            |> Enum.any?(&String.starts_with?(&1, "application/json"))
   end
 
-  test "POST /compat/openai/v1/chat/completions bridges req_llm streams into openai-compatible sse",
+  test "POST /llm/openai/v1/chat/completions bridges req_llm streams into openai-compatible sse",
        %{
          conn: conn,
          bypass: bypass
@@ -243,7 +243,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     end)
 
     conn =
-      post(conn, "/compat/openai/v1/chat/completions", %{
+      post(conn, "/llm/openai/v1/chat/completions", %{
         "model" => "openai/gpt-4.1-mini",
         "stream" => true,
         "messages" => [%{"role" => "user", "content" => "hello"}]
@@ -260,7 +260,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
            |> Enum.any?(&String.starts_with?(&1, "text/event-stream"))
   end
 
-  test "POST /compat/openai/v1/chat/completions preserves streaming tool call argument fragments",
+  test "POST /llm/openai/v1/chat/completions preserves streaming tool call argument fragments",
        %{
          conn: conn,
          bypass: bypass
@@ -286,7 +286,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     end)
 
     conn =
-      post(conn, "/compat/openai/v1/chat/completions", %{
+      post(conn, "/llm/openai/v1/chat/completions", %{
         "model" => "openai/gpt-4.1-mini",
         "stream" => true,
         "messages" => [%{"role" => "user", "content" => "read the file"}]
@@ -302,7 +302,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     assert body =~ "data: [DONE]"
   end
 
-  test "POST /compat/openai/v1/chat/completions preserves tool-calling semantics", %{
+  test "POST /llm/openai/v1/chat/completions preserves tool-calling semantics", %{
     conn: conn,
     bypass: bypass
   } do
@@ -358,7 +358,7 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
     end)
 
     conn =
-      post(conn, "/compat/openai/v1/chat/completions", %{
+      post(conn, "/llm/openai/v1/chat/completions", %{
         "model" => "openai/gpt-4.1-mini",
         "messages" => [%{"role" => "user", "content" => "read the file"}],
         "tool_choice" => "required",
@@ -399,5 +399,15 @@ defmodule Prehen.Integration.LLMOpenAIGatewayTest do
                }
              ]
            } = json_response(conn, 200)
+  end
+
+  test "POST /compat/openai/v1/chat/completions is no longer routed", %{conn: conn} do
+    conn =
+      post(conn, "/compat/openai/v1/chat/completions", %{
+        "model" => "openai/gpt-4.1-mini",
+        "messages" => [%{"role" => "user", "content" => "hello"}]
+      })
+
+    assert response(conn, 404)
   end
 end

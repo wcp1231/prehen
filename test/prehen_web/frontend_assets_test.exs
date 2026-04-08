@@ -13,8 +13,8 @@ defmodule PrehenWeb.FrontendAssetsTest do
 
     assert {:ok, html} = FrontendAssets.render_tags(manifest)
 
-    assert html =~ ~s(href="/frontend/assets/index-abc123.css")
-    assert html =~ ~s(src="/frontend/assets/index-abc123.js")
+    assert html =~ ~s(href="/app/assets/index-abc123.css")
+    assert html =~ ~s(src="/app/assets/index-abc123.js")
   end
 
   test "returns an error when the manifest entry is malformed" do

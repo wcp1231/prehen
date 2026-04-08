@@ -36,9 +36,13 @@ export async function deleteSession(sessionId: string): Promise<void> {
 
 export async function replaySession(
   sessionId: string
-): Promise<{ events: Array<Record<string, unknown>> }> {
-  const res = await fetch(`${API_BASE}/sessions/${sessionId}/replay`);
-  if (!res.ok) throw new Error(`Failed to replay session: ${res.status}`);
+): Promise<{
+  history: Array<Record<string, unknown>>;
+  events?: Array<Record<string, unknown>>;
+  session?: Record<string, unknown>;
+}> {
+  const res = await fetch(`${API_BASE}/sessions/${sessionId}/history`);
+  if (!res.ok) throw new Error(`Failed to load session history: ${res.status}`);
   return res.json();
 }
 

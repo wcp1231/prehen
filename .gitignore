@@ -24,4 +24,6 @@ prehen-*.tar
 
 .env
 .prehen/
-priv/static/frontend/
+priv/static/app/
+priv/native/
+native/vfs/target/

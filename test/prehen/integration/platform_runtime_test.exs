@@ -34,9 +34,9 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     {:ok, prehen_home: prehen_home}
   end
 
-  test "control plane HTTP endpoints route through gateway sessions", %{prehen_home: prehen_home} do
+  test "control plane HTTP endpoints route through gateway sessions", %{} do
     conn =
-      post(build_conn(), "/sessions", %{
+      post(build_conn(), "/api/sessions", %{
         "agent" => "coder",
         "provider" => "anthropic",
         "model" => "claude-sonnet"
@@ -47,21 +47,25 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
 
     on_exit(fn -> Surface.stop_session(session_id) end)
 
-    conn = get(build_conn(), "/sessions/#{session_id}")
+    conn = get(build_conn(), "/api/sessions/#{session_id}")
     assert %{"session" => session} = json_response(conn, 200)
+    assert session["session_id"] == session_id
     assert session["agent_name"] == "coder"
-    assert session["provider"] == "anthropic"
-    assert session["model"] == "claude-sonnet"
-    assert session["workspace"] == profile_workspace(prehen_home, "coder")
+    assert session["status"] == "attached"
+    refute Map.has_key?(session, "provider")
+    refute Map.has_key?(session, "model")
+    refute Map.has_key?(session, "workspace")
 
-    conn = post(build_conn(), "/sessions/#{session_id}/messages", %{"text" => "hello from http"})
+    conn =
+      post(build_conn(), "/api/sessions/#{session_id}/messages", %{"text" => "hello from http"})
+
     assert submitted = json_response(conn, 202)
 
     assert submitted["status"] == "accepted"
     assert submitted["session_id"] == session_id
     assert is_binary(submitted["request_id"])
 
-    conn = get(build_conn(), "/agents")
+    conn = get(build_conn(), "/api/agents")
     assert agents = json_response(conn, 200)
 
     assert agents["agents"] == [
@@ -76,8 +80,8 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
            ]
   end
 
-  test "POST /sessions returns a structured error for an unknown profile name" do
-    conn = post(build_conn(), "/sessions", %{"agent" => "missing_profile"})
+  test "POST /api/sessions returns a structured error for an unknown profile name" do
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "missing_profile"})
 
     assert %{"error" => %{"type" => "unprocessable_entity", "message" => message}} =
              json_response(conn, 422)
@@ -86,8 +90,8 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     assert message =~ "missing_profile"
   end
 
-  test "POST /sessions rejects workspace overrides once profile workspaces are fixed" do
-    conn = post(build_conn(), "/sessions", %{"agent" => "coder", "workspace" => "/tmp/other"})
+  test "POST /api/sessions rejects workspace overrides once profile workspaces are fixed" do
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder", "workspace" => "/tmp/other"})
 
     assert %{"error" => %{"type" => "unprocessable_entity", "message" => message}} =
              json_response(conn, 422)
@@ -95,10 +99,10 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     assert message =~ ":workspace_override_not_supported"
   end
 
-  test "POST /sessions returns a classified error for a misconfigured implementation" do
+  test "POST /api/sessions returns a classified error for a misconfigured implementation" do
     set_registry([coder_profile()], [])
 
-    conn = post(build_conn(), "/sessions", %{"agent" => "coder"})
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
 
     assert %{"error" => %{"type" => "unprocessable_entity", "message" => message}} =
              json_response(conn, 422)
@@ -107,7 +111,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     assert message =~ "coder_impl"
   end
 
-  test "route-backed profile defaults stay visible in /agents and allow explicit provider/model override",
+  test "route-backed profile defaults stay visible in /api/agents and allow explicit provider/model override",
        %{
          prehen_home: prehen_home
        } do
@@ -139,7 +143,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
 
     on_exit(fn -> PiAgentFixture.restore_registry!(original) end)
 
-    conn = get(build_conn(), "/agents")
+    conn = get(build_conn(), "/api/agents")
 
     assert %{
              "agents" => [
@@ -152,7 +156,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
            } = json_response(conn, 200)
 
     conn =
-      post(build_conn(), "/sessions", %{
+      post(build_conn(), "/api/sessions", %{
         "agent" => "coder",
         "provider" => "openai",
         "model" => "gpt-4.1-mini"
@@ -162,36 +166,34 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
 
     on_exit(fn -> Surface.stop_session(session_id) end)
 
-    conn = get(build_conn(), "/sessions/#{session_id}")
+    conn = get(build_conn(), "/api/sessions/#{session_id}")
 
-    assert %{"session" => %{"provider" => "openai", "model" => "gpt-4.1-mini"}} =
+    assert %{"session" => %{"session_id" => ^session_id, "agent_name" => "coder"}} =
              json_response(conn, 200)
   end
 
-  test "GET /sessions/:id returns JSON-safe gateway status without worker pid", %{
-    prehen_home: prehen_home
-  } do
-    conn = post(build_conn(), "/sessions", %{"agent" => "coder"})
+  test "GET /api/sessions/:id returns projection-backed detail without worker pid", %{} do
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
     assert %{"session_id" => session_id} = json_response(conn, 201)
 
     on_exit(fn -> Surface.stop_session(session_id) end)
 
-    conn = get(build_conn(), "/sessions/#{session_id}")
+    conn = get(build_conn(), "/api/sessions/#{session_id}")
     assert %{"session" => session} = json_response(conn, 200)
 
     assert session["session_id"] == session_id
     assert session["status"] == "attached"
-    assert session["workspace"] == profile_workspace(prehen_home, "coder")
     refute Map.has_key?(session, "worker_pid")
+    refute Map.has_key?(session, "workspace")
   end
 
-  test "GET /sessions/:id omits worker_pid after retained terminal stop" do
-    conn = post(build_conn(), "/sessions", %{"agent" => "coder"})
+  test "GET /api/sessions/:id omits worker_pid after retained terminal stop" do
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
     assert %{"session_id" => session_id} = json_response(conn, 201)
 
     assert :ok = Surface.stop_session(session_id)
 
-    conn = get(build_conn(), "/sessions/#{session_id}")
+    conn = get(build_conn(), "/api/sessions/#{session_id}")
     assert %{"session" => session} = json_response(conn, 200)
 
     assert session["session_id"] == session_id
@@ -200,18 +202,18 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     assert {:error, :not_found} = Prehen.Gateway.SessionRegistry.fetch_worker(session_id)
   end
 
-  test "POST /sessions/:id/messages returns 400 when message text is missing" do
-    conn = post(build_conn(), "/sessions", %{"agent" => "coder"})
+  test "POST /api/sessions/:id/messages returns 400 when message text is missing" do
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
     assert %{"session_id" => session_id} = json_response(conn, 201)
 
     on_exit(fn -> Surface.stop_session(session_id) end)
 
-    conn = post(build_conn(), "/sessions/#{session_id}/messages", %{})
+    conn = post(build_conn(), "/api/sessions/#{session_id}/messages", %{})
     assert %{"error" => %{"type" => "bad_request"}} = json_response(conn, 400)
   end
 
-  test "DELETE /sessions/:id returns 404 for unknown session" do
-    conn = delete(build_conn(), "/sessions/missing_session")
+  test "DELETE /api/sessions/:id returns 404 for unknown session" do
+    conn = delete(build_conn(), "/api/sessions/missing_session")
     assert %{"error" => %{"type" => "not_found"}} = json_response(conn, 404)
   end
 
@@ -290,7 +292,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     channels: {}
     """)
 
-    conn = post(build_conn(), "/sessions", %{"agent" => "coder"})
+    conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
     assert %{"session_id" => session_id} = json_response(conn, 201)
 
     on_exit(fn -> Surface.stop_session(session_id) end)

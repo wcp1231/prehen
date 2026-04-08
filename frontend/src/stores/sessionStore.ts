@@ -114,9 +114,23 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set({ status: "connecting", sessionId, messages: [], lastSeq: 0, error: null });
 
     try {
-      const { events } = await replaySession(sessionId);
-      for (const event of events) {
+      const replay = await replaySession(sessionId);
+      const supplementalEvents = supplementalReplayEvents(replay.events);
+
+      for (const event of historyToReplayEvents(replay.history, replay.session)) {
         get().handleEvent(event);
+      }
+
+      if (supplementalEvents.length > 0) {
+        prepareAssistantMessageForReplaySupplementals();
+      }
+
+      for (const event of supplementalEvents) {
+        get().handleEvent(event);
+      }
+
+      if (supplementalEvents.length > 0) {
+        finishReplaySupplementals(replay.session);
       }
 
       const callbacks = buildChannelCallbacks(get, set);
@@ -180,6 +194,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       case "ai.llm.delta":
         handleDelta(payload);
         break;
+      case "session.output.delta":
+        handleGatewayOutputDelta(payload);
+        break;
       case "ai.tool.call":
         handleToolCall(payload);
         break;
@@ -190,6 +207,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         handleReactStep(payload);
         break;
       case "ai.session.turn.completed":
+      case "session.output.completed":
         handleTurnCompleted();
         break;
       case "ai.request.failed":
@@ -276,6 +294,22 @@ function handleDelta(payload: Record<string, unknown>) {
   }));
 }
 
+function handleGatewayOutputDelta(payload: Record<string, unknown>) {
+  const rawPayload =
+    payload.payload && typeof payload.payload === "object"
+      ? (payload.payload as Record<string, unknown>)
+      : payload;
+
+  const text = typeof rawPayload.text === "string" ? rawPayload.text : "";
+  if (!text) return;
+
+  getOrCreateAssistantMessage();
+  updateLastAssistantMessage((msg) => ({
+    ...msg,
+    content: msg.content + text,
+  }));
+}
+
 function handleToolCall(payload: Record<string, unknown>) {
   getOrCreateAssistantMessage();
   const toolCall: ToolCall = {
@@ -337,4 +371,86 @@ function handleRequestFailed(payload: Record<string, unknown>) {
     error,
     isStreaming: false,
   }));
+}
+
+function historyToReplayEvents(
+  history: Array<Record<string, unknown>>,
+  session?: Record<string, unknown>
+): Array<Record<string, unknown>> {
+  const events: Array<Record<string, unknown>> = [];
+  const lastAssistantIndex = findLastAssistantIndex(history);
+  const status = typeof session?.status === "string" ? session.status : null;
+
+  for (const [index, entry] of history.entries()) {
+    const kind = entry.kind;
+    const text = typeof entry.text === "string" ? entry.text : "";
+
+    if (kind === "user_message") {
+      events.push({ type: "ai.user.message", text });
+      continue;
+    }
+
+    if (kind === "assistant_message") {
+      events.push({ type: "ai.llm.delta", delta: text });
+
+      if (index !== lastAssistantIndex || status !== "running") {
+        events.push({ type: "ai.session.turn.completed" });
+      }
+    }
+  }
+
+  return events;
+}
+
+function supplementalReplayEvents(
+  events?: Array<Record<string, unknown>>
+): Array<Record<string, unknown>> {
+  if (!Array.isArray(events)) {
+    return [];
+  }
+
+  return events.filter((event) => {
+    const type = event.type;
+
+    return typeof type === "string" && (
+    type === "ai.tool.call" ||
+    type === "ai.tool.result" ||
+    type === "ai.react.step" ||
+    type === "ai.request.failed" ||
+    type === "session.crashed" ||
+    type === "session.ended"
+    );
+  });
+}
+
+function prepareAssistantMessageForReplaySupplementals(): void {
+  useSessionStore.setState((state) => {
+    const lastMsg = state.messages[state.messages.length - 1];
+
+    if (!lastMsg || lastMsg.role !== "assistant") {
+      return state;
+    }
+
+    const messages = [...state.messages];
+    messages[messages.length - 1] = { ...lastMsg, isStreaming: true };
+    return { messages };
+  });
+}
+
+function finishReplaySupplementals(session?: Record<string, unknown>): void {
+  if (session?.status === "running") {
+    return;
+  }
+
+  handleTurnCompleted();
+}
+
+function findLastAssistantIndex(history: Array<Record<string, unknown>>): number {
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    if (history[index].kind === "assistant_message") {
+      return index;
+    }
+  }
+
+  return -1;
 }
