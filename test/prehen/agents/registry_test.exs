@@ -63,8 +63,15 @@ defmodule Prehen.Agents.RegistryTest do
   test "logs unsupported profiles during init and filters them out" do
     profile = PiAgentFixture.profile("coder")
 
+    script_path =
+      write_executable_script("""
+      #!/bin/sh
+      echo "error: unexpected argument '--mode' found" >&2
+      exit 2
+      """)
+
     implementation =
-      PiAgentFixture.implementation("coder", %{"FAKE_PI_MODE" => "invalid_header"})
+      PiAgentFixture.implementation("coder", %{}, command: script_path, args: [])
 
     log =
       capture_log(fn ->
@@ -80,7 +87,30 @@ defmodule Prehen.Agents.RegistryTest do
       end)
 
     assert log =~ ~s(agent profile "coder" filtered out)
-    assert log =~ "contract_failed"
+    assert log =~ "cli_contract_mismatch"
+    assert log =~ "unexpected argument '--mode' found"
+  end
+
+  test "logs stdout excerpts for stdout-based protocol failures" do
+    profile = PiAgentFixture.profile("coder")
+
+    implementation =
+      PiAgentFixture.implementation("coder", %{"FAKE_PI_MODE" => "invalid_header"})
+
+    log =
+      capture_log(fn ->
+        assert {:ok, state} =
+                 Registry.init(
+                   profiles: [profile],
+                   implementations: [implementation]
+                 )
+
+        assert state.supported_ordered == []
+      end)
+
+    assert log =~ "protocol_header_invalid"
+    assert log =~ "stdout="
+    assert log =~ "not_session"
   end
 
   test "keeps supported pi profiles when support_check gets profile environment and prompt context" do
@@ -282,5 +312,17 @@ defmodule Prehen.Agents.RegistryTest do
       end)
 
     assert log =~ "invalid_llm_catalog"
+  end
+
+  defp write_executable_script(contents) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_registry_script_#{System.unique_integer([:positive])}.sh"
+      )
+
+    File.write!(path, contents)
+    File.chmod!(path, 0o755)
+    path
   end
 end

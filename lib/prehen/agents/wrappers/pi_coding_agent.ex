@@ -8,13 +8,11 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
   alias Prehen.Agents.Wrappers.ExecutableHost
   alias Prehen.Agents.Wrappers.PiLaunchContract
   alias Prehen.Agents.Wrappers.PiJsonV1
+  alias Prehen.Agents.Wrappers.PiSupportProbe
 
   @behaviour Wrapper
 
   @recv_call_slack_ms 300
-  @support_check_grace_ms 200
-  @support_check_timeout_ms 5_000
-
   @impl Wrapper
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts)
@@ -49,7 +47,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
   def support_check(%SessionConfig{} = session_config) do
     with {:ok, launch} <- build_launch_spec(session_config),
          {:ok, _resolved_command} <- ExecutableHost.resolve_command(launch.executable),
-         :ok <- run_support_probe(launch_for_turn(launch, "health check")) do
+         :ok <- PiSupportProbe.run(launch_for_turn(launch, "health check")) do
       :ok
     else
       {:error, reason} -> classify_preflight_error(reason)
@@ -568,186 +566,6 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
     }
   end
 
-  defp run_support_probe(run_launch) do
-    caller = self()
-    result_ref = make_ref()
-
-    probe_pid =
-      spawn(fn ->
-        Process.flag(:trap_exit, true)
-        send(caller, {:support_probe_result, result_ref, run_support_probe_worker(run_launch)})
-      end)
-
-    receive do
-      {:support_probe_result, ^result_ref, result} ->
-        result
-    after
-      @support_check_timeout_ms + @support_check_grace_ms + 250 ->
-        Process.exit(probe_pid, :kill)
-        {:error, :contract_failed}
-    end
-  end
-
-  defp run_support_probe_worker(run_launch) do
-    with {:ok, host} <-
-           ExecutableHost.start_link(
-             owner: self(),
-             command: run_launch.command,
-             args: run_launch.args,
-             env: run_launch.env,
-             close_stdin_after_bootstrap: true
-           ) do
-      try do
-        await_support_probe(host, %{
-          buffer: "",
-          stderr: "",
-          header_seen_at: nil,
-          auth_failed?: false
-        })
-      after
-        maybe_stop_host(host)
-      end
-    else
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp await_support_probe(host, probe_state) do
-    if support_probe_stable?(probe_state) do
-      :ok
-    else
-      receive do
-        {:executable_host, ^host, {:stdout, data}} ->
-          case consume_support_stdout(probe_state, data) do
-            {:ok, next_probe_state} -> await_support_probe(host, next_probe_state)
-            {:error, reason} -> {:error, reason}
-          end
-
-        {:executable_host, ^host, {:stderr, data}} ->
-          await_support_probe(host, consume_support_stderr(probe_state, data))
-
-        {:executable_host, ^host, {:exit_status, 0}} ->
-          if support_probe_header_seen?(probe_state), do: :ok, else: {:error, :contract_failed}
-
-        {:executable_host, ^host, {:exit_status, _status}} ->
-          if support_probe_accepts_nonzero_exit?(probe_state),
-            do: :ok,
-            else: {:error, :contract_failed}
-
-        {:executable_host, ^host, {:exit, _reason}} ->
-          if support_probe_accepts_nonzero_exit?(probe_state),
-            do: :ok,
-            else: {:error, :contract_failed}
-      after
-        support_probe_timeout_ms(probe_state) ->
-          if support_probe_stable?(probe_state), do: :ok, else: {:error, :contract_failed}
-      end
-    end
-  end
-
-  defp consume_support_stdout(probe_state, data) do
-    buffer = probe_state.buffer <> data
-    {lines, rest} = split_lines(buffer, [])
-
-    Enum.reduce_while(lines, {:ok, %{probe_state | buffer: rest}}, fn line, {:ok, acc} ->
-      case consume_support_line(acc, line) do
-        {:ok, next_acc} -> {:cont, {:ok, next_acc}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-  end
-
-  defp consume_support_stderr(probe_state, data) when is_binary(data) do
-    stderr = probe_state.stderr <> data
-    %{probe_state | stderr: stderr, auth_failed?: support_probe_auth_failure?(stderr)}
-  end
-
-  defp consume_support_stderr(probe_state, _data), do: probe_state
-
-  defp consume_support_line(probe_state, line) do
-    trimmed = String.trim(line)
-
-    cond do
-      trimmed == "" ->
-        {:ok, probe_state}
-
-      not support_probe_header_seen?(probe_state) ->
-        case Jason.decode(trimmed) do
-          {:ok, %{"type" => "session"}} ->
-            {:ok, %{probe_state | header_seen_at: now_ms()}}
-
-          _other ->
-            {:error, :contract_failed}
-        end
-
-      true ->
-        case Jason.decode(trimmed) do
-          {:ok, %{"type" => type}} when is_binary(type) ->
-            if support_probe_event_type?(type) do
-              {:ok, probe_state}
-            else
-              {:error, :contract_failed}
-            end
-
-          {:ok, _event} ->
-            {:error, :contract_failed}
-
-          {:error, _reason} ->
-            {:error, :contract_failed}
-        end
-    end
-  end
-
-  defp support_probe_header_seen?(%{header_seen_at: seen_at}) when is_integer(seen_at), do: true
-  defp support_probe_header_seen?(_probe_state), do: false
-
-  defp support_probe_stable?(%{header_seen_at: seen_at}) when is_integer(seen_at) do
-    now_ms() - seen_at >= @support_check_grace_ms
-  end
-
-  defp support_probe_stable?(_probe_state), do: false
-
-  defp support_probe_event_type?(type)
-       when type in [
-              "agent_start",
-              "turn_start",
-              "message_start",
-              "message_update",
-              "message_end",
-              "turn_end",
-              "agent_end",
-              "queue_update",
-              "compaction_start",
-              "compaction_end",
-              "auto_retry_start",
-              "auto_retry_end"
-            ],
-       do: true
-
-  defp support_probe_event_type?(<<"tool_execution_", _rest::binary>>), do: true
-  defp support_probe_event_type?(_type), do: false
-
-  defp support_probe_accepts_nonzero_exit?(probe_state) do
-    support_probe_header_seen?(probe_state) and Map.get(probe_state, :auth_failed?, false)
-  end
-
-  defp support_probe_auth_failure?(stderr) when is_binary(stderr) do
-    String.contains?(stderr, "No API key found") or
-      String.contains?(stderr, "Use /login") or
-      String.contains?(stderr, "set an API key environment variable")
-  end
-
-  defp support_probe_timeout_ms(%{header_seen_at: seen_at}) when is_integer(seen_at) do
-    remaining = @support_check_grace_ms - (now_ms() - seen_at)
-    max(remaining, 0)
-  end
-
-  defp support_probe_timeout_ms(_probe_state), do: @support_check_timeout_ms
-
-  defp now_ms do
-    System.monotonic_time(:millisecond)
-  end
-
   defp split_lines(buffer, acc) do
     case :binary.split(buffer, "\n") do
       [line, rest] -> split_lines(rest, [line | acc])
@@ -787,6 +605,9 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
   defp classify_preflight_error(reason)
        when reason in [:capability_failed, :contract_failed, :policy_rejected],
        do: {:error, reason}
+
+  defp classify_preflight_error(%{reason: reason} = detail) when is_atom(reason),
+    do: {:error, detail}
 
   defp classify_preflight_error(_reason), do: {:error, :launch_failed}
 end

@@ -729,7 +729,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
         implementation: fake_pi_implementation(%{"FAKE_PI_MODE" => "event_then_nonzero"})
       )
 
-    assert {:error, :contract_failed} = PiCodingAgent.support_check(session_config)
+    assert {:error, %{reason: :launch_failed}} = PiCodingAgent.support_check(session_config)
   end
 
   test "support_check leaves no probe messages in the caller mailbox after success" do
@@ -752,7 +752,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
         implementation: fake_pi_implementation(%{"FAKE_PI_MODE" => "nonzero_exit"})
       )
 
-    assert {:error, :contract_failed} = PiCodingAgent.support_check(session_config)
+    assert {:error, %{reason: :launch_failed}} = PiCodingAgent.support_check(session_config)
   end
 
   test "support_check ignores provider auth failure after a valid session header" do
@@ -770,7 +770,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
         implementation: fake_pi_implementation(%{"FAKE_PI_MODE" => "unknown_event_then_nonzero"})
       )
 
-    assert {:error, :contract_failed} = PiCodingAgent.support_check(session_config)
+    assert {:error, %{reason: :protocol_event_invalid}} = PiCodingAgent.support_check(session_config)
   end
 
   test "support_check rejects a stream without a valid session header" do
@@ -780,7 +780,48 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
         implementation: fake_pi_implementation(%{"FAKE_PI_MODE" => "invalid_header"})
       )
 
-    assert {:error, :contract_failed} = PiCodingAgent.support_check(session_config)
+    assert {:error, %{reason: :protocol_header_invalid}} = PiCodingAgent.support_check(session_config)
+  end
+
+  test "support_check classifies cli argument rejection with structured details" do
+    workspace = tmp_workspace_path("support_check_cli_contract_mismatch")
+
+    session_config =
+      session_config(workspace,
+        implementation:
+          executable_implementation(
+            workspace,
+            """
+            #!/bin/sh
+            echo "error: unexpected argument '--mode' found" >&2
+            exit 2
+            """
+          ),
+        system_prompt: "You are Prehen coder."
+      )
+
+    assert {:error, %{reason: :cli_contract_mismatch, phase: :support_probe}} =
+             PiCodingAgent.support_check(session_config)
+  end
+
+  test "support_check classifies support probe timeout with structured details" do
+    workspace = tmp_workspace_path("support_check_probe_timeout")
+
+    session_config =
+      session_config(workspace,
+        implementation:
+          executable_implementation(
+            workspace,
+            """
+            #!/bin/sh
+            sleep 6
+            """
+          ),
+        system_prompt: "You are Prehen coder."
+      )
+
+    assert {:error, %{reason: :probe_timeout, phase: :support_probe}} =
+             PiCodingAgent.support_check(session_config)
   end
 
   test "support_check classifies policy rejection directly" do
@@ -853,6 +894,20 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgentTest do
       command: python_command(),
       args: [fake_pi_script_path(), "--mode", "json"],
       env: Map.merge(%{}, extra_env),
+      wrapper: PiCodingAgent
+    }
+  end
+
+  defp executable_implementation(workspace, script_contents) do
+    script_path = Path.join(workspace, "pi_support_probe.sh")
+    File.write!(script_path, script_contents)
+    File.chmod!(script_path, 0o755)
+
+    %Implementation{
+      name: "pi_coding_agent",
+      command: script_path,
+      args: [],
+      env: %{},
       wrapper: PiCodingAgent
     }
   end

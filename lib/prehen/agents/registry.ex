@@ -259,6 +259,18 @@ defmodule Prehen.Agents.Registry do
     end)
   end
 
+  defp format_rejection_reason(%{reason: reason, phase: phase} = detail) do
+    [
+      Atom.to_string(reason),
+      "phase=" <> inspect(phase),
+      if(is_binary(detail[:detail]), do: "detail=" <> detail.detail, else: nil),
+      if(is_binary(detail[:stdout_excerpt]), do: "stdout=" <> inspect(detail.stdout_excerpt), else: nil),
+      if(is_binary(detail[:stderr_excerpt]), do: "stderr=" <> inspect(detail.stderr_excerpt), else: nil)
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+  end
+
   defp format_rejection_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp format_rejection_reason(reason), do: inspect(reason)
 
