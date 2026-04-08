@@ -54,27 +54,34 @@ defmodule Prehen.Agents.Transports.Nif do
 
   @impl true
   def init(opts) do
-    {:ok, %{opts: opts}}
+    native = Keyword.get(opts, :native_module, Native)
+
+    {:ok, %{opts: opts, native: native}}
   end
 
   @impl true
   def handle_call({:open_session, %SessionContext{} = session_context}, _from, state) do
-    {:reply, Native.open_session(session_context), state}
+    result = state.native.open_session(session_context)
+
+    {:reply, result, update_host_session(state, result)}
   end
 
   def handle_call({:submit_turn, %TurnEnvelope{} = turn_envelope}, _from, state) do
-    {:reply, Native.submit_turn(turn_envelope), state}
+    {:reply, state.native.submit_turn(turn_envelope), state}
   end
 
   def handle_call({:send_control, %ControlMessage{} = control_message}, _from, state) do
-    {:reply, Native.send_control(control_message), state}
+    {:reply, state.native.send_control(control_message), state}
   end
 
   def handle_call({:recv_event, timeout}, _from, state) do
-    {:reply, Native.recv_event(timeout), state}
-    end
+    {:reply, state.native.recv_event(timeout), state}
+  end
 
   def handle_call(:abort_turn, _from, state) do
-    {:reply, Native.abort(state[:host_session]), state}
+    {:reply, state.native.abort(state[:host_session]), state}
   end
+
+  defp update_host_session(state, {:ok, host_session}), do: Map.put(state, :host_session, host_session)
+  defp update_host_session(state, _), do: Map.delete(state, :host_session)
 end

@@ -6,6 +6,11 @@ defmodule Prehen.Agents.Transports.NifTest do
   alias Prehen.Agents.Runtime.TurnEnvelope
   alias Prehen.Agents.Transports.Nif
 
+  setup do
+    Prehen.Agents.Transports.NifTest.NativeStub.ensure_table()
+    :ok
+  end
+
   test "start_link returns a live runtime process and stop shuts it down cleanly" do
     assert {:ok, runtime} = Nif.start_link(session_context: session_context())
     assert Process.alive?(runtime)
@@ -19,6 +24,22 @@ defmodule Prehen.Agents.Transports.NifTest do
 
     assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
 
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "open_session persists host_session and abort_turn uses it" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: Prehen.Agents.Transports.NifTest.NativeStub
+             )
+
+    assert {:ok, :native_host_session} = Nif.open_session(runtime, session_context())
+    assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
+    assert :native_host_session ==
+             Prehen.Agents.Transports.NifTest.NativeStub.last_abort_session(runtime)
+
+    Prehen.Agents.Transports.NifTest.NativeStub.reset(runtime)
     assert :ok = Nif.stop(runtime)
   end
 
@@ -67,5 +88,42 @@ defmodule Prehen.Agents.Transports.NifTest do
 
   defp tmp_path(suffix) do
     Path.join(System.tmp_dir!(), "prehen_nif_#{suffix}")
+  end
+
+  defmodule NativeStub do
+    @table :prehen_nif_test_native_stub
+
+    def ensure_table do
+      case :ets.whereis(@table) do
+        :undefined -> :ets.new(@table, [:named_table, :public, :set])
+        _ -> :ok
+      end
+    end
+
+    def open_session(_), do: {:ok, :native_host_session}
+    def submit_turn(_), do: {:error, :transport_unavailable}
+    def send_control(_), do: {:error, :transport_unavailable}
+    def recv_event(_), do: {:error, :transport_unavailable}
+
+    def abort(host_session) do
+      ensure_table()
+      :ets.insert(@table, {self(), host_session})
+
+      {:error, :transport_unavailable}
+    end
+
+    def last_abort_session(runtime) do
+      ensure_table()
+
+      case :ets.lookup(@table, runtime) do
+        [{^runtime, session}] -> session
+        _ -> nil
+      end
+    end
+
+    def reset(runtime) do
+      ensure_table()
+      :ets.delete(@table, runtime)
+    end
   end
 end
