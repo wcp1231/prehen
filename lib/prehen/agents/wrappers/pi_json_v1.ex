@@ -1,6 +1,8 @@
 defmodule Prehen.Agents.Wrappers.PiJsonV1 do
   @moduledoc false
 
+  alias Prehen.Agents.Runtime.EventProjector
+
   defstruct [
     :message_id,
     :buffer,
@@ -8,18 +10,6 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1 do
     :assistant_text,
     :completed?
   ]
-
-  @known_ignored_types ~w(
-    agent_start
-    turn_start
-    message_start
-    turn_end
-    queue_update
-    compaction_start
-    compaction_end
-    auto_retry_start
-    auto_retry_end
-  )
 
   def new_run(attrs) when is_list(attrs), do: new_run(Map.new(attrs))
 
@@ -54,55 +44,30 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1 do
 
   def consume_event(%__MODULE__{completed?: true}, _event), do: {:error, :contract_failed}
 
-  def consume_event(%__MODULE__{} = state, %{"type" => "message_update"} = event) do
-    case extract_assistant_text_delta(event) do
-      nil ->
-        {:ok, state, []}
-
-      delta ->
-        next_state = %{state | assistant_text: state.assistant_text <> delta}
-
-        {:ok, next_state,
-         [
-           %{
-             "type" => "session.output.delta",
-             "payload" => %{"message_id" => state.message_id, "text" => delta}
-           }
-         ]}
-    end
-  end
-
-  def consume_event(%__MODULE__{} = state, %{"type" => "message_end", "message" => message}) do
-    {:ok, %{state | assistant_text: extract_message_text(message) || state.assistant_text}, []}
-  end
-
-  def consume_event(%__MODULE__{} = state, %{"type" => "message_end"}), do: {:ok, state, []}
-
-  def consume_event(%__MODULE__{} = state, %{"type" => "agent_end"} = event) do
-    case extract_latest_assistant_text(Map.get(event, "messages")) do
+  def consume_event(%__MODULE__{} = state, %{"type" => "message_end"} = event) do
+    case EventProjector.message_end_assistant_text(event) do
       assistant_text when is_binary(assistant_text) ->
-        next_state = %{state | assistant_text: assistant_text, completed?: true}
-
-        {:completed, next_state,
-         [
-           %{
-             "type" => "session.output.completed",
-             "payload" => %{"message_id" => state.message_id}
-           }
-         ]}
+        {:ok, %{state | assistant_text: assistant_text}, []}
 
       _other ->
-        {:error, :contract_failed}
+        {:ok, state, []}
     end
   end
 
-  def consume_event(%__MODULE__{} = state, %{"type" => <<"tool_execution_", _::binary>>}),
-    do: {:ok, state, []}
+  def consume_event(%__MODULE__{} = state, %{"type" => "agent_end"} = event) do
+    with {:ok, assistant_text} <- EventProjector.agent_end_assistant_text(event),
+         {:ok, projected} <- EventProjector.project(event, message_id: state.message_id) do
+      next_state = %{state | assistant_text: assistant_text, completed?: true}
+      {:completed, next_state, projected}
+    end
+  end
 
-  def consume_event(%__MODULE__{} = state, %{"type" => type}) when type in @known_ignored_types,
-    do: {:ok, state, []}
+  def consume_event(%__MODULE__{} = state, %{"type" => _} = event) do
+    with {:ok, projected} <- EventProjector.project(event, message_id: state.message_id) do
+      {:ok, append_assistant_text_deltas(state, projected), projected}
+    end
+  end
 
-  def consume_event(%__MODULE__{}, %{"type" => _}), do: {:error, :contract_failed}
   def consume_event(%__MODULE__{}, _event), do: {:error, :contract_failed}
 
   defp consume_line(state, line) do
@@ -158,43 +123,24 @@ defmodule Prehen.Agents.Wrappers.PiJsonV1 do
     end
   end
 
-  defp extract_assistant_text_delta(%{
-         "message" => %{"role" => "assistant"},
-         "assistantMessageEvent" => %{"type" => "text_delta", "delta" => delta}
-       })
-       when is_binary(delta),
-       do: delta
+  defp append_assistant_text_deltas(state, []), do: state
 
-  defp extract_assistant_text_delta(_event), do: nil
+  defp append_assistant_text_deltas(%__MODULE__{} = state, events) when is_list(events) do
+    delta =
+      events
+      |> Enum.reduce("", fn
+        %{"type" => "session.output.delta", "payload" => %{"text" => text}}, acc
+        when is_binary(text) ->
+          acc <> text
 
-  defp extract_latest_assistant_text(messages) when is_list(messages) do
-    messages
-    |> Enum.reverse()
-    |> Enum.find_value(fn
-      %{"role" => "assistant", "content" => content} -> extract_content_text(content)
-      _other -> nil
-    end)
-  end
+        _other, acc ->
+          acc
+      end)
 
-  defp extract_latest_assistant_text(_messages), do: nil
-
-  defp extract_message_text(%{"role" => "assistant", "content" => content}),
-    do: extract_content_text(content)
-
-  defp extract_message_text(_message), do: nil
-
-  defp extract_content_text(content) when is_list(content) do
-    content
-    |> Enum.map(fn
-      %{"type" => "text", "text" => text} when is_binary(text) -> text
-      _other -> ""
-    end)
-    |> Enum.join()
-    |> case do
-      "" -> nil
-      text -> text
+    if delta == "" do
+      state
+    else
+      %{state | assistant_text: state.assistant_text <> delta}
     end
   end
-
-  defp extract_content_text(_content), do: nil
 end
