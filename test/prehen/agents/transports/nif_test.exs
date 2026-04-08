@@ -34,7 +34,7 @@ defmodule Prehen.Agents.Transports.NifTest do
                native_module: Prehen.Agents.Transports.NifTest.NativeStub
              )
 
-    assert {:ok, %{host_session: :native_host_session}} =
+    assert {:ok, %{status: :connected}} =
              Nif.open_session(runtime, session_context())
 
     assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
@@ -52,7 +52,7 @@ defmodule Prehen.Agents.Transports.NifTest do
                native_module: Prehen.Agents.Transports.NifTest.NativeStub
              )
 
-    assert {:ok, %{host_session: :native_host_session}} =
+    assert {:ok, %{status: :connected}} =
              Nif.open_session(runtime, session_context())
 
     assert {:error, :session_already_open} = Nif.open_session(runtime, session_context())
@@ -78,6 +78,36 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert {:error, :transport_unavailable} = Nif.recv_event(runtime, 10)
     assert {:error, :transport_unavailable} = Nif.support_check(session_context())
 
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "malformed native open reply with nil payload fails and state stays closed" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: Prehen.Agents.Transports.NifTest.MalformedNativeStub
+             )
+
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
+    assert nil ==
+             Prehen.Agents.Transports.NifTest.MalformedNativeStub.last_abort_session(runtime)
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "malformed native open reply with unexpected map fails and state stays closed" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: Prehen.Agents.Transports.NifTest.MalformedNativeMapStub
+             )
+
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
+    assert nil ==
+             Prehen.Agents.Transports.NifTest.MalformedNativeMapStub.last_abort_session(runtime)
     assert :ok = Nif.stop(runtime)
   end
 
@@ -113,6 +143,7 @@ defmodule Prehen.Agents.Transports.NifTest do
 
   defmodule NativeStub do
     @table :prehen_nif_test_native_stub
+    @response_table :prehen_nif_test_native_stub_responses
 
     def ensure_table do
       case :ets.whereis(@table) do
@@ -121,7 +152,7 @@ defmodule Prehen.Agents.Transports.NifTest do
       end
     end
 
-    def open_session(_), do: {:ok, :native_host_session}
+    def open_session(_), do: response_for(self()) || {:ok, :native_host_session}
     def open_session_malformed(_), do: {:ok, nil}
     def submit_turn(_), do: {:error, :transport_unavailable}
     def send_control(_), do: {:error, :transport_unavailable}
@@ -146,6 +177,29 @@ defmodule Prehen.Agents.Transports.NifTest do
     def reset(runtime) do
       ensure_table()
       :ets.delete(@table, runtime)
+      ensure_response_table()
+      :ets.delete(@response_table, runtime)
+    end
+
+    def set_next_open_response(runtime, response) do
+      ensure_response_table()
+      :ets.insert(@response_table, {runtime, response})
+    end
+
+    defp response_for(runtime) do
+      ensure_response_table()
+
+      case :ets.take(@response_table, runtime) do
+        [{^runtime, response}] -> response
+        _ -> nil
+      end
+    end
+
+    defp ensure_response_table do
+      case :ets.whereis(@response_table) do
+        :undefined -> :ets.new(@response_table, [:named_table, :public, :set])
+        _ -> :ok
+      end
     end
   end
 

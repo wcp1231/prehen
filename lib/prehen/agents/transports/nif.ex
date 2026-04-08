@@ -70,9 +70,7 @@ defmodule Prehen.Agents.Transports.Nif do
       {:ok, payload} ->
         case extract_host_session(payload) do
           {:ok, host_session} ->
-            reply = {:ok, %{host_session: host_session}}
-
-            {:reply, reply, %{state | host_session: host_session}}
+            {:reply, {:ok, %{status: :connected}}, %{state | host_session: host_session}}
 
           :error ->
             {:reply, {:error, :contract_failed}, state}
@@ -102,7 +100,8 @@ defmodule Prehen.Agents.Transports.Nif do
   defp extract_host_session(%{host_session: host_session}) when not is_nil(host_session),
     do: {:ok, host_session}
 
-  defp extract_host_session(host_session) when not is_nil(host_session), do: {:ok, host_session}
+  defp extract_host_session(host_session) when not is_nil(host_session) and not is_map(host_session),
+    do: {:ok, host_session}
 
   defp extract_host_session(_), do: :error
 end
