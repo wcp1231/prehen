@@ -7,8 +7,9 @@ Current direction:
 - users select profiles, not raw runtimes
 - each profile lives under `~/.prehen/profiles/<profile_id>`
 - the profile directory is the fixed runtime workspace
-- Prehen builds the system prompt and owns session routing
-- `PiCodingAgent` launches local `pi --mode json` processes per turn
+- Prehen owns the runtime launch contract and session routing
+- user runtime config is limited to `command` and `env`
+- the Gateway launches agents through `run --stdio-json` with `--model`, `--session-dir`, `--session-id`, `--workspace`, `--system-prompt`, and PREHEN envs
 - higher-level Prehen capabilities are exposed through local HTTP MCP
 
 ## MVP
@@ -106,7 +107,7 @@ channels: {}
 mounts: {}
 ```
 
-The current runtime implementation is still `pi`, but users work with profiles. Users still choose provider/model defaults via profile config or overrides. User-editable runtime config in `~/.prehen/config.yaml` only covers the `pi` command and its environment. Prehen owns how those choices are translated into the runtime launch contract, including the injected CLI args like `--mode json`, prompt assembly, and MCP flags, not the user config or the repo's `config/*.exs`.
+The current runtime implementation still goes through the Gateway-owned V1 contract, but users work with profiles. Users still choose provider/model defaults through profile config or overrides. User-editable runtime config in `~/.prehen/config.yaml` only covers the runtime `command` and static `env`. Prehen owns how those choices are translated into the launch contract, including `run --stdio-json`, `--model`, `--session-dir`, `--session-id`, `--workspace`, `--system-prompt`, and the `PREHEN_*` environment variables.
 
 Provider credentials are stored locally under `~/.prehen/providers/<auth_ref>/credentials.json`.
 
@@ -198,9 +199,20 @@ MCP access is session-scoped:
 - tokens are invalidated when the session stops
 - requests must be local-only
 
-## Pi Runtime Notes
+## Runtime Notes
 
-`PiCodingAgent` now launches `pi` from the fixed profile workspace and appends the resolved system prompt to each turn launch.
+The Gateway-owned V1 runtime contract keeps the startup surface explicit:
+
+```bash
+run --stdio-json \
+  --model <provider/model> \
+  --session-dir <session-dir> \
+  --session-id <session-id> \
+  --workspace <workspace> \
+  --system-prompt <system-prompt>
+```
+
+The runtime also receives the Prehen environment it needs to talk back to the Gateway, including `PREHEN_API_KEY` and, when available, `PREHEN_BASE_URL`.
 
 Prehen also probes whether the installed `pi` exposes a recognized MCP ingestion contract. Deterministic wrapper tests use a fake `pi` fixture; a real `pi` contract smoke remains opt-in:
 
@@ -208,10 +220,11 @@ Prehen also probes whether the installed `pi` exposes a recognized MCP ingestion
 PREHEN_REAL_PI_MCP_CONTRACT=1 mix test --no-start test/prehen/integration/pi_mcp_contract_smoke_test.exs
 ```
 
-## Pi JSON Wire Protocol
+## Runtime Protocol
 
-The current stable wire target is the single-shot `pi --mode json` path. Start with:
+The stable long-term target for this launch surface is the V1 runtime contract spec. Start with:
 
+- `docs/superpowers/specs/2026-04-08-prehen-agent-runtime-contract-v1-design.md`
 - `docs/protocols/pi-json-v1.md`
 - `docs/protocols/pi-json-v1-compatibility.md`
 - `docs/protocols/testing-strategy.md`

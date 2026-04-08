@@ -9,6 +9,10 @@ Builds on:
 
 ## 1. Summary
 
+This document is a transition bridge for the older launch-contract work. The long-term target contract is now the dedicated V1 runtime spec:
+
+`docs/superpowers/specs/2026-04-08-prehen-agent-runtime-contract-v1-design.md`
+
 Prehen should hard-cut agent runtime configuration to a thin user-owned surface and move the full launch contract into the Gateway.
 
 For the current `pi` integration this means:
@@ -18,7 +22,7 @@ For the current `pi` integration this means:
 - the Gateway wrapper must generate the full command-line launch contract itself
 - support-check failures must return structured diagnostic reasons instead of collapsing most failures into `contract_failed`
 
-This change is intentionally not backward compatible.
+This change is intentionally not backward compatible and should be read as the migration path toward the V1 runtime contract, not as the final shape.
 
 If a runtime executable no longer matches the Gateway-owned launch contract, Prehen should reject it explicitly and say why.
 
