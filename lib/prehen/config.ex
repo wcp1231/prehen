@@ -7,6 +7,7 @@ defmodule Prehen.Config do
   alias Prehen.Agents.Profile
   alias Prehen.Agents.SessionConfig
   alias Prehen.LLM.Catalog
+  alias Prehen.RuntimeConfig
   alias Prehen.UserConfig
 
   @default_timeout_ms 15_000
@@ -15,6 +16,9 @@ defmodule Prehen.Config do
 
   @spec load(keyword()) :: map()
   def load(overrides \\ []) do
+    explicit_user_config? = Keyword.has_key?(overrides, :user_config)
+    raw_user_config = Keyword.get(overrides, :user_config)
+
     user_config =
       cond do
         Keyword.has_key?(overrides, :user_config) ->
@@ -28,6 +32,15 @@ defmodule Prehen.Config do
       end
 
     {llm_catalog, llm_catalog_status} = build_llm_catalog(user_config)
+    runtime_source =
+      if explicit_user_config? do
+        raw_user_config
+      else
+        user_config
+      end
+
+    agent_implementations = agent_implementations_config(overrides, runtime_source)
+    agent_profiles = agent_profiles_config(overrides, user_config, agent_implementations, explicit_user_config?)
 
     %{
       timeout_ms: int_config(overrides, :timeout_ms, "PREHEN_TIMEOUT_MS", @default_timeout_ms),
@@ -35,8 +48,8 @@ defmodule Prehen.Config do
       mounts: Map.get(user_config, :mounts, %{}),
       llm_catalog: llm_catalog,
       llm_catalog_status: llm_catalog_status,
-      agent_profiles: agent_profiles_config(overrides, user_config),
-      agent_implementations: agent_implementations_config(overrides, user_config)
+      agent_profiles: agent_profiles,
+      agent_implementations: agent_implementations
     }
   end
 
@@ -161,18 +174,52 @@ defmodule Prehen.Config do
     end
   end
 
-  defp agent_profiles_config(overrides, user_config) do
-    if Keyword.has_key?(overrides, :agent_profiles) do
-      overrides
-      |> Keyword.fetch!(:agent_profiles)
-      |> normalize_agent_profiles()
+  defp agent_profiles_config(overrides, user_config, agent_implementations, explicit_user_config?) do
+    profiles =
+      if Keyword.has_key?(overrides, :agent_profiles) do
+        overrides
+        |> Keyword.fetch!(:agent_profiles)
+        |> normalize_agent_profiles()
+      else
+        user_config
+        |> Map.get(:profiles, [])
+        |> bridge_user_profiles()
+        |> normalize_agent_profiles()
+      end
+
+    if explicit_user_config? or Keyword.has_key?(overrides, :agent_profiles) do
+      profiles
     else
-      user_config
-      |> Map.get(:profiles, [])
-      |> bridge_user_profiles()
-      |> normalize_agent_profiles()
+      filter_profiles_by_available_implementations(profiles, agent_implementations)
     end
   end
+
+  defp filter_profiles_by_available_implementations(profiles, agent_implementations) do
+    implementation_names =
+      agent_implementations
+      |> Enum.map(& &1.name)
+      |> MapSet.new()
+
+    Enum.filter(profiles, fn profile ->
+      MapSet.member?(implementation_names, profile.implementation)
+    end)
+  end
+
+  defp bridge_user_profiles(profiles) when is_list(profiles) do
+    Enum.reduce(profiles, [], fn profile, acc ->
+      case bridge_user_profile(profile) do
+        {:ok, bridged_profile} ->
+          [bridged_profile | acc]
+
+        {:drop, reason} ->
+          log_dropped_user_profile(profile, reason)
+          acc
+      end
+    end)
+    |> Enum.reverse()
+  end
+
+  defp bridge_user_profiles(_profiles), do: []
 
   defp agent_implementations_config(overrides, user_config) do
     cond do
@@ -226,29 +273,13 @@ defmodule Prehen.Config do
 
   defp normalize_agent_profiles(_profiles), do: []
 
-  defp bridge_user_profiles(profiles) when is_list(profiles) do
-    Enum.reduce(profiles, [], fn profile, acc ->
-      case bridge_user_profile(profile) do
-        {:ok, bridged_profile} ->
-          [bridged_profile | acc]
-
-        {:drop, reason} ->
-          log_dropped_user_profile(profile, reason)
-          acc
-      end
-    end)
-    |> Enum.reverse()
-  end
-
-  defp bridge_user_profiles(_profiles), do: []
-
   defp bridge_user_runtimes(runtimes) when is_map(runtimes) do
     Enum.reduce(runtimes, [], fn {name, attrs}, acc ->
-      case bridge_user_runtime(name, attrs) do
+      case RuntimeConfig.build_implementation(name, attrs) do
         {:ok, implementation} ->
           [implementation | acc]
 
-        {:drop, reason} ->
+        {:error, reason} ->
           Logger.warning(
             "Dropped user runtime #{inspect(name)}: #{format_runtime_drop_reason(reason)}"
           )
@@ -356,19 +387,6 @@ defmodule Prehen.Config do
   defp default_llm_model(%{model: model}) when is_binary(model), do: model
   defp default_llm_model(%{"model" => model}) when is_binary(model), do: model
   defp default_llm_model(_default_llm), do: nil
-
-  defp bridge_user_runtime("pi", attrs) when is_map(attrs) do
-    {:ok,
-     %{
-       name: "pi_coding_agent",
-       command: normalize_optional_string(Map.get(attrs, "command")) || pi_coding_agent_command(),
-       args: normalize_runtime_args(Map.get(attrs, "args")) || ["--mode", "json"],
-       env: normalize_env(Map.get(attrs, "env")),
-       wrapper: Prehen.Agents.Wrappers.PiCodingAgent
-     }}
-  end
-
-  defp bridge_user_runtime(runtime, _attrs), do: {:drop, {:unsupported_runtime, runtime}}
 
   defp normalize_agent_implementations(%{} = implementations) do
     implementations
@@ -516,9 +534,6 @@ defmodule Prehen.Config do
   defp normalize_optional_string(value) when is_atom(value), do: to_string(value)
   defp normalize_optional_string(_value), do: nil
 
-  defp normalize_runtime_args(values) when is_list(values), do: Enum.map(values, &to_string/1)
-  defp normalize_runtime_args(_values), do: nil
-
   defp default_prompt_profile(name), do: "#{name}_default"
 
   defp default_agent_implementations do
@@ -576,8 +591,8 @@ defmodule Prehen.Config do
 
   defp format_drop_reason(other), do: inspect(other)
 
-  defp format_runtime_drop_reason({:unsupported_runtime, runtime}),
-    do: "unsupported runtime #{inspect(runtime)}"
+  defp format_runtime_drop_reason({:launch_config_invalid, detail}),
+    do: "launch_config_invalid: #{inspect(detail)}"
 
   defp format_runtime_drop_reason(other), do: inspect(other)
 

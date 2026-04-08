@@ -747,7 +747,6 @@ defmodule Prehen.ConfigTest do
           runtimes: %{
             "pi" => %{
               "command" => "pi",
-              "args" => ["--mode", "json", "--provider", "github-copilot"],
               "env" => %{"PI_TRACE" => "1"}
             }
           }
@@ -758,10 +757,49 @@ defmodule Prehen.ConfigTest do
              %Implementation{
                name: "pi_coding_agent",
                command: "pi",
-               args: ["--mode", "json", "--provider", "github-copilot"],
                env: %{"PI_TRACE" => "1"},
                wrapper: Prehen.Agents.Wrappers.PiCodingAgent
              }
            ] = config.agent_implementations
+  end
+
+  test "drops runtimes with args before support-check probing and still leaves bridged profiles unresolved" do
+    log =
+      capture_log(fn ->
+        config =
+          Config.load(
+            user_config: %{
+              profiles: [
+                %{
+                  id: "coder",
+                  label: "Coder",
+                  runtime: "pi",
+                  default_provider: "github-copilot",
+                  default_model: "gpt-5.4-mini",
+                  enabled: true
+                }
+              ],
+              providers: %{},
+              channels: %{},
+              mounts: %{},
+              runtimes: %{
+                "pi" => %{
+                  "command" => "pi",
+                  "args" => ["--mode", "json"]
+                }
+              }
+            }
+          )
+
+        assert config.agent_implementations == []
+        assert [%Profile{name: "coder"}] = config.agent_profiles
+
+        assert_raise KeyError, fn ->
+          Config.resolve_session_config!(config, agent: "coder")
+        end
+      end)
+
+    assert log =~ "Dropped user runtime \"pi\": launch_config_invalid"
+    assert log =~ "unsupported_args"
   end
 end

@@ -93,11 +93,7 @@ defmodule Prehen.UserConfigTest do
              channels: %{"web" => %{"enabled" => true}},
              mounts: %{},
              runtimes: %{
-               "pi" => %{
-                 "command" => "pi",
-                 "args" => ["--mode", "json"],
-                 "env" => %{}
-               }
+               "pi" => %{"command" => "pi", "env" => %{}}
              }
            }
   end

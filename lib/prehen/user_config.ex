@@ -126,7 +126,6 @@ defmodule Prehen.UserConfig do
   defp normalize_runtime_entry(value) when is_map(value) do
     %{}
     |> put_present("command", normalize_optional_string(fetch_attr(value, :command)))
-    |> put_present("args", normalize_runtime_args(fetch_attr(value, :args)))
     |> put_present("env", normalize_named_map(fetch_attr(value, :env)))
   end
 
@@ -140,9 +139,6 @@ defmodule Prehen.UserConfig do
 
   defp stringify_keys(value) when is_list(value), do: Enum.map(value, &stringify_keys/1)
   defp stringify_keys(value), do: value
-
-  defp normalize_runtime_args(values) when is_list(values), do: Enum.map(values, &to_string/1)
-  defp normalize_runtime_args(_values), do: nil
 
   defp normalize_llm_reference(value) when is_map(value) do
     provider = normalize_optional_string(fetch_attr(value, :provider))
