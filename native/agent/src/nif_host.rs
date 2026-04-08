@@ -98,3 +98,20 @@ pub fn register_notifier<'a>(
         Err(err) => encode_error(env, err),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rustler::codegen_runtime::inventory;
+
+    #[test]
+    fn nif_host_exports_registered_in_inventory() {
+        // Rustler 0.37 registers NIFs via inventory collection. This test ensures the
+        // intended surface is present and has the expected Elixir-visible arities.
+        let nifs: Vec<_> = inventory::iter::<rustler::Nif>().collect();
+        assert_eq!(nifs.len(), 6, "expected exactly 6 NIF exports");
+
+        let mut arities: Vec<u32> = nifs.iter().map(|nif| nif.arity as u32).collect();
+        arities.sort_unstable();
+        assert_eq!(arities, vec![1, 1, 1, 1, 2, 3]);
+    }
+}
