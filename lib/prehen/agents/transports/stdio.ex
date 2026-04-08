@@ -3,6 +3,7 @@ defmodule Prehen.Agents.Transports.Stdio do
 
   use GenServer
 
+  alias Prehen.Agents.Runtime.EventProjector
   alias Prehen.Agents.SessionConfig
   alias Prehen.Agents.Transports.Stdio.BindingV1
   alias Prehen.Agents.Wrapper
@@ -276,14 +277,26 @@ defmodule Prehen.Agents.Transports.Stdio do
         put_in(state.current_run.parser_state, next_parser_state)
 
       {:ok, next_parser_state, events} ->
+        projected =
+          case EventProjector.project_many(events, message_id: state.current_run.message_id) do
+            {:ok, projected_events} -> projected_events
+            {:error, _reason} -> events
+          end
+
         state
         |> put_in([:current_run, :parser_state], next_parser_state)
-        |> enqueue_events(events)
+        |> enqueue_events(projected)
 
       {:completed, next_parser_state, events} ->
+        projected =
+          case EventProjector.project_many(events, message_id: state.current_run.message_id) do
+            {:ok, projected_events} -> projected_events
+            {:error, _reason} -> events
+          end
+
         state
         |> put_in([:current_run, :parser_state], next_parser_state)
-        |> enqueue_events(events)
+        |> enqueue_events(projected)
         |> finalize_completed_run(next_parser_state.assistant_text)
 
       {:error, reason} ->
@@ -319,18 +332,30 @@ defmodule Prehen.Agents.Transports.Stdio do
         |> replay_stdout_lines(tail, rest)
 
       {:ok, next_parser_state, events} ->
+        projected =
+          case EventProjector.project_many(events, message_id: state.current_run.message_id) do
+            {:ok, projected_events} -> projected_events
+            {:error, _reason} -> events
+          end
+
         state
         |> put_in([:current_run, :parser_state], next_parser_state)
-        |> enqueue_events(events)
+        |> enqueue_events(projected)
         |> replay_stdout_lines(tail, rest)
 
       {:completed, next_parser_state, events} ->
         next_state = put_in(state.current_run.parser_state, next_parser_state)
 
         if tail == [] and rest == "" do
+          projected =
+            case EventProjector.project_many(events, message_id: state.current_run.message_id) do
+              {:ok, projected_events} -> projected_events
+              {:error, _reason} -> events
+            end
+
           {:ok,
            next_state
-           |> enqueue_events(events)
+           |> enqueue_events(projected)
            |> finalize_completed_run(next_parser_state.assistant_text)}
         else
           replay_stdout_lines(next_state, tail, rest)
@@ -347,16 +372,28 @@ defmodule Prehen.Agents.Transports.Stdio do
         {:ok, put_in(state.current_run.parser_state, next_parser_state)}
 
       {:ok, next_parser_state, events} ->
+        projected =
+          case EventProjector.project_many(events, message_id: state.current_run.message_id) do
+            {:ok, projected_events} -> projected_events
+            {:error, _reason} -> events
+          end
+
         {:ok,
          state
          |> put_in([:current_run, :parser_state], next_parser_state)
-         |> enqueue_events(events)}
+         |> enqueue_events(projected)}
 
       {:completed, next_parser_state, events} ->
+        projected =
+          case EventProjector.project_many(events, message_id: state.current_run.message_id) do
+            {:ok, projected_events} -> projected_events
+            {:error, _reason} -> events
+          end
+
         {:ok,
          state
          |> put_in([:current_run, :parser_state], next_parser_state)
-         |> enqueue_events(events)
+         |> enqueue_events(projected)
          |> finalize_completed_run(next_parser_state.assistant_text)}
 
       {:error, replay_reason} ->

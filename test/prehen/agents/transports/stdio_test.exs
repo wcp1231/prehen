@@ -5,6 +5,10 @@ defmodule Prehen.Agents.Transports.StdioTest do
   alias Prehen.Agents.SessionConfig
   alias Prehen.Agents.Transports.Stdio
 
+  test "does not expose submit_turn/2 (stdio wrapper API is message-based)" do
+    refute function_exported?(Stdio, :submit_turn, 2)
+  end
+
   test "open_session returns a synthetic agent_session_id without launching pi" do
     workspace = tmp_workspace_path("open_session_only")
     launch_marker = Path.join(workspace, "launch_marker")
