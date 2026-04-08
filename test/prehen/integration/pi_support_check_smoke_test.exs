@@ -4,6 +4,21 @@ defmodule Prehen.Integration.PiSupportCheckSmokeTest do
   alias Prehen.Agents.SessionConfig
   alias Prehen.Agents.Wrappers.PiCodingAgent
   alias Prehen.Config
+  alias Prehen.ProfileEnvironment
+  alias Prehen.PromptBuilder
+
+  @default_capabilities %{
+    skills: [
+      "fs.edit",
+      "fs.find",
+      "fs.grep",
+      "fs.ls",
+      "fs.read",
+      "fs.write",
+      "skills.load",
+      "skills.search"
+    ]
+  }
 
   @enable_env "PREHEN_REAL_PI_SUPPORT_CHECK"
   @enabled? System.get_env(@enable_env) in ["1", "true", "TRUE", "yes", "YES", "on", "ON"]
@@ -14,43 +29,63 @@ defmodule Prehen.Integration.PiSupportCheckSmokeTest do
                  @enabled?,
                  do: false,
                  else:
-                   "set #{@enable_env}=1 to run the real pi support_check smoke against local credentials"
+                   "set #{@enable_env}=1 to run the real pi support_check smoke; stale ~/.prehen/config.yaml entries can still short-circuit before the probe runs"
                )
 
   test "runtime-configured pi profile passes support_check" do
     config = Config.load()
     profile = List.first(Map.get(config, :agent_profiles, [])) || flunk("expected one profile")
 
-    implementation =
-      Enum.find(Map.get(config, :agent_implementations, []), fn implementation ->
-        implementation.name == profile.implementation
-      end) || flunk("expected implementation #{inspect(profile.implementation)}")
+    %SessionConfig{} = base_session_config =
+      case Config.resolve_session_config(config, profile_name: profile.name) do
+        {:ok, %SessionConfig{} = session_config} ->
+          session_config
 
-    workspace = tmp_workspace_path("real_pi_support_check")
+        {:error, reason} ->
+          flunk(
+            "expected session config to resolve before the support probe, got #{inspect(reason)}"
+          )
+      end
+
+    profile_environment =
+      case ProfileEnvironment.load(profile) do
+        {:ok, %ProfileEnvironment{} = profile_environment} ->
+          profile_environment
+
+        {:error, reason} ->
+          flunk("expected profile environment to load before the support probe, got #{inspect(reason)}")
+      end
+
+    system_prompt =
+      PromptBuilder.build(profile_environment, base_session_config, @default_capabilities)
 
     session_config = %SessionConfig{
-      profile_name: profile.name,
-      provider: profile.default_provider,
-      model: profile.default_model,
-      prompt_profile: profile.prompt_profile,
-      workspace_policy: profile.workspace_policy,
-      implementation: implementation,
-      workspace: workspace
+      base_session_config
+      | workspace: profile_environment.workspace_dir,
+        profile_dir: profile_environment.profile_dir,
+        system_prompt: system_prompt
     }
 
-    assert :ok = PiCodingAgent.support_check(session_config)
-  end
+    # Config and launch prechecks can still fail first with local, non-structured errors.
+    # Once the support probe runs, drift failures should expose structured reason/phase diagnostics.
+    case PiCodingAgent.support_check(session_config) do
+      :ok ->
+        :ok
 
-  defp tmp_workspace_path(label) do
-    workspace =
-      Path.join(
-        System.tmp_dir!(),
-        "prehen_real_pi_#{label}_#{System.unique_integer([:positive])}"
-      )
+      {:error, %{reason: reason, phase: phase} = detail} ->
+        flunk(
+          "expected the smoke to pass, but support_check returned structured probe diagnostics " <>
+            "#{inspect(detail)} (reason=#{inspect(reason)}, phase=#{inspect(phase)})"
+        )
 
-    File.mkdir_p!(workspace)
-    on_exit(fn -> File.rm_rf(workspace) end)
+      {:error, reason} when is_atom(reason) ->
+        flunk(
+          "expected the smoke to pass, but a local pre-probe blocker occurred before structured " <>
+            "probe diagnostics could run: #{inspect(reason)}"
+        )
 
-    workspace
+      {:error, reason} ->
+        flunk("expected the smoke to pass, got unexpected error #{inspect(reason)}")
+    end
   end
 end

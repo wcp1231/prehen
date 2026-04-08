@@ -79,9 +79,7 @@ Example:
 runtimes:
   pi:
     command: pi
-    args:
-      - --mode
-      - json
+    env: {}
 
 profiles:
   - id: coder
@@ -108,7 +106,7 @@ channels: {}
 mounts: {}
 ```
 
-The current runtime implementation is still `pi`, but users work with profiles. User-editable runtime launch settings now live in `~/.prehen/config.yaml`, not in the repo's `config/*.exs`.
+The current runtime implementation is still `pi`, but users work with profiles. Users still choose provider/model defaults via profile config or overrides. User-editable runtime config in `~/.prehen/config.yaml` only covers the `pi` command and its environment. Prehen owns how those choices are translated into the runtime launch contract, including the injected CLI args like `--mode json`, prompt assembly, and MCP flags, not the user config or the repo's `config/*.exs`.
 
 Provider credentials are stored locally under `~/.prehen/providers/<auth_ref>/credentials.json`.
 
