@@ -16,7 +16,9 @@ defmodule Prehen.Agents.SessionConfig do
     :tmp_dir,
     :workspace,
     :profile_dir,
-    :system_prompt
+    :system_prompt,
+    :session_id,
+    :session_dir
   ]
 
   @type t :: %__MODULE__{
@@ -33,6 +35,8 @@ defmodule Prehen.Agents.SessionConfig do
           tmp_dir: String.t() | nil,
           workspace: String.t() | nil,
           profile_dir: String.t() | nil,
-          system_prompt: String.t() | nil
+          system_prompt: String.t() | nil,
+          session_id: String.t() | nil,
+          session_dir: String.t() | nil
         }
 end

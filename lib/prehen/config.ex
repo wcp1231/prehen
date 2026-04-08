@@ -5,7 +5,9 @@ defmodule Prehen.Config do
 
   alias Prehen.Agents.Implementation
   alias Prehen.Agents.Profile
+  alias Prehen.Agents.RuntimeContract
   alias Prehen.Agents.SessionConfig
+  alias Prehen.Home
   alias Prehen.LLM.Catalog
   alias Prehen.RuntimeConfig
   alias Prehen.UserConfig
@@ -38,6 +40,7 @@ defmodule Prehen.Config do
     %{
       timeout_ms: int_config(overrides, :timeout_ms, "PREHEN_TIMEOUT_MS", @default_timeout_ms),
       trace_json: bool_config(overrides, :trace_json, "PREHEN_TRACE_JSON", false),
+      prehen_home: prehen_home_root(overrides),
       mounts: Map.get(user_config, :mounts, %{}),
       llm_catalog: llm_catalog,
       llm_catalog_status: llm_catalog_status,
@@ -67,6 +70,9 @@ defmodule Prehen.Config do
              llm_catalog_status
            ),
          {:ok, prompt_profile} <- resolve_prompt_profile(profile, opts) do
+      session_id = "sess_" <> Integer.to_string(System.unique_integer([:positive]))
+      {:ok, session_dir} = RuntimeContract.session_dir(profile.name, prehen_home_root(config, opts))
+
       {:ok,
        %SessionConfig{
          profile_name: profile.name,
@@ -79,7 +85,9 @@ defmodule Prehen.Config do
          mount_table: nil,
          cwd: nil,
          home: nil,
-         tmp_dir: nil
+         tmp_dir: nil,
+         session_id: session_id,
+         session_dir: session_dir
        }}
     end
   end
@@ -616,6 +624,14 @@ defmodule Prehen.Config do
 
   defp resolve_prompt_profile(profile, opts) do
     {:ok, normalize_optional_string(Keyword.get(opts, :prompt_profile)) || profile.prompt_profile}
+  end
+
+  defp prehen_home_root(opts) when is_list(opts) do
+    Keyword.get(opts, :prehen_home) || Home.root()
+  end
+
+  defp prehen_home_root(config, opts) do
+    Keyword.get(opts, :prehen_home) || Map.get(config, :prehen_home) || Home.root()
   end
 
   defp resolve_llm_defaults(profile, opts, llm_catalog, llm_catalog_status) do

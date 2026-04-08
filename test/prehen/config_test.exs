@@ -24,6 +24,7 @@ defmodule Prehen.ConfigTest do
   test "normalizes profiles implementations and session defaults" do
     config =
       Config.load(
+        prehen_home: "/tmp/prehen_home",
         agent_profiles: [
           %{
             name: "coder",
@@ -61,6 +62,10 @@ defmodule Prehen.ConfigTest do
              model: "gpt-5",
              prompt_profile: "coder_default"
            } = Config.resolve_session_config!(config, agent: "coder")
+
+    assert {:ok, session_config} = Config.resolve_session_config(config, agent: "coder")
+    assert session_config.session_dir == "/tmp/prehen_home/agents/coder/sessions"
+    assert is_binary(session_config.session_id)
   end
 
   test "resolve_session_config uses default_llm when no explicit provider/model override is passed" do

@@ -230,6 +230,49 @@ defmodule Prehen.Agents.RegistryTest do
                     }}
   end
 
+  test "support check session config uses the explicit registry prehen_home for session_dir" do
+    explicit_root =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_registry_explicit_root_#{System.unique_integer([:positive])}"
+      )
+
+    ambient_root =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_registry_ambient_root_#{System.unique_integer([:positive])}"
+      )
+
+    System.put_env("PREHEN_HOME", ambient_root)
+    Process.put(:registry_test_pid, self())
+
+    on_exit(fn ->
+      Process.delete(:registry_test_pid)
+      File.rm_rf(explicit_root)
+      File.rm_rf(ambient_root)
+    end)
+
+    profile = PiAgentFixture.profile("coder")
+    implementation = PiAgentFixture.implementation("coder", %{}, wrapper: CapturingWrapper)
+
+    assert {:ok, state} =
+             Registry.init(
+               profiles: [profile],
+               implementations: [implementation],
+               prehen_home: explicit_root
+             )
+
+    assert state.supported_ordered == [profile]
+
+    assert_receive {:registry_support_check_session_config,
+                    %Prehen.Agents.SessionConfig{
+                      profile_name: "coder",
+                      session_dir: session_dir
+                    }}
+
+    assert session_dir == Path.join([explicit_root, "agents", "coder", "sessions"])
+  end
+
   test "support check rejects a route-backed profile when the llm route is missing from the catalog" do
     prehen_home =
       Path.join(

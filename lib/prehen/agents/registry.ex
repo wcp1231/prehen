@@ -200,7 +200,8 @@ defmodule Prehen.Agents.Registry do
                agent_profiles: [profile],
                agent_implementations: [implementation],
                llm_catalog: llm_catalog,
-               llm_catalog_status: llm_catalog_status
+               llm_catalog_status: llm_catalog_status,
+               prehen_home: prehen_home
              },
              []
            ),
