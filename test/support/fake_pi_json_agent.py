@@ -36,23 +36,28 @@ def turn_text():
             continue
 
         if arg in {
-            "--mode",
-            "--provider",
+            "run",
+            "--stdio-json",
             "--model",
-            "--append-system-prompt",
+            "--session-dir",
+            "--session-id",
+            "--workspace",
+            "--system-prompt",
             "--mcp-url",
-            "--mcp-bearer-token",
+            "--mcp-token",
         }:
             skip_next = True
             continue
 
         if (
-            arg.startswith("--mode=")
-            or arg.startswith("--provider=")
+            arg.startswith("--stdio-json=")
             or arg.startswith("--model=")
-            or arg.startswith("--append-system-prompt=")
+            or arg.startswith("--session-dir=")
+            or arg.startswith("--session-id=")
+            or arg.startswith("--workspace=")
+            or arg.startswith("--system-prompt=")
             or arg.startswith("--mcp-url=")
-            or arg.startswith("--mcp-bearer-token=")
+            or arg.startswith("--mcp-token=")
         ):
             continue
 
@@ -101,15 +106,21 @@ def write_launch_capture():
     payload = {
         "cwd": os.getcwd(),
         "argv": sys.argv[1:],
-        "provider_arg": option_value("--provider"),
-        "model_arg": option_value("--model"),
-        "system_prompt": option_value("--append-system-prompt"),
+        "runtime_model_arg": option_value("--model"),
+        "session_dir_arg": option_value("--session-dir"),
+        "session_id_arg": option_value("--session-id"),
+        "workspace_arg": option_value("--workspace"),
+        "system_prompt_arg": option_value("--system-prompt"),
         "mcp_url_arg": option_value("--mcp-url"),
-        "mcp_token_arg": option_value("--mcp-bearer-token"),
+        "mcp_token_arg": option_value("--mcp-token"),
         "mcp_url_env": os.environ.get("PREHEN_MCP_URL"),
         "mcp_token_env": os.environ.get("PREHEN_MCP_TOKEN"),
-        "openai_base_url_env": os.environ.get("OPENAI_BASE_URL"),
-        "openai_api_key_env": os.environ.get("OPENAI_API_KEY"),
+        "prehen_api_key_env": os.environ.get("PREHEN_API_KEY"),
+        "prehen_base_url_env": os.environ.get("PREHEN_BASE_URL"),
+        "prehen_provider_env": os.environ.get("PREHEN_PROVIDER"),
+        "prehen_model_env": os.environ.get("PREHEN_MODEL"),
+        "prehen_prompt_profile_env": os.environ.get("PREHEN_PROMPT_PROFILE"),
+        "prehen_workspace_env": os.environ.get("PREHEN_WORKSPACE"),
     }
 
     with open(capture_path, "w", encoding="utf-8") as handle:
@@ -120,7 +131,7 @@ def emit_help_contract():
     contract = os.environ.get("FAKE_PI_HELP_CONTRACT", "none")
 
     if contract == "http_flags":
-        sys.stdout.write("--mcp-url <url>\n--mcp-bearer-token <token>\n")
+        sys.stdout.write("--mcp-url <url>\n--mcp-token <token>\n")
         sys.stdout.flush()
         return True
 
@@ -130,7 +141,7 @@ def emit_help_contract():
         return True
 
     if contract == "none":
-        sys.stdout.write("--provider <provider>\n--model <model>\n")
+        sys.stdout.write("--model <model>\n")
         sys.stdout.flush()
         return True
 
