@@ -56,19 +56,21 @@ enum StreamingBehavior {
 #[derive(Debug, Clone)]
 struct RpcStateSnapshot {
     steering_count: usize,
+    follow_up_count: usize,
 }
 
 impl From<&RpcSharedState> for RpcStateSnapshot {
     fn from(state: &RpcSharedState) -> Self {
         Self {
             steering_count: state.steering.len(),
+            follow_up_count: state.follow_up.len(),
         }
     }
 }
 
 impl RpcStateSnapshot {
     const fn pending_count(&self) -> usize {
-        self.steering_count
+        self.steering_count + self.follow_up_count
     }
 }
 
@@ -205,7 +207,9 @@ impl From<AgentSession> for RpcSession {
 #[derive(Debug)]
 struct RpcSharedState {
     steering: VecDeque<Message>,
+    follow_up: VecDeque<Message>,
     steering_mode: QueueMode,
+    follow_up_mode: QueueMode,
     auto_compaction_enabled: bool,
     auto_retry_enabled: bool,
 }
@@ -216,14 +220,16 @@ impl RpcSharedState {
     fn new(config: &Config) -> Self {
         Self {
             steering: VecDeque::new(),
+            follow_up: VecDeque::new(),
             steering_mode: config.steering_queue_mode(),
+            follow_up_mode: config.follow_up_queue_mode(),
             auto_compaction_enabled: config.compaction_enabled(),
             auto_retry_enabled: config.retry_enabled(),
         }
     }
 
     fn pending_count(&self) -> usize {
-        self.steering.len()
+        self.steering.len() + self.follow_up.len()
     }
 
     fn push_steering(&mut self, message: Message) -> Result<()> {
@@ -240,6 +246,23 @@ impl RpcSharedState {
         match self.steering_mode {
             QueueMode::All => self.steering.drain(..).collect(),
             QueueMode::OneAtATime => self.steering.pop_front().into_iter().collect(),
+        }
+    }
+
+    fn push_follow_up(&mut self, message: Message) -> Result<()> {
+        if self.pending_count() >= MAX_RPC_PENDING_MESSAGES {
+            return Err(Error::session(
+                "Steering queue is full (Do you have too many pending commands?)",
+            ));
+        }
+        self.follow_up.push_back(message);
+        Ok(())
+    }
+
+    fn pop_follow_up(&mut self) -> Vec<Message> {
+        match self.follow_up_mode {
+            QueueMode::All => self.follow_up.drain(..).collect(),
+            QueueMode::OneAtATime => self.follow_up.pop_front().into_iter().collect(),
         }
     }
 }
@@ -515,6 +538,8 @@ async fn run_legacy_agent_session(
         use futures::future::BoxFuture;
         let steering_state = Arc::clone(&shared_state);
         let steering_cx = cx.clone();
+        let follow_up_state = Arc::clone(&shared_state);
+        let follow_up_cx = cx.clone();
         let mut guard = session
             .lock(&cx)
             .await
@@ -533,9 +558,20 @@ async fn run_legacy_agent_session(
                     .map_or_else(|_| Vec::new(), |mut state| state.pop_steering())
             })
         };
-        guard
-            .agent
-            .register_message_fetchers(Some(Arc::new(steering_fetcher)), None);
+        let follow_up_fetcher = move || -> BoxFuture<'static, Vec<Message>> {
+            let follow_up_state = Arc::clone(&follow_up_state);
+            let follow_up_cx = follow_up_cx.clone();
+            Box::pin(async move {
+                follow_up_state
+                    .lock(&follow_up_cx)
+                    .await
+                    .map_or_else(|_| Vec::new(), |mut state| state.pop_follow_up())
+            })
+        };
+        guard.agent.register_message_fetchers(
+            Some(Arc::new(steering_fetcher)),
+            Some(Arc::new(follow_up_fetcher)),
+        );
     }
 
     {
@@ -634,7 +670,7 @@ async fn run_legacy_agent_session(
                                 state.push_steering(build_user_message(&expanded, &images))
                             }
                             Some(StreamingBehavior::FollowUp) => {
-                                state.push_steering(build_user_message(&expanded, &images))
+                                state.push_follow_up(build_user_message(&expanded, &images))
                             }
                             None => Ok(()), // Unreachable due to check above
                         }
@@ -717,6 +753,69 @@ async fn run_legacy_agent_session(
                 }
 
                 let _ = out_tx.send(response_ok(id, "steer", None));
+
+                is_streaming.store(true, Ordering::SeqCst);
+
+                let out_tx = out_tx.clone();
+                let session = Arc::clone(&session);
+                let shared_state = Arc::clone(&shared_state);
+                let is_streaming = Arc::clone(&is_streaming);
+                let is_compacting = Arc::clone(&is_compacting);
+                let abort_handle_slot = Arc::clone(&abort_handle);
+                let retry_abort = retry_abort.clone();
+                let options = options.clone();
+                let expanded = expanded.clone();
+                let runtime_handle = options.runtime_handle.clone();
+                let prompt_cx = cx.clone();
+                runtime_handle.spawn(future_with_current_cx(prompt_cx.cx().clone(), async move {
+                    run_prompt_with_retry(
+                        session,
+                        shared_state,
+                        is_streaming,
+                        is_compacting,
+                        abort_handle_slot,
+                        out_tx,
+                        retry_abort,
+                        options,
+                        expanded,
+                        Vec::new(),
+                        prompt_cx,
+                    )
+                    .await;
+                }));
+            }
+
+            "follow_up" | "followUp" => {
+                let Some(message) = parsed
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                else {
+                    let resp = response_error(id, "follow_up", "Missing message".to_string());
+                    let _ = out_tx.send(resp);
+                    continue;
+                };
+
+                let expanded = options.resources.expand_input(&message);
+                if is_streaming.load(Ordering::SeqCst) {
+                    let result = shared_state
+                        .lock(&cx)
+                        .await
+                        .map_err(|err| Error::session(format!("state lock failed: {err}")))?
+                        .push_follow_up(build_user_message(&expanded, &[]));
+
+                    match result {
+                        Ok(()) => {
+                            let _ = out_tx.send(response_ok(id, "follow_up", None));
+                        }
+                        Err(err) => {
+                            let _ = out_tx.send(response_error_with_hints(id, "follow_up", &err));
+                        }
+                    }
+                    continue;
+                }
+
+                let _ = out_tx.send(response_ok(id, "follow_up", None));
 
                 is_streaming.store(true, Ordering::SeqCst);
 
@@ -2472,9 +2571,10 @@ mod tests {
     }
 
     #[test]
-    fn parse_streaming_behavior_invalid_follow_up_camel() {
+    fn parse_streaming_behavior_follow_up_camel() {
         let val = json!("followUp");
-        assert!(parse_streaming_behavior(Some(&val)).is_err());
+        let result = parse_streaming_behavior(Some(&val)).unwrap();
+        assert_eq!(result, Some(StreamingBehavior::FollowUp));
     }
 
     #[test]
@@ -2567,7 +2667,7 @@ mod tests {
     }
 
     #[test]
-    fn rpc_follow_up_is_unknown_command() {
+    fn rpc_follow_up_command_is_accepted() {
         let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
             .build()
             .expect("build test runtime");
@@ -2590,13 +2690,37 @@ mod tests {
                 "follow_up(headless)",
             )
             .await;
-            assert_err(&response, "follow_up");
-            assert_eq!(response["error"], "Unknown command: follow_up");
+            assert_ok(&response, "follow_up");
 
             drop(in_tx);
             let result = server.await;
             assert!(result.is_ok(), "rpc server error: {result:?}");
         });
+    }
+
+    #[test]
+    fn rpc_follow_up_is_not_pushed_into_steering_queue() {
+        let config = Config::default();
+        let mut state = RpcSharedState::new(&config);
+        state
+            .push_follow_up(build_user_message("follow up", &[]))
+            .expect("queue follow_up");
+
+        let steering = state.pop_steering();
+        assert!(
+            steering.is_empty(),
+            "follow_up should not land in steering queue"
+        );
+
+        let follow_up = state.pop_follow_up();
+        assert_eq!(follow_up.len(), 1);
+        match &follow_up[0] {
+            Message::User(UserMessage {
+                content: UserContent::Text(text),
+                ..
+            }) => assert_eq!(text, "follow up"),
+            other => panic!("expected user text message, got {other:?}"),
+        }
     }
 
     #[test]
@@ -2833,13 +2957,28 @@ mod tests {
 
     #[test]
     fn snapshot_pending_count() {
-        let snapshot = RpcStateSnapshot { steering_count: 3 };
+        let snapshot = RpcStateSnapshot {
+            steering_count: 3,
+            follow_up_count: 2,
+        };
+        assert_eq!(snapshot.pending_count(), 5);
+    }
+
+    #[test]
+    fn snapshot_pending_count_with_only_steering() {
+        let snapshot = RpcStateSnapshot {
+            steering_count: 3,
+            follow_up_count: 0,
+        };
         assert_eq!(snapshot.pending_count(), 3);
     }
 
     #[test]
     fn snapshot_pending_count_zero() {
-        let snapshot = RpcStateSnapshot { steering_count: 0 };
+        let snapshot = RpcStateSnapshot {
+            steering_count: 0,
+            follow_up_count: 0,
+        };
         assert_eq!(snapshot.pending_count(), 0);
     }
 

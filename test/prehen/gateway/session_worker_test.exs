@@ -122,6 +122,120 @@ defmodule Prehen.Gateway.SessionWorkerTest do
     end
   end
 
+  defmodule LifecycleOnlyWrapper do
+    use GenServer
+
+    @behaviour Wrapper
+
+    @impl Wrapper
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl Wrapper
+    def open_session(wrapper, attrs), do: GenServer.call(wrapper, {:open_session, attrs})
+
+    @impl Wrapper
+    def send_message(wrapper, attrs), do: GenServer.call(wrapper, {:send_message, attrs})
+
+    @impl Wrapper
+    def send_control(_wrapper, _attrs), do: :ok
+
+    @impl Wrapper
+    def recv_event(wrapper, timeout), do: GenServer.call(wrapper, {:recv_event, timeout}, timeout + 50)
+
+    @impl Wrapper
+    def support_check(_session_config), do: :ok
+
+    @impl Wrapper
+    def stop(wrapper), do: GenServer.stop(wrapper)
+
+    @impl true
+    def init(_opts) do
+      {:ok, %{events: :queue.new()}}
+    end
+
+    @impl true
+    def handle_call({:open_session, _attrs}, _from, state) do
+      {:reply, {:ok, %{agent_session_id: "lifecycle_only"}}, state}
+    end
+
+    def handle_call({:send_message, _attrs}, _from, state) do
+      events =
+        state.events
+        |> then(&:queue.in(%{"type" => "run_started"}, &1))
+        |> then(&:queue.in(%{"type" => "run_completed"}, &1))
+
+      {:reply, :ok, %{state | events: events}}
+    end
+
+    def handle_call({:recv_event, timeout}, _from, state) do
+      case :queue.out(state.events) do
+        {{:value, event}, rest} ->
+          {:reply, {:ok, event}, %{state | events: rest}}
+
+        {:empty, _queue} ->
+          Process.sleep(min(timeout, 10))
+          {:reply, {:error, :timeout}, state}
+      end
+    end
+  end
+
+  defmodule SessionClosedWrapper do
+    use GenServer
+
+    @behaviour Wrapper
+
+    @impl Wrapper
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl Wrapper
+    def open_session(wrapper, attrs), do: GenServer.call(wrapper, {:open_session, attrs})
+
+    @impl Wrapper
+    def send_message(wrapper, attrs), do: GenServer.call(wrapper, {:send_message, attrs})
+
+    @impl Wrapper
+    def send_control(_wrapper, _attrs), do: :ok
+
+    @impl Wrapper
+    def recv_event(wrapper, timeout), do: GenServer.call(wrapper, {:recv_event, timeout}, timeout + 50)
+
+    @impl Wrapper
+    def support_check(_session_config), do: :ok
+
+    @impl Wrapper
+    def stop(wrapper), do: GenServer.stop(wrapper)
+
+    @impl true
+    def init(_opts) do
+      {:ok, %{events: :queue.new(), closed?: false}}
+    end
+
+    @impl true
+    def handle_call({:open_session, _attrs}, _from, state) do
+      {:reply, {:ok, %{agent_session_id: "session_closed_wrapper"}}, state}
+    end
+
+    def handle_call({:send_message, _attrs}, _from, state) do
+      events = :queue.in(%{"type" => "session_closed"}, state.events)
+      {:reply, :ok, %{state | events: events}}
+    end
+
+    def handle_call({:recv_event, _timeout}, _from, %{closed?: true} = state) do
+      {:reply, {:error, :closed}, state}
+    end
+
+    def handle_call({:recv_event, timeout}, _from, state) do
+      case :queue.out(state.events) do
+        {{:value, event}, rest} ->
+          {:reply, {:ok, event}, %{state | events: rest, closed?: :queue.is_empty(rest)}}
+
+        {:empty, _queue} ->
+          Process.sleep(min(timeout, 10))
+          {:reply, {:error, :timeout}, state}
+      end
+    end
+  end
+
   setup do
     previous_trap_exit = Process.flag(:trap_exit, true)
     InboxProjection.reset()
@@ -167,7 +281,6 @@ defmodule Prehen.Gateway.SessionWorkerTest do
               provider: "openai",
               model: "gpt-5",
               prompt_profile: "coder_default",
-              status: :running,
               agent_session_id: agent_session_id
             }} = SessionRegistry.fetch("gw_1")
 
@@ -438,6 +551,77 @@ defmodule Prehen.Gateway.SessionWorkerTest do
     assert attrs.agent == "coder"
     assert is_binary(attrs.mcp_token) and attrs.mcp_token != ""
     assert is_binary(attrs.mcp_url) and String.ends_with?(attrs.mcp_url, "/mcp/v1")
+  end
+
+  test "lifecycle-only wrapper events update registry without being broadcast to clients", %{
+    workspace: workspace
+  } do
+    Phoenix.PubSub.subscribe(Prehen.PubSub, "session:gw_lifecycle")
+
+    assert {:ok, %{worker_pid: pid, gateway_session_id: "gw_lifecycle"}} =
+             SessionWorker.start_session(
+               session_config(
+                 workspace,
+                 implementation: implementation(name: "lifecycle_only", module: LifecycleOnlyWrapper)
+               ),
+               gateway_session_id: "gw_lifecycle",
+               test_pid: self()
+             )
+
+    on_exit(fn ->
+      if Process.alive?(pid) do
+        DynamicSupervisor.terminate_child(Prehen.Gateway.SessionWorkerSupervisor, pid)
+      end
+    end)
+
+    assert :ok =
+             SessionWorker.submit_message(pid, %{
+               role: "user",
+               message_id: "msg_lifecycle_only",
+               parts: [%{type: "text", text: "hi"}]
+             })
+
+    refute_receive {:gateway_event, %{type: "run_started"}}, 100
+    refute_receive {:gateway_event, %{type: "run_completed"}}, 100
+
+    assert {:ok, %{status: :idle}} =
+             wait_until(fn ->
+               case SessionRegistry.fetch("gw_lifecycle") do
+                 {:ok, %{status: :idle} = row} -> {:ok, row}
+                 _ -> :retry
+               end
+             end)
+  end
+
+  test "session_closed recv loop shutdown is treated as a normal stop", %{workspace: workspace} do
+    assert {:ok, %{worker_pid: pid, gateway_session_id: "gw_closed"}} =
+             SessionWorker.start_session(
+               session_config(
+                 workspace,
+                 implementation: implementation(name: "session_closed", module: SessionClosedWrapper)
+               ),
+               gateway_session_id: "gw_closed",
+               test_pid: self()
+             )
+
+    monitor_ref = Process.monitor(pid)
+
+    assert :ok =
+             SessionWorker.submit_message(pid, %{
+               role: "user",
+               message_id: "msg_closed",
+               parts: [%{type: "text", text: "bye"}]
+             })
+
+    assert_receive {:DOWN, ^monitor_ref, :process, ^pid, :normal}, 1_000
+
+    assert {:ok, %{status: :stopped, worker_pid: nil}} =
+             wait_until(fn ->
+               case SessionRegistry.fetch("gw_closed") do
+                 {:ok, %{status: :stopped, worker_pid: nil} = row} -> {:ok, row}
+                 _ -> :retry
+               end
+             end)
   end
 
   defp session_config(workspace, overrides \\ []) do

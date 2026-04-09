@@ -56,8 +56,16 @@ pub fn drain_events<'a>(env: Env<'a>, host_session: HostSessionId) -> Term<'a> {
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
-pub fn send_message<'a>(env: Env<'a>, host_session: HostSessionId, request_json: String) -> Term<'a> {
-    match host().and_then(|h| h.send_message(host_session, &request_json).map_err(|err| err.to_string())) {
+pub fn send_message<'a>(
+    env: Env<'a>,
+    host_session: HostSessionId,
+    request_json: String,
+) -> Term<'a> {
+    // Accept/enqueue only: this does not wait for a full run to finish.
+    match host().and_then(|h| {
+        h.send_message(host_session, &request_json)
+            .map_err(|err| err.to_string())
+    }) {
         Ok(()) => encode_ok0(env),
         Err(err) => encode_error(env, err),
     }
@@ -73,6 +81,7 @@ pub fn abort<'a>(env: Env<'a>, host_session: HostSessionId) -> Term<'a> {
 
 #[rustler::nif(schedule = "DirtyCpu")]
 pub fn close_session<'a>(env: Env<'a>, host_session: HostSessionId) -> Term<'a> {
+    // Settled close: blocks until embedded close has completed.
     match host().and_then(|h| h.close_session(host_session).map_err(|err| err.to_string())) {
         Ok(()) => encode_ok0(env),
         Err(err) => encode_error(env, err),
@@ -89,11 +98,15 @@ pub fn register_notifier<'a>(
     // Notifier is a wake-up signal only; Elixir must call `drain_events/1` for data.
     let notifier: HostNotifier = Arc::new(move |session_id| {
         let mut oenv = OwnedEnv::new();
-        let _ =
-            oenv.send_and_clear(&owner, |env| (prehen_nif(), session_token, session_id).encode(env));
+        let _ = oenv.send_and_clear(&owner, |env| {
+            (prehen_nif(), session_token, session_id).encode(env)
+        });
     });
 
-    match host().and_then(|h| h.register_notifier(host_session, notifier).map_err(|err| err.to_string())) {
+    match host().and_then(|h| {
+        h.register_notifier(host_session, notifier)
+            .map_err(|err| err.to_string())
+    }) {
         Ok(()) => encode_ok0(env),
         Err(err) => encode_error(env, err),
     }

@@ -4102,12 +4102,16 @@ fn extract_tool_calls(content: &[ContentBlock]) -> Vec<ToolCall> {
         .iter()
         .filter_map(|block| {
             if let ContentBlock::ToolCall(tc) = block {
-                Some(tc.clone())
+                valid_tool_call(tc).then(|| tc.clone())
             } else {
                 None
             }
         })
         .collect()
+}
+
+fn valid_tool_call(tool_call: &ToolCall) -> bool {
+    !tool_call.id.trim().is_empty() && !tool_call.name.trim().is_empty()
 }
 
 // ============================================================================
@@ -4265,6 +4269,29 @@ mod tests {
         assert_eq!(tool_calls.len(), 2);
         assert_eq!(tool_calls[0].name, "read");
         assert_eq!(tool_calls[1].name, "bash");
+    }
+
+    #[test]
+    fn test_extract_tool_calls_skips_invalid_entries() {
+        let content = vec![
+            ContentBlock::ToolCall(ToolCall {
+                id: "".to_string(),
+                name: "".to_string(),
+                arguments: serde_json::Value::Null,
+                thought_signature: None,
+            }),
+            ContentBlock::ToolCall(ToolCall {
+                id: "tc1".to_string(),
+                name: "read".to_string(),
+                arguments: serde_json::json!({"path": "file.txt"}),
+                thought_signature: None,
+            }),
+        ];
+
+        let tool_calls = extract_tool_calls(&content);
+        assert_eq!(tool_calls.len(), 1);
+        assert_eq!(tool_calls[0].id, "tc1");
+        assert_eq!(tool_calls[0].name, "read");
     }
 
     #[test]

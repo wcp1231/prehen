@@ -232,16 +232,6 @@ defmodule Prehen.Agents.Registry do
     end
   end
 
-  defp support_check_wrapper(
-         %Implementation{module: Prehen.Agents.Transports.Nif} = implementation,
-         session_config
-       ) do
-    case implementation.module.support_check(session_config) do
-      {:error, :transport_unavailable} -> :ok
-      other -> other
-    end
-  end
-
   defp support_check_wrapper(%Implementation{module: module}, session_config),
     do: module.support_check(session_config)
 

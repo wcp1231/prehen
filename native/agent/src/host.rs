@@ -11,6 +11,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub type HostSessionId = u64;
 
@@ -31,11 +32,33 @@ struct HostSessionState {
     session: PrehenAgentSessionHandle,
     queue: VecDeque<HostQueueEntry>,
     notifier: Option<HostNotifier>,
+    lifecycle: HostSessionLifecycle,
+    run_lifecycle: HostRunLifecycle,
+    pending_run_error: Option<String>,
+    abort_requested: bool,
+    last_activity_at_ms: i64,
+    idle_since_ms: Option<i64>,
+    close_retention_deadline_ms: Option<i64>,
 }
 
 struct HostQueueEntry {
     payload: Value,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostSessionLifecycle {
+    Open,
+    Closing,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostRunLifecycle {
+    Idle,
+    Running,
+}
+
+const CLOSED_SESSION_RETENTION_MS: i64 = 1_000;
 
 #[derive(Debug, Deserialize)]
 struct HostSessionConfig {
@@ -92,6 +115,7 @@ impl PrehenAgentHost {
         let session = self.block_on(async move { runtime.open_session(runtime_config).await })?;
 
         let id = self.inner.next_session_id.fetch_add(1, Ordering::Relaxed);
+        let now = now_millis();
         {
             let mut sessions = self
                 .inner
@@ -104,21 +128,27 @@ impl PrehenAgentHost {
                     session: session.clone(),
                     queue: VecDeque::new(),
                     notifier: None,
+                    lifecycle: HostSessionLifecycle::Open,
+                    run_lifecycle: HostRunLifecycle::Idle,
+                    pending_run_error: None,
+                    abort_requested: false,
+                    last_activity_at_ms: now,
+                    idle_since_ms: Some(now),
+                    close_retention_deadline_ms: None,
                 },
             );
         }
 
         let inner = self.inner.clone();
         session.set_event_sink(Arc::new(move |event| {
-            let payload = host_event_to_value(event);
             let mut sessions = match inner.sessions.lock() {
                 Ok(sessions) => sessions,
                 Err(_) => return,
             };
             if let Some(state) = sessions.get_mut(&id) {
-                let was_empty = state.queue.is_empty();
-                state.queue.push_back(HostQueueEntry { payload });
-                if was_empty {
+                let payloads = host_payloads_for_embedded_event(state, event);
+                let should_notify = queue_payloads(state, payloads);
+                if should_notify {
                     let notifier = state.notifier.clone();
                     drop(sessions);
                     if let Some(notifier) = notifier {
@@ -141,10 +171,16 @@ impl PrehenAgentHost {
             let state = sessions
                 .get_mut(&id)
                 .ok_or_else(|| Error::session(format!("invalid session: {id}")))?;
-            std::mem::take(&mut state.queue)
+            let drained = std::mem::take(&mut state.queue)
                 .into_iter()
                 .map(|entry| entry.payload)
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let should_remove =
+                matches!(state.lifecycle, HostSessionLifecycle::Closed) && state.queue.is_empty();
+            if should_remove {
+                let _ = sessions.remove(&id);
+            }
+            drained
         };
         serde_json::to_string(&events)
             .map_err(|err| Error::integration(format!("failed to serialize host events: {err}")))
@@ -170,13 +206,30 @@ impl PrehenAgentHost {
             images: request.images,
         };
 
-        self.block_on(async move { session.send_message(message_request, delivery_mode).await })?;
+        session.enqueue_message(message_request, delivery_mode)?;
+        if let Ok(mut sessions) = self.inner.sessions.lock() {
+            if let Some(state) = sessions.get_mut(&id) {
+                state.last_activity_at_ms = now_millis();
+            }
+        }
         Ok(())
     }
 
     pub fn abort(&self, id: HostSessionId) -> Result<()> {
         let session = self.session_handle(id)?;
+        if let Ok(mut sessions) = self.inner.sessions.lock() {
+            if let Some(state) = sessions.get_mut(&id) {
+                if matches!(state.run_lifecycle, HostRunLifecycle::Running) {
+                    state.abort_requested = true;
+                }
+            }
+        }
         self.block_on(async move { session.abort().await })?;
+        if let Ok(mut sessions) = self.inner.sessions.lock() {
+            if let Some(state) = sessions.get_mut(&id) {
+                state.last_activity_at_ms = now_millis();
+            }
+        }
         Ok(())
     }
 
@@ -195,21 +248,79 @@ impl PrehenAgentHost {
     }
 
     pub fn close_session(&self, id: HostSessionId) -> Result<()> {
-        // Ensure any in-flight work is stopped before dropping the session from
-        // the host registry. This keeps shutdown behavior "real" (best-effort)
-        // instead of just forgetting the handle.
-        let session = self.session_handle(id)?;
-        let _ = self.block_on(async move { session.abort().await });
+        let (session, opening_notifier) = {
+            let mut sessions = self
+                .inner
+                .sessions
+                .lock()
+                .map_err(|err| Error::session(format!("host registry lock failed: {err}")))?;
+            let state = sessions
+                .get_mut(&id)
+                .ok_or_else(|| Error::session(format!("invalid session: {id}")))?;
+            if matches!(state.lifecycle, HostSessionLifecycle::Closing) {
+                return Err(Error::session(format!("session is closing: {id}")));
+            }
+            if matches!(state.lifecycle, HostSessionLifecycle::Closed) {
+                return Err(Error::session(format!("session is closed: {id}")));
+            }
 
-        let removed = self
-            .inner
-            .sessions
-            .lock()
-            .map_err(|err| Error::session(format!("host registry lock failed: {err}")))?
-            .remove(&id);
-        if removed.is_none() {
-            return Err(Error::session(format!("invalid session: {id}")));
+            state.lifecycle = HostSessionLifecycle::Closing;
+            state.last_activity_at_ms = now_millis();
+            let should_notify = queue_payloads(
+                state,
+                std::iter::once(session_lifecycle_payload("session_closing")),
+            );
+            (
+                state.session.clone(),
+                if should_notify {
+                    state.notifier.clone()
+                } else {
+                    None
+                },
+            )
+        };
+        if let Some(notifier) = opening_notifier {
+            notifier(id);
         }
+
+        self.block_on(async move { session.close().await })?;
+
+        let (closing_notifier, close_retention_deadline_ms) = {
+            let mut sessions = self
+                .inner
+                .sessions
+                .lock()
+                .map_err(|err| Error::session(format!("host registry lock failed: {err}")))?;
+            let state = sessions
+                .get_mut(&id)
+                .ok_or_else(|| Error::session(format!("invalid session: {id}")))?;
+            state.lifecycle = HostSessionLifecycle::Closed;
+            state.last_activity_at_ms = now_millis();
+            state.idle_since_ms = Some(state.last_activity_at_ms);
+            state.run_lifecycle = HostRunLifecycle::Idle;
+            state.pending_run_error = None;
+            state.abort_requested = false;
+            state.close_retention_deadline_ms =
+                Some(state.last_activity_at_ms + CLOSED_SESSION_RETENTION_MS);
+            let should_notify = queue_payloads(
+                state,
+                std::iter::once(session_lifecycle_payload("session_closed")),
+            );
+            (
+                if should_notify {
+                    state.notifier.clone()
+                } else {
+                    None
+                },
+                state
+                    .close_retention_deadline_ms
+                    .unwrap_or_else(|| now_millis() + CLOSED_SESSION_RETENTION_MS),
+            )
+        };
+        if let Some(notifier) = closing_notifier {
+            notifier(id);
+        }
+        schedule_closed_session_cleanup(self.inner.clone(), id, close_retention_deadline_ms);
         Ok(())
     }
 
@@ -249,6 +360,135 @@ impl PrehenAgentHost {
             .get(&id)
             .ok_or_else(|| Error::session(format!("invalid session: {id}")))?;
         Ok(state.session.clone())
+    }
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn schedule_closed_session_cleanup(
+    inner: Arc<PrehenAgentHostInner>,
+    id: HostSessionId,
+    deadline_ms: i64,
+) {
+    std::thread::spawn(move || {
+        let delay_ms = (deadline_ms - now_millis()).max(0) as u64;
+        if delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+        }
+
+        let mut sessions = match inner.sessions.lock() {
+            Ok(sessions) => sessions,
+            Err(_) => return,
+        };
+        let should_remove = sessions.get(&id).is_some_and(|state| {
+            matches!(state.lifecycle, HostSessionLifecycle::Closed)
+                && state.close_retention_deadline_ms == Some(deadline_ms)
+        });
+        if should_remove {
+            let _ = sessions.remove(&id);
+        }
+    });
+}
+
+fn queue_payloads<I>(state: &mut HostSessionState, payloads: I) -> bool
+where
+    I: IntoIterator<Item = Value>,
+{
+    let mut notify = false;
+    for payload in payloads {
+        if state.queue.is_empty() {
+            notify = true;
+        }
+        state.queue.push_back(HostQueueEntry { payload });
+    }
+    notify
+}
+
+fn run_lifecycle_payload(kind: &str) -> Value {
+    json!({
+        "type": kind,
+    })
+}
+
+fn session_lifecycle_payload(kind: &str) -> Value {
+    json!({
+        "type": kind,
+    })
+}
+
+fn run_failed_payload(error: String) -> Value {
+    json!({
+        "type": "run_failed",
+        "error": error,
+    })
+}
+
+fn looks_like_abort_error(message: &str) -> bool {
+    message.to_ascii_lowercase().contains("abort")
+}
+
+fn host_payloads_for_embedded_event(
+    state: &mut HostSessionState,
+    event: PrehenAgentEvent,
+) -> Vec<Value> {
+    let now = now_millis();
+    state.last_activity_at_ms = now;
+
+    match event {
+        PrehenAgentEvent::Session { id, cwd } => {
+            vec![host_event_to_value(PrehenAgentEvent::Session { id, cwd })]
+        }
+        PrehenAgentEvent::MessageUpdate { delta } => {
+            let mut payloads = Vec::new();
+            if matches!(state.run_lifecycle, HostRunLifecycle::Idle) {
+                state.run_lifecycle = HostRunLifecycle::Running;
+                state.idle_since_ms = None;
+                state.pending_run_error = None;
+                state.abort_requested = false;
+                payloads.push(run_lifecycle_payload("run_started"));
+            }
+            payloads.push(host_event_to_value(PrehenAgentEvent::MessageUpdate {
+                delta,
+            }));
+            payloads
+        }
+        PrehenAgentEvent::Error { message } => {
+            state.pending_run_error = Some(message.clone());
+            vec![host_event_to_value(PrehenAgentEvent::Error { message })]
+        }
+        PrehenAgentEvent::AgentEnd => {
+            let mut payloads = Vec::new();
+            if matches!(state.run_lifecycle, HostRunLifecycle::Idle) {
+                state.run_lifecycle = HostRunLifecycle::Running;
+                state.idle_since_ms = None;
+                payloads.push(run_lifecycle_payload("run_started"));
+            }
+            payloads.push(host_event_to_value(PrehenAgentEvent::AgentEnd));
+            let pending_error = state.pending_run_error.take();
+            let lifecycle_event = if state.abort_requested {
+                Some(run_lifecycle_payload("run_aborted"))
+            } else {
+                match pending_error {
+                    Some(error) if looks_like_abort_error(&error) => {
+                        Some(run_lifecycle_payload("run_aborted"))
+                    }
+                    Some(error) => Some(run_failed_payload(error)),
+                    None => Some(run_lifecycle_payload("run_completed")),
+                }
+            };
+            if let Some(payload) = lifecycle_event {
+                payloads.push(payload);
+            }
+            state.run_lifecycle = HostRunLifecycle::Idle;
+            state.abort_requested = false;
+            state.idle_since_ms = Some(now);
+            payloads
+        }
     }
 }
 
@@ -297,7 +537,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn close_session_aborts_underlying_session_handle() {
+    fn close_session_waits_for_underlying_close() {
         let host = PrehenAgentHost::new().expect("host init");
         let session_dir = tempfile::tempdir().expect("tempdir");
         let workspace = tempfile::tempdir().expect("tempdir");
@@ -324,14 +564,14 @@ mod tests {
                 async move { handle.state().await }
             })
             .expect("state");
-        assert_eq!(initial["aborted"], json!(false));
+        assert_eq!(initial["lifecycle"], json!("idle"));
 
         host.close_session(id).expect("close session");
 
         let after = host
             .block_on(async move { handle.state().await })
             .expect("state after close");
-        assert_eq!(after["aborted"], json!(true));
+        assert_eq!(after["lifecycle"], json!("closed"));
 
         assert!(host.close_session(id).is_err(), "second close should fail");
     }

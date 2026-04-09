@@ -16,6 +16,7 @@ defmodule Prehen.Agents.Transports.Nif do
   @transport_unavailable {:error, :transport_unavailable}
   @local_gateway_api_key "prehen-local-gateway"
   @recv_call_slack_ms 300
+  @send_call_timeout_ms 30_000
 
   @impl Prehen.Agents.Runtime
   def start_link(opts) do
@@ -33,20 +34,20 @@ defmodule Prehen.Agents.Transports.Nif do
 
   @impl Prehen.Agents.Runtime
   def submit_turn(runtime, %TurnEnvelope{} = turn_envelope) when is_pid(runtime) do
-    GenServer.call(runtime, {:submit_turn, turn_envelope})
+    GenServer.call(runtime, {:submit_turn, turn_envelope}, @send_call_timeout_ms)
   end
 
   def send_message(runtime, attrs) when is_pid(runtime) and is_map(attrs) do
-    GenServer.call(runtime, {:send_message_wrapper, attrs})
+    GenServer.call(runtime, {:send_message_wrapper, attrs}, @send_call_timeout_ms)
   end
 
   @impl Prehen.Agents.Runtime
   def send_control(runtime, %ControlMessage{} = control_message) when is_pid(runtime) do
-    GenServer.call(runtime, {:send_control, control_message})
+    GenServer.call(runtime, {:send_control, control_message}, @send_call_timeout_ms)
   end
 
   def send_control(runtime, attrs) when is_pid(runtime) and is_map(attrs) do
-    GenServer.call(runtime, {:send_control_wrapper, attrs})
+    GenServer.call(runtime, {:send_control_wrapper, attrs}, @send_call_timeout_ms)
   end
 
   @impl Prehen.Agents.Runtime
@@ -55,8 +56,16 @@ defmodule Prehen.Agents.Transports.Nif do
   end
 
   @impl Prehen.Agents.Runtime
-  def support_check(%SessionContext{}), do: @transport_unavailable
+  def support_check(%SessionConfig{} = session_config) do
+    native = native_module_for_support_check(session_config)
 
+    case probe_native_availability(native) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def support_check(%SessionContext{}), do: @transport_unavailable
   def support_check(_session_context), do: @transport_unavailable
 
   @impl Prehen.Agents.Runtime
@@ -76,7 +85,7 @@ defmodule Prehen.Agents.Transports.Nif do
 
     {:ok,
      %{
-      native: native,
+       native: native,
        base_session_config: Keyword.get(opts, :session_config),
        host_session: nil,
        gateway_session_id: nil,
@@ -85,12 +94,19 @@ defmodule Prehen.Agents.Transports.Nif do
        status: :idle,
        current_run: nil,
        pending_events: :queue.new(),
+       pending_run_contexts: :queue.new(),
        recv_from: nil,
        recv_request_ref: nil,
        recv_timer_ref: nil,
-      poll_timer_ref: nil,
+       poll_timer_ref: nil,
        poll_interval_ms: poll_interval_ms,
-       send_task_ref: nil
+       outbound_queue: :queue.new(),
+       inflight_send_ref: nil,
+       inflight_send_entry: nil,
+       last_activity_at: now_ms(),
+       idle_since: now_ms(),
+       idle_timer_ref: nil,
+       idle_timeout_ms: Keyword.get(opts, :idle_timeout_ms, 0)
      }}
   end
 
@@ -125,25 +141,39 @@ defmodule Prehen.Agents.Transports.Nif do
     with :ok <- ensure_session_dir(session_context),
          config_json = host_session_config_json(session_context),
          {:ok, payload} <- normalize_native_reply(state.native.open_session(config_json)),
-         {:ok, host_session} <- extract_host_session(payload),
-         session_token <- System.unique_integer([:positive, :monotonic]),
-         :ok <-
-           normalize_native_reply(
+         {:ok, host_session} <- extract_host_session(payload) do
+      session_token = System.unique_integer([:positive, :monotonic])
+
+      case normalize_native_reply(
              state.native.register_notifier(host_session, self(), session_token)
            ) do
-      agent_session_id = synthetic_agent_session_id()
+        :ok ->
+          agent_session_id = synthetic_agent_session_id()
 
-      {:reply, {:ok, %{agent_session_id: agent_session_id, status: :connected}},
-       %{
-         state
-         | host_session: host_session,
-           gateway_session_id: session_context.session_id,
-           agent_session_id: agent_session_id,
-           session_token: session_token,
-           status: :idle,
-           current_run: nil,
-           pending_events: :queue.new()
-       }}
+          {:reply, {:ok, %{agent_session_id: agent_session_id, status: :connected}},
+           %{
+             state
+             | host_session: host_session,
+               gateway_session_id: session_context.session_id,
+               agent_session_id: agent_session_id,
+               session_token: session_token,
+               status: :idle,
+               current_run: nil,
+               pending_events: :queue.new(),
+               pending_run_contexts: :queue.new(),
+               outbound_queue: :queue.new(),
+               inflight_send_ref: nil,
+               inflight_send_entry: nil
+           }}
+
+        {:error, reason} ->
+          maybe_close_host_session(state.native, {:ok, host_session})
+          {:reply, {:error, normalize_runtime_error(reason)}, state}
+
+        _other ->
+          maybe_close_host_session(state.native, {:ok, host_session})
+          {:reply, {:error, :contract_failed}, state}
+      end
     else
       :error ->
         {:reply, {:error, :contract_failed}, state}
@@ -159,6 +189,14 @@ defmodule Prehen.Agents.Transports.Nif do
   def handle_call(
         {:submit_turn, %TurnEnvelope{} = _turn_envelope},
         _from,
+        %{status: :closed} = state
+      ) do
+    {:reply, {:error, :closed}, state}
+  end
+
+  def handle_call(
+        {:submit_turn, %TurnEnvelope{} = _turn_envelope},
+        _from,
         %{host_session: nil} = state
       ) do
     {:reply, {:error, :session_not_open}, state}
@@ -167,9 +205,39 @@ defmodule Prehen.Agents.Transports.Nif do
   def handle_call(
         {:submit_turn, %TurnEnvelope{} = _turn_envelope},
         _from,
-        %{status: :running} = state
-      ) do
+        %{status: status} = state
+      )
+      when status in [:running, :closing] do
     {:reply, {:error, :session_busy}, state}
+  end
+
+  def handle_call({:submit_turn, %TurnEnvelope{} = _turn_envelope}, _from, state)
+      when not is_nil(state.current_run) or is_reference(state.inflight_send_ref) do
+    {:reply, {:error, :session_busy}, state}
+  end
+
+  def handle_call({:submit_turn, %TurnEnvelope{} = turn_envelope}, from, state) do
+    if :queue.is_empty(state.outbound_queue) and :queue.is_empty(state.pending_run_contexts) do
+      request_json =
+        Jason.encode!(%{
+          message: turn_envelope.user_text,
+          images: [],
+          delivery_mode: "immediate"
+        })
+
+      {:noreply,
+       state
+       |> Map.put(:pending_events, :queue.new())
+       |> enqueue_outbound(%{
+         from: from,
+         request_json: request_json,
+         run_context: %{message_id: turn_envelope.message_id},
+         kind: :submit_turn
+       })
+       |> maybe_start_next_send()}
+    else
+      {:reply, {:error, :session_busy}, state}
+    end
   end
 
   def handle_call({:send_message_wrapper, attrs}, from, state) do
@@ -181,19 +249,12 @@ defmodule Prehen.Agents.Transports.Nif do
     end
   end
 
-  def handle_call({:submit_turn, %TurnEnvelope{} = turn_envelope}, _from, state) do
-    request_json =
-      Jason.encode!(%{
-        message: turn_envelope.user_text,
-        images: [],
-        delivery_mode: "immediate"
-      })
-
-    {:reply, :ok,
-     state
-     |> Map.put(:pending_events, :queue.new())
-     |> put_current_run(turn_envelope)
-     |> start_native_send(request_json)}
+  def handle_call(
+        {:send_control, %ControlMessage{} = _control_message},
+        _from,
+        %{status: :closed} = state
+      ) do
+    {:reply, {:error, :closed}, state}
   end
 
   def handle_call(
@@ -202,6 +263,10 @@ defmodule Prehen.Agents.Transports.Nif do
         %{host_session: nil} = state
       ) do
     {:reply, {:error, :session_not_open}, state}
+  end
+
+  def handle_call({:send_control, %ControlMessage{} = _control_message}, _from, %{status: :closing} = state) do
+    {:reply, {:error, :session_busy}, state}
   end
 
   def handle_call({:send_control_wrapper, attrs}, from, state) do
@@ -213,7 +278,7 @@ defmodule Prehen.Agents.Transports.Nif do
     end
   end
 
-  def handle_call({:send_control, %ControlMessage{} = control_message}, _from, state) do
+  def handle_call({:send_control, %ControlMessage{} = control_message}, from, state) do
     delivery_mode =
       case control_message.kind do
         :steer -> "steer"
@@ -231,7 +296,28 @@ defmodule Prehen.Agents.Transports.Nif do
           delivery_mode: delivery_mode
         })
 
-      {:reply, :ok, start_native_send(state, request_json)}
+      run_context =
+        case control_message.kind do
+          :follow_up ->
+            %{message_id: nil}
+
+          :steer ->
+            if pending_or_active_run?(state) do
+              nil
+            else
+              %{message_id: nil}
+            end
+        end
+
+      {:noreply,
+       state
+       |> enqueue_outbound(%{
+         from: from,
+         request_json: request_json,
+         run_context: run_context,
+         kind: {:control, control_message.kind}
+       })
+       |> maybe_start_next_send()}
     end
   end
 
@@ -240,7 +326,8 @@ defmodule Prehen.Agents.Transports.Nif do
     {:reply, {:error, :recv_waiter_already_registered}, state}
   end
 
-  def handle_call({:recv_event, _timeout}, _from, %{host_session: nil} = state) do
+  def handle_call({:recv_event, _timeout}, _from, %{host_session: nil, status: status} = state)
+      when status != :closed do
     {:reply, {:error, :session_not_open}, state}
   end
 
@@ -250,15 +337,19 @@ defmodule Prehen.Agents.Transports.Nif do
         {:reply, {:ok, event}, %{state | pending_events: rest}}
 
       {:empty, _queue} ->
-        request_ref = make_ref()
-        timer_ref = Process.send_after(self(), {:recv_timeout, request_ref}, timeout)
+        if state.status == :closed do
+          {:reply, {:error, :closed}, state}
+        else
+          request_ref = make_ref()
+          timer_ref = Process.send_after(self(), {:recv_timeout, request_ref}, timeout)
 
-        state =
-          %{state | recv_from: from, recv_request_ref: request_ref, recv_timer_ref: timer_ref}
-          |> ensure_poll_timer()
-          |> drain_events()
+          state =
+            %{state | recv_from: from, recv_request_ref: request_ref, recv_timer_ref: timer_ref}
+            |> ensure_poll_timer()
+            |> drain_events()
 
-        {:noreply, state}
+          {:noreply, state}
+        end
     end
   end
 
@@ -283,15 +374,26 @@ defmodule Prehen.Agents.Transports.Nif do
     end
   end
 
-  def handle_info({:native_send_result, send_task_ref, result}, %{send_task_ref: send_task_ref} = state) do
-    state = %{state | send_task_ref: nil}
+  def handle_info(
+        {:native_send_result, send_task_ref, result},
+        %{inflight_send_ref: send_task_ref, inflight_send_entry: entry} = state
+      ) do
+    state = %{state | inflight_send_ref: nil, inflight_send_entry: nil}
 
     case normalize_native_reply(result) do
       :ok ->
-        {:noreply, drain_events(state)}
+        GenServer.reply(entry.from, :ok)
+
+        {:noreply,
+         state
+         |> maybe_enqueue_run_context(entry.run_context)
+         |> maybe_start_next_send()
+         |> drain_events()}
 
       {:error, reason} ->
-        {:noreply, fail_drain(state, normalize_runtime_error(reason))}
+        normalized = normalize_runtime_error(reason)
+        GenServer.reply(entry.from, {:error, normalized})
+        {:noreply, state |> fail_pending_outbound_queue(normalized) |> fail_drain(normalized)}
     end
   end
 
@@ -299,6 +401,10 @@ defmodule Prehen.Agents.Transports.Nif do
 
   def handle_info(:poll, state) do
     {:noreply, state |> clear_poll_timer() |> drain_events() |> ensure_poll_timer()}
+  end
+
+  def handle_info(:idle_timeout, state) do
+    {:noreply, %{state | idle_timer_ref: nil}}
   end
 
   def handle_info(
@@ -328,10 +434,6 @@ defmodule Prehen.Agents.Transports.Nif do
     "nif_session_" <> Integer.to_string(System.unique_integer([:positive]))
   end
 
-  defp put_current_run(state, %TurnEnvelope{} = turn_envelope) do
-    %{state | status: :running, current_run: %{message_id: turn_envelope.message_id}}
-  end
-
   defp start_native_send(%{host_session: host_session, native: native} = state, request_json)
        when is_integer(host_session) and is_binary(request_json) do
     owner = self()
@@ -352,9 +454,7 @@ defmodule Prehen.Agents.Transports.Nif do
         send(owner, {:native_send_result, send_task_ref, result})
       end)
 
-    state
-    |> Map.put(:send_task_ref, send_task_ref)
-    |> ensure_poll_timer()
+    %{state | inflight_send_ref: send_task_ref}
   end
 
   defp ensure_poll_timer(%{poll_timer_ref: ref} = state) when is_reference(ref), do: state
@@ -367,7 +467,8 @@ defmodule Prehen.Agents.Transports.Nif do
     end
   end
 
-  defp needs_polling?(%{status: :running}), do: true
+  defp needs_polling?(%{status: status}) when status in [:running, :closing], do: true
+  defp needs_polling?(%{inflight_send_ref: ref}) when is_reference(ref), do: true
   defp needs_polling?(%{recv_from: recv_from}) when not is_nil(recv_from), do: true
   defp needs_polling?(_state), do: false
 
@@ -400,7 +501,7 @@ defmodule Prehen.Agents.Transports.Nif do
              {:ok, projected, next_state} <- project_events(filtered, state) do
           next_state
           |> enqueue_events(projected)
-          |> maybe_complete_run(projected)
+          |> maybe_clear_poll_timer()
         else
           {:error, reason} ->
             fail_drain(state, normalize_runtime_error(reason))
@@ -438,35 +539,59 @@ defmodule Prehen.Agents.Transports.Nif do
   end
 
   defp project_event(raw_event, state) do
-    message_id =
-      case state.current_run do
-        %{message_id: message_id} when is_binary(message_id) -> message_id
-        _ -> nil
-      end
+    case frame_type(raw_event) do
+      "run_started" ->
+        {:ok, [raw_event], start_projected_run(state)}
 
-    if is_binary(message_id) do
-      case EventProjector.project(raw_event, message_id: message_id) do
-        {:ok, projected} ->
-          {:ok, projected, state}
+      type when type in ["run_completed", "run_aborted", "run_failed"] ->
+        {:ok, [raw_event], finish_projected_run(state)}
 
-        {:error, reason} ->
-          {:error, reason}
-      end
-    else
-      case raw_event do
-        %{"type" => "session"} -> {:ok, [], state}
-        _ -> {:error, :contract_failed}
-      end
+      type when type in ["session_closing", "session_closed"] ->
+        {:ok, [raw_event], advance_session_lifecycle(state, type)}
+
+      _ ->
+        {project_state, projected_run_started?} = maybe_start_projected_run_for_event(state, raw_event)
+
+        case project_runtime_event(raw_event, project_state) do
+          {:ok, projected, next_state} ->
+            lifecycle = if projected_run_started?, do: [%{"type" => "run_started"}], else: []
+            {:ok, lifecycle ++ projected, next_state}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
     end
   end
 
-  defp maybe_complete_run(state, events) when is_list(events) do
-    if Enum.any?(events, &match?(%{"type" => "session.output.completed"}, &1)) do
-      state
-      |> Map.merge(%{status: :idle, current_run: nil})
-      |> maybe_clear_poll_timer()
-    else
-      state
+  defp project_runtime_event(raw_event, state) do
+    case state.current_run do
+      %{message_id: message_id} when is_binary(message_id) ->
+        case EventProjector.project(raw_event, message_id: message_id) do
+          {:ok, projected} -> {:ok, projected, maybe_complete_projected_run(state, raw_event, projected)}
+          {:error, reason} -> {:error, reason}
+        end
+
+      %{message_id: nil} ->
+        case raw_event do
+          %{"type" => "error"} = error_event ->
+            EventProjector.project(error_event)
+            |> case do
+              {:ok, projected} -> {:ok, projected, state}
+              {:error, reason} -> {:error, reason}
+            end
+
+          %{"type" => type} when type in ["message_update", "agent_end"] ->
+            {:ok, [], maybe_complete_projected_run(state, raw_event, [])}
+
+          _ ->
+            {:error, :contract_failed}
+        end
+
+      _ ->
+        case raw_event do
+          %{"type" => "session"} -> {:ok, [], state}
+          _ -> {:error, :contract_failed}
+        end
     end
   end
 
@@ -496,7 +621,13 @@ defmodule Prehen.Agents.Transports.Nif do
   defp fail_drain(state, reason) do
     state
     |> fail_recv_waiter(reason)
-    |> Map.merge(%{status: :idle, current_run: nil})
+    |> Map.merge(%{
+      status: :idle,
+      current_run: nil,
+      inflight_send_ref: nil,
+      inflight_send_entry: nil,
+      pending_run_contexts: :queue.new()
+    })
     |> maybe_clear_poll_timer()
   end
 
@@ -516,6 +647,7 @@ defmodule Prehen.Agents.Transports.Nif do
               :unsupported_control,
               :recv_waiter_already_registered,
               :timeout,
+              :closed,
               :contract_failed
             ],
        do: reason
@@ -530,6 +662,199 @@ defmodule Prehen.Agents.Transports.Nif do
   defp normalize_native_reply({:ok, payload}), do: {:ok, payload}
   defp normalize_native_reply({:error, reason}), do: {:error, reason}
   defp normalize_native_reply(other), do: {:error, other}
+
+  defp enqueue_outbound(%{outbound_queue: queue} = state, entry) when is_map(entry) do
+    %{state | outbound_queue: :queue.in(entry, queue)}
+  end
+
+  defp maybe_start_next_send(%{inflight_send_ref: ref} = state) when is_reference(ref), do: state
+
+  defp maybe_start_next_send(%{host_session: nil} = state), do: state
+
+  defp maybe_start_next_send(%{outbound_queue: queue} = state) do
+    case :queue.out(queue) do
+      {{:value, entry}, rest} ->
+        state
+        |> Map.put(:outbound_queue, rest)
+        |> Map.put(:inflight_send_entry, entry)
+        |> start_native_send(entry.request_json)
+        |> mark_active()
+        |> ensure_poll_timer()
+
+      {:empty, _queue} ->
+        state
+    end
+  end
+
+  defp maybe_enqueue_run_context(state, nil), do: state
+
+  defp maybe_enqueue_run_context(%{pending_run_contexts: queue} = state, run_context) do
+    %{state | pending_run_contexts: :queue.in(run_context, queue)}
+  end
+
+  defp pending_or_active_run?(%{current_run: current_run, pending_run_contexts: queue}) do
+    not is_nil(current_run) or not :queue.is_empty(queue)
+  end
+
+  defp start_projected_run(%{pending_run_contexts: queue} = state) do
+    case :queue.out(queue) do
+      {{:value, run_context}, rest} ->
+        state
+        |> Map.put(:pending_run_contexts, rest)
+        |> Map.put(:current_run, run_context)
+        |> mark_running()
+
+      {:empty, _queue} ->
+        state
+        |> Map.put(:current_run, %{message_id: nil})
+        |> mark_running()
+    end
+  end
+
+  defp finish_projected_run(state) do
+    state =
+      state
+      |> Map.put(:current_run, nil)
+      |> refresh_activity()
+
+    if :queue.is_empty(state.pending_run_contexts) do
+      mark_idle(state)
+    else
+      %{state | status: :running, idle_since: nil}
+    end
+  end
+
+  defp advance_session_lifecycle(state, "session_closing") do
+    state
+    |> clear_idle_timer()
+    |> Map.put(:status, :closing)
+    |> refresh_activity()
+  end
+
+  defp advance_session_lifecycle(state, "session_closed") do
+    state
+    |> clear_idle_timer()
+    |> fail_outbound_waiters(:closed)
+    |> Map.put(:status, :closed)
+    |> Map.put(:current_run, nil)
+    |> Map.put(:host_session, nil)
+    |> Map.put(:session_token, nil)
+    |> refresh_activity()
+  end
+
+  defp frame_type(%{"type" => type}) when is_binary(type), do: type
+
+  defp frame_type(frame) when is_map(frame) do
+    case frame[:type] do
+      type when is_binary(type) -> type
+      _ -> nil
+    end
+  end
+
+  defp maybe_start_projected_run_for_event(%{current_run: nil} = state, raw_event) do
+    if startable_runtime_event?(raw_event) and not :queue.is_empty(state.pending_run_contexts) do
+      {start_projected_run(state), true}
+    else
+      {state, false}
+    end
+  end
+
+  defp maybe_start_projected_run_for_event(state, _raw_event), do: {state, false}
+
+  defp startable_runtime_event?(%{"type" => type}) when type in ["message_update", "agent_end", "error"],
+    do: true
+
+  defp startable_runtime_event?(_raw_event), do: false
+
+  defp maybe_complete_projected_run(state, %{"type" => "agent_end"}, _projected),
+    do: finish_projected_run(state)
+
+  defp maybe_complete_projected_run(state, _raw_event, _projected), do: state
+
+  defp mark_active(state) do
+    state
+    |> clear_idle_timer()
+    |> refresh_activity()
+  end
+
+  defp mark_running(state) do
+    state
+    |> mark_active()
+    |> Map.put(:status, :running)
+    |> Map.put(:idle_since, nil)
+  end
+
+  defp mark_idle(state) do
+    idle_since = now_ms()
+
+    state
+    |> refresh_activity()
+    |> Map.put(:status, :idle)
+    |> Map.put(:idle_since, idle_since)
+    |> maybe_schedule_idle_timer()
+  end
+
+  defp refresh_activity(state), do: %{state | last_activity_at: now_ms()}
+
+  defp maybe_schedule_idle_timer(%{idle_timeout_ms: timeout_ms} = state) when timeout_ms <= 0, do: state
+
+  defp maybe_schedule_idle_timer(%{idle_timer_ref: ref} = state) when is_reference(ref), do: state
+
+  defp maybe_schedule_idle_timer(state) do
+    if state.status == :idle and is_nil(state.inflight_send_ref) and :queue.is_empty(state.outbound_queue) do
+      %{state | idle_timer_ref: Process.send_after(self(), :idle_timeout, state.idle_timeout_ms)}
+    else
+      state
+    end
+  end
+
+  defp clear_idle_timer(%{idle_timer_ref: ref} = state) when is_reference(ref) do
+    Process.cancel_timer(ref)
+    %{state | idle_timer_ref: nil}
+  end
+
+  defp clear_idle_timer(state), do: state
+
+  defp fail_outbound_waiters(%{inflight_send_entry: inflight_entry, outbound_queue: queue} = state, reason) do
+    if is_map(inflight_entry) and inflight_entry[:from] do
+      GenServer.reply(inflight_entry.from, {:error, reason})
+    end
+
+    queue
+    |> :queue.to_list()
+    |> Enum.each(fn
+      %{from: from} when not is_nil(from) -> GenServer.reply(from, {:error, reason})
+      _ -> :ok
+    end)
+
+    %{state | inflight_send_ref: nil, inflight_send_entry: nil, outbound_queue: :queue.new()}
+  end
+
+  defp fail_pending_outbound_queue(%{outbound_queue: queue} = state, reason) do
+    queue
+    |> :queue.to_list()
+    |> Enum.each(fn
+      %{from: from} when not is_nil(from) -> GenServer.reply(from, {:error, reason})
+      _ -> :ok
+    end)
+
+    %{state | outbound_queue: :queue.new()}
+  end
+
+  defp maybe_close_host_session(native, {:ok, host_session})
+       when is_atom(native) and is_integer(host_session) do
+    try do
+      native.close_session(host_session)
+    rescue
+      _error -> :ok
+    catch
+      _kind, _reason -> :ok
+    end
+  end
+
+  defp maybe_close_host_session(_native, _host_session), do: :ok
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
 
   defp ensure_session_dir(%SessionContext{session_dir: session_dir}) when is_binary(session_dir) do
     case File.mkdir_p(session_dir) do
@@ -576,6 +901,44 @@ defmodule Prehen.Agents.Transports.Nif do
   end
 
   defp wrapper_session_context(_state, _attrs), do: {:error, %{reason: :capability_failed}}
+
+  defp native_module_for_support_check(%SessionConfig{implementation: implementation}) do
+    opts =
+      cond do
+        is_map(implementation) -> Map.get(implementation, :opts) || Map.get(implementation, "opts") || %{}
+        true -> %{}
+      end
+
+    case opts do
+      %{native_module: native} when is_atom(native) -> native
+      %{"native_module" => native} when is_atom(native) -> native
+      _ -> Native
+    end
+  end
+
+  defp probe_native_availability(native) when is_atom(native) do
+    with {:module, ^native} <- Code.ensure_loaded(native) do
+      case safe_native_open_probe(native) do
+        {:error, :transport_unavailable} -> {:error, :transport_unavailable}
+        _ -> :ok
+      end
+    else
+      _ -> {:error, :transport_unavailable}
+    end
+  end
+
+  defp probe_native_availability(_native), do: {:error, :transport_unavailable}
+
+  defp safe_native_open_probe(native) do
+    try do
+      native.open_session("")
+    rescue
+      _error -> {:error, :transport_unavailable}
+    catch
+      :exit, _reason -> {:error, :transport_unavailable}
+      _kind, _reason -> {:error, :transport_unavailable}
+    end
+  end
 
   defp normalize_capability_error(%{reason: :capability_failed, detail: detail}), do: detail
   defp normalize_capability_error(%{reason: :capability_failed}), do: :contract_failed

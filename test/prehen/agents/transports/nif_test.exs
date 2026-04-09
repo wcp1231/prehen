@@ -269,6 +269,8 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert {:error, :session_not_open} =
              Nif.submit_turn(runtime, turn_envelope("msg_after_failed_open"))
 
+    assert 46 == NativeStub.last_close_session(runtime)
+
     assert :ok = Nif.stop(runtime)
   end
 
@@ -290,7 +292,8 @@ defmodule Prehen.Agents.Transports.NifTest do
     {host_session, _owner, session_token} = NativeStub.last_register_notifier(runtime)
     send(runtime, {:prehen_nif, session_token, host_session})
 
-    assert {:ok, %{"type" => "session.output.completed"}} = Task.await(task, 500)
+    assert {:ok, %{"type" => "run_started"}} = Task.await(task, 500)
+    assert {:ok, %{"type" => "session.output.completed"}} = Nif.recv_event(runtime, 200)
 
     assert :ok = Nif.stop(runtime)
   end
@@ -322,6 +325,186 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert :ok = Nif.stop(runtime)
   end
 
+  test "lifecycle events drain without breaking projected output events" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: NativeStub,
+               poll_interval_ms: 10
+             )
+
+    NativeStub.set_open_reply(runtime, {:ok, 53})
+
+    NativeStub.set_drain_batches(runtime, [
+      [
+        %{"type" => "run_started"},
+        %{
+          "type" => "message_update",
+          "message" => %{"role" => "assistant", "content" => []},
+          "assistantMessageEvent" => %{"type" => "text_delta", "delta" => "hello"}
+        },
+        %{
+          "type" => "agent_end",
+          "messages" => [%{"role" => "assistant", "content" => [%{"type" => "text", "text" => "hello"}]}]
+        },
+        %{"type" => "run_completed"}
+      ]
+    ])
+
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+    assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_lifecycle"))
+
+    assert {:ok, %{"type" => "run_started"}} = Nif.recv_event(runtime, 200)
+
+    assert {:ok,
+            %{
+              "type" => "session.output.delta",
+              "payload" => %{"message_id" => "msg_lifecycle", "text" => "hello"}
+            }} = Nif.recv_event(runtime, 200)
+
+    assert {:ok,
+            %{
+              "type" => "session.output.completed",
+              "payload" => %{"message_id" => "msg_lifecycle"}
+            }} = Nif.recv_event(runtime, 200)
+
+    assert {:ok, %{"type" => "run_completed"}} = Nif.recv_event(runtime, 200)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "queued control sends forward one at a time and each resolves exactly once" do
+    assert {:ok, runtime} =
+             Nif.start_link(session_context: session_context(), native_module: NativeStub)
+
+    NativeStub.set_open_reply(runtime, {:ok, 54})
+    NativeStub.block_send(runtime, self())
+
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+
+    submit_task = Task.async(fn -> Nif.submit_turn(runtime, turn_envelope("msg_serial")) end)
+    assert_receive {:native_stub_send_started, ^runtime}, 500
+
+    control_task =
+      Task.async(fn ->
+        {:ok, control} = ControlMessage.new(%{kind: :follow_up, text: "continue"})
+        Nif.send_control(runtime, control)
+      end)
+
+    second_control_task =
+      Task.async(fn ->
+        {:ok, control} = ControlMessage.new(%{kind: :steer, text: "be precise"})
+        Nif.send_control(runtime, control)
+      end)
+
+    Process.sleep(25)
+    assert [first_request] = NativeStub.sent_messages(runtime)
+    assert %{"delivery_mode" => "immediate"} = Jason.decode!(first_request)
+
+    NativeStub.unblock_send(runtime)
+    assert :ok = Task.await(submit_task, 500)
+    assert_receive {:native_stub_send_started, ^runtime}, 500
+
+    NativeStub.unblock_send(runtime)
+    assert :ok = Task.await(control_task, 1_500)
+    assert_receive {:native_stub_send_started, ^runtime}, 500
+
+    NativeStub.unblock_send(runtime)
+    assert :ok = Task.await(second_control_task, 1_500)
+
+    assert {:ok, [first_request, second_request, third_request]} =
+             wait_until(fn ->
+               case NativeStub.sent_messages(runtime) do
+                 [first_request, second_request, third_request] ->
+                   {:ok, [first_request, second_request, third_request]}
+
+                 _ -> :retry
+               end
+             end)
+
+    assert %{"delivery_mode" => "immediate"} = Jason.decode!(first_request)
+    assert %{"delivery_mode" => "follow_up", "message" => "continue"} = Jason.decode!(second_request)
+    assert %{"delivery_mode" => "steer", "message" => "be precise"} = Jason.decode!(third_request)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "submit_turn rejects a second immediate run while the first send is inflight" do
+    assert {:ok, runtime} =
+             Nif.start_link(session_context: session_context(), native_module: NativeStub)
+
+    NativeStub.set_open_reply(runtime, {:ok, 56})
+    NativeStub.block_send(runtime, self())
+
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+
+    submit_task = Task.async(fn -> Nif.submit_turn(runtime, turn_envelope("msg_busy_1")) end)
+    assert_receive {:native_stub_send_started, ^runtime}, 500
+
+    assert {:error, :session_busy} = Nif.submit_turn(runtime, turn_envelope("msg_busy_2"))
+
+    NativeStub.unblock_send(runtime)
+    assert :ok = Task.await(submit_task, 1_500)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "queued outbound callers fail when the inflight native send fails" do
+    assert {:ok, runtime} =
+             Nif.start_link(session_context: session_context(), native_module: NativeStub)
+
+    NativeStub.set_open_reply(runtime, {:ok, 57})
+    NativeStub.block_send(runtime, self())
+    NativeStub.set_send_reply(runtime, :weird_send_reply)
+
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+
+    submit_task = Task.async(fn -> Nif.submit_turn(runtime, turn_envelope("msg_fail_1")) end)
+    assert_receive {:native_stub_send_started, ^runtime}, 500
+
+    control_task =
+      Task.async(fn ->
+        {:ok, control} = ControlMessage.new(%{kind: :follow_up, text: "after failure"})
+        Nif.send_control(runtime, control)
+      end)
+
+    Process.sleep(25)
+    assert [first_request] = NativeStub.sent_messages(runtime)
+    assert %{"delivery_mode" => "immediate"} = Jason.decode!(first_request)
+
+    NativeStub.unblock_send(runtime)
+
+    assert {:error, :contract_failed} = Task.await(submit_task, 1_500)
+    assert {:error, :contract_failed} = Task.await(control_task, 1_500)
+    assert [^first_request] = NativeStub.sent_messages(runtime)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "session_closed event closes the recv stream after queued events are drained" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: NativeStub,
+               poll_interval_ms: 10
+             )
+
+    NativeStub.set_open_reply(runtime, {:ok, 55})
+    NativeStub.set_drain_batches(runtime, [[%{"type" => "session_closed"}]])
+
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+    assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_closed"))
+
+    assert {:ok, %{"type" => "session_closed"}} = Nif.recv_event(runtime, 200)
+    assert {:error, :closed} = Nif.recv_event(runtime, 50)
+    assert {:error, :closed} = Nif.submit_turn(runtime, turn_envelope("msg_after_closed"))
+
+    assert {:ok, follow_up} = ControlMessage.new(%{kind: :follow_up, text: "after close"})
+    assert {:error, :closed} = Nif.send_control(runtime, follow_up)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
   test "submit_turn async send failure clears running state for the next turn" do
     assert {:ok, runtime} =
              Nif.start_link(session_context: session_context(), native_module: NativeStub)
@@ -330,7 +513,8 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert {:ok, _} = Nif.open_session(runtime, session_context())
 
     NativeStub.set_send_reply(runtime, :weird_send_reply)
-    assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_bad_submit"))
+    assert {:error, :contract_failed} = Nif.submit_turn(runtime, turn_envelope("msg_bad_submit"))
+    NativeStub.set_send_reply(runtime, :ok)
 
     assert {:ok, :ready} =
              wait_until(fn ->
@@ -358,6 +542,7 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert {:ok, _} = Nif.open_session(runtime, session_context())
     assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_poll"))
 
+    assert {:ok, %{"type" => "run_started"}} = Nif.recv_event(runtime, 200)
     assert {:ok, %{"type" => "session.output.completed"}} = Nif.recv_event(runtime, 200)
 
     assert :ok = Nif.stop(runtime)
@@ -375,12 +560,13 @@ defmodule Prehen.Agents.Transports.NifTest do
     NativeStub.block_send(runtime, self())
 
     assert {:ok, _} = Nif.open_session(runtime, session_context())
-    assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_async_send"))
+    submit_task = Task.async(fn -> Nif.submit_turn(runtime, turn_envelope("msg_async_send")) end)
     assert_receive {:native_stub_send_started, ^runtime}, 500
 
     assert {:error, :timeout} = Nif.recv_event(runtime, 50)
 
     NativeStub.unblock_send(runtime)
+    assert :ok = Task.await(submit_task, 500)
     assert :ok = Nif.stop(runtime)
   end
 
@@ -430,6 +616,8 @@ defmodule Prehen.Agents.Transports.NifTest do
 
     assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_stale_1"))
 
+    assert {:ok, %{"type" => "run_started"}} = Nif.recv_event(runtime, 200)
+
     assert {:ok,
             %{
               "type" => "session.output.delta",
@@ -448,6 +636,8 @@ defmodule Prehen.Agents.Transports.NifTest do
     ])
 
     assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_stale_2"))
+
+    assert {:ok, %{"type" => "run_started"}} = Nif.recv_event(runtime, 200)
 
     assert {:ok,
             %{

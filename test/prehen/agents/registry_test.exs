@@ -82,6 +82,10 @@ defmodule Prehen.Agents.RegistryTest do
     def handle_call(_message, _from, state), do: {:reply, :ok, state}
   end
 
+  defmodule NativeAvailableProbe do
+    def open_session(_invalid_json), do: {:error, "invalid host session config: expected value"}
+  end
+
   setup do
     original_home = System.get_env("PREHEN_HOME")
 
@@ -249,11 +253,11 @@ defmodule Prehen.Agents.RegistryTest do
                       session_dir: session_dir
                     }}
 
-    assert session_id =~ ~r/^sess_\d+$/
+    assert session_id =~ ~r/^sess_[0-9a-f]+$/
     assert session_dir == Path.join([prehen_home, "agents", "coder", "sessions"])
   end
 
-  test "support check carries runtime identity for built-in implementations" do
+  test "support check carries runtime identity for built-in implementations when nif runtime is available" do
     prehen_home =
       Path.join(
         System.tmp_dir!(),
@@ -269,7 +273,7 @@ defmodule Prehen.Agents.RegistryTest do
     profile = %Prehen.Agents.Profile{
       name: "coder",
       label: "Coder",
-      implementation: %{name: "builtin_agent", opts: %{}},
+      implementation: %{name: "builtin_agent", opts: %{native_module: NativeAvailableProbe}},
       default_llm: %{provider: "openai", model: "gpt-5"},
       default_provider: "openai",
       default_model: "gpt-5",
@@ -283,7 +287,7 @@ defmodule Prehen.Agents.RegistryTest do
     assert state.supported_ordered == [profile]
   end
 
-  test "keeps nif-backed implementations even when support_check reports transport unavailable" do
+  test "builtin_agent is rejected when nif runtime is unavailable" do
     profile = %Prehen.Agents.Profile{
       name: "coder",
       label: "Coder",
@@ -294,6 +298,31 @@ defmodule Prehen.Agents.RegistryTest do
       prompt_profile: "coder_default",
       workspace_policy: %{mode: "scoped"}
     }
+
+    assert {:ok, state} =
+             Registry.init(profiles: [profile])
+
+    assert state.supported_ordered == []
+    refute Map.has_key?(state.supported_by_name, "coder")
+  end
+
+  test "builtin_agent passes when nif runtime support check succeeds" do
+    prehen_home =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_registry_builtin_nif_ok_#{System.unique_integer([:positive])}"
+      )
+
+    System.put_env("PREHEN_HOME", prehen_home)
+
+    on_exit(fn ->
+      File.rm_rf(prehen_home)
+    end)
+
+    profile =
+      profile("coder", "builtin_agent",
+        implementation_opts: %{native_module: NativeAvailableProbe}
+      )
 
     assert {:ok, state} =
              Registry.init(profiles: [profile])
@@ -350,7 +379,7 @@ defmodule Prehen.Agents.RegistryTest do
                       profile_dir: profile_dir
                     }}
 
-    assert session_id =~ ~r/^sess_\d+$/
+    assert session_id =~ ~r/^sess_[0-9a-f]+$/
     assert profile_dir == Path.join([explicit_root, "profiles", "coder"])
     assert session_dir == Path.join([explicit_root, "agents", "coder", "sessions"])
   end
