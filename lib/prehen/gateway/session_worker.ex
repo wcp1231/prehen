@@ -2,9 +2,11 @@ defmodule Prehen.Gateway.SessionWorker do
   @moduledoc false
 
   use GenServer
+  require Logger
 
   alias Prehen.Agents.Envelope
   alias Prehen.Agents.PromptContext
+  alias Prehen.Agents.Runtime.ControlMessage
   alias Prehen.Agents.SessionConfig
   alias Prehen.Gateway.InboxProjection
   alias Prehen.Gateway.SessionRegistry
@@ -14,6 +16,7 @@ defmodule Prehen.Gateway.SessionWorker do
 
   @recv_poll_timeout_ms 100
   @startup_timeout_ms 20_000
+  @submit_timeout_ms 30_000
 
   def start_session(%SessionConfig{} = session_config, opts \\ []) do
     gateway_session_id = Keyword.get(opts, :gateway_session_id, gen_gateway_session_id())
@@ -61,7 +64,7 @@ defmodule Prehen.Gateway.SessionWorker do
   end
 
   def submit_message(worker, attrs) when is_pid(worker) and is_map(attrs) do
-    GenServer.call(worker, {:submit_message, attrs})
+    GenServer.call(worker, {:submit_message, attrs}, @submit_timeout_ms)
   end
 
   def mcp_context(worker) when is_pid(worker) do
@@ -164,17 +167,11 @@ defmodule Prehen.Gateway.SessionWorker do
   @impl true
   def handle_call({:submit_message, attrs}, _from, state) do
     message = Map.put(attrs, :agent_session_id, state.agent_session_id)
+    maybe_project_user_message(state.gateway_session_id, message)
 
-    case state.wrapper_module.send_message(state.wrapper, message) do
-      :ok ->
-        :ok =
-          SessionRegistry.put(%{
-            gateway_session_id: state.gateway_session_id,
-            status: :running
-          })
-
-        maybe_project_user_message(state.gateway_session_id, message)
-
+    case dispatch_request(message) do
+      {:ok, dispatch} ->
+        send(self(), dispatch)
         {:reply, :ok, state}
 
       {:error, reason} ->
@@ -199,24 +196,57 @@ defmodule Prehen.Gateway.SessionWorker do
   def handle_info({:wrapper_event, frame}, state) when is_map(frame) do
     type = frame_value(frame, "type")
     payload = frame_value(frame, "payload") || %{}
+    state = project_wrapper_frame(state, frame)
 
-    event =
-      Envelope.build(type, %{
-        gateway_session_id: state.gateway_session_id,
-        agent_session_id: frame_value(payload, "agent_session_id") || state.agent_session_id,
-        agent: state.agent_name,
-        seq: state.seq + 1,
-        payload: payload,
-        metadata: %{}
-      })
+    if dispatch_wrapper_frame?(type) do
+      event =
+        Envelope.build(type, %{
+          gateway_session_id: state.gateway_session_id,
+          agent_session_id: frame_value(payload, "agent_session_id") || state.agent_session_id,
+          agent: state.agent_name,
+          seq: state.seq + 1,
+          payload: payload,
+          metadata: %{}
+        })
 
-    dispatch_event(state, event)
-    project_wrapper_frame(state.gateway_session_id, type, payload)
-    {:noreply, %{state | seq: state.seq + 1}}
+      dispatch_event(state, event)
+      {:noreply, %{state | seq: state.seq + 1}}
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_info({:dispatch_submit_message, message}, state) when is_map(message) do
+    case state.wrapper_module.send_message(state.wrapper, message) do
+      :ok ->
+        {:noreply, state}
+
+      {:error, :closed} ->
+        {:stop, :normal, state}
+
+      {:error, reason} ->
+        {:stop, {:wrapper_error, reason}, state}
+    end
+  end
+
+  def handle_info({:dispatch_send_control, control}, state) do
+    case state.wrapper_module.send_control(state.wrapper, control) do
+      :ok ->
+        {:noreply, state}
+
+      {:error, :closed} ->
+        {:stop, :normal, state}
+
+      {:error, reason} ->
+        {:stop, {:wrapper_error, reason}, state}
+    end
   end
 
   def handle_info({:wrapper_error, reason}, state) do
-    {:stop, {:wrapper_error, reason}, state}
+    case reason do
+      :closed -> {:stop, :normal, state}
+      _ -> {:stop, {:wrapper_error, reason}, state}
+    end
   end
 
   def handle_info({:EXIT, wrapper, reason}, %{wrapper: wrapper} = state) do
@@ -324,38 +354,85 @@ defmodule Prehen.Gateway.SessionWorker do
 
   defp maybe_invalidate_mcp_token(_state), do: :ok
 
-  defp project_wrapper_frame(session_id, "session.output.delta", payload) when is_map(payload) do
+  defp project_wrapper_frame(state, %{"type" => "run_started"}) do
+    :ok =
+      SessionRegistry.put(%{
+        gateway_session_id: state.gateway_session_id,
+        status: :running
+      })
+
+    state
+  end
+
+  defp project_wrapper_frame(state, %{"type" => type}) when type in ["run_completed", "run_aborted", "run_failed"] do
+    :ok =
+      SessionRegistry.put(%{
+        gateway_session_id: state.gateway_session_id,
+        status: :idle
+      })
+
+    state
+  end
+
+  defp project_wrapper_frame(state, %{"type" => "session_closed"}) do
+    :ok =
+      SessionRegistry.put(%{
+        gateway_session_id: state.gateway_session_id,
+        status: :stopped
+      })
+
+    state
+  end
+
+  defp project_wrapper_frame(state, %{"type" => "session.output.delta", "payload" => payload})
+       when is_map(payload) do
+    :ok =
+      SessionRegistry.put(%{
+        gateway_session_id: state.gateway_session_id,
+        status: :running
+      })
+
     with {:ok, message_id} <- fetch_optional_binary(payload, "message_id"),
          {:ok, text} <- fetch_optional_binary(payload, "text") do
       InboxProjection.agent_delta(%{
-        session_id: session_id,
+        session_id: state.gateway_session_id,
         message_id: message_id,
         text: text
       })
     else
       _ -> :ok
     end
+
+    state
   end
 
-  defp project_wrapper_frame(session_id, "session.output.completed", payload)
+  defp project_wrapper_frame(state, %{"type" => "session.output.completed", "payload" => payload})
        when is_map(payload) do
     with {:ok, message_id} <- fetch_optional_binary(payload, "message_id") do
       :ok =
         SessionRegistry.put(%{
-          gateway_session_id: session_id,
+          gateway_session_id: state.gateway_session_id,
           status: :idle
         })
 
       InboxProjection.agent_completed(%{
-        session_id: session_id,
+        session_id: state.gateway_session_id,
         message_id: message_id
       })
     else
       _ -> :ok
     end
+
+    state
   end
 
-  defp project_wrapper_frame(_session_id, _type, _payload), do: :ok
+  defp project_wrapper_frame(state, _frame), do: state
+
+  defp dispatch_wrapper_frame?(type) when is_binary(type) do
+    String.starts_with?(type, "session.") or String.starts_with?(type, "ai.")
+  end
+
+  defp dispatch_wrapper_frame?(_type), do: false
 
   defp frame_value(map, key) when is_binary(key) do
     Map.get(map, key) || Map.get(map, existing_atom(key))
@@ -388,6 +465,21 @@ defmodule Prehen.Gateway.SessionWorker do
   end
 
   defp maybe_project_user_message(_session_id, _message), do: :ok
+
+  defp dispatch_request(%{kind: kind} = message) when kind in [:steering, :steer, :follow_up] do
+    control_kind =
+      case kind do
+        :follow_up -> :follow_up
+        _ -> :steer
+      end
+
+    with {:ok, control} <-
+           ControlMessage.new(%{kind: control_kind, text: extract_user_text(Map.get(message, :parts, []))}) do
+      {:ok, {:dispatch_send_control, control}}
+    end
+  end
+
+  defp dispatch_request(message) when is_map(message), do: {:ok, {:dispatch_submit_message, message}}
 
   defp fetch_optional_binary(map, key) when is_map(map) do
     case Map.get(map, key) || Map.get(map, existing_atom(key)) do

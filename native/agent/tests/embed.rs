@@ -8,6 +8,7 @@ use prehen_agent::embed::{
 };
 use prehen_agent::model::{ContentBlock, ImageContent, Message, UserContent};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
 fn runtime() -> asupersync::runtime::Runtime {
@@ -42,6 +43,51 @@ fn responses_sse_body(delta: &str) -> String {
         String::new(),
     ]
     .join("\n")
+}
+
+fn responses_sse_body_with_invalid_function_call(delta: &str) -> String {
+    [
+        "event: response.output_text.delta".to_string(),
+        format!(
+            r#"data: {{"type":"response.output_text.delta","item_id":"msg_1","content_index":0,"delta":"{delta}"}}"#
+        ),
+        String::new(),
+        "event: response.output_item.added".to_string(),
+        r#"data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"","call_id":"","name":"","arguments":""}}"#.to_string(),
+        String::new(),
+        "event: response.output_item.done".to_string(),
+        r#"data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"","call_id":"","name":"","arguments":""}}"#.to_string(),
+        String::new(),
+        "event: response.completed".to_string(),
+        r#"data: {"type":"response.completed","response":{"incomplete_details":null,"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}"#.to_string(),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+async fn wait_for_assistant_message(
+    handle: &prehen_agent::embed::PrehenAgentSessionHandle,
+    server: &MockHttpServer,
+) -> Vec<Message> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let messages = handle.messages().await.expect("messages");
+        if server.requests().len() >= 1
+            && messages
+                .iter()
+                .any(|message| matches!(message, Message::Assistant(_)))
+        {
+            return messages;
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for assistant message; requests={} messages={messages:?}",
+            server.requests().len()
+        );
+
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -154,7 +200,8 @@ fn embedding_open_session_creates_or_resumes_linear_session() {
 
 #[test]
 fn embedding_delivery_modes_include_immediate_steer_and_follow_up() {
-    let harness = TestHarness::new("embedding_delivery_modes_include_immediate_steer_and_follow_up");
+    let harness =
+        TestHarness::new("embedding_delivery_modes_include_immediate_steer_and_follow_up");
     let server = MockHttpServer::start(harness.logger_arc());
     server.add_route(
         "POST",
@@ -298,7 +345,7 @@ fn embedding_send_message_runs_real_provider_and_persists_assistant_output() {
             .await
             .expect("send message");
 
-        let messages = handle.messages().await.expect("messages");
+        let messages = wait_for_assistant_message(&handle, &server).await;
         assert!(
             messages.iter().any(|message| match message {
                 Message::Assistant(assistant) => assistant
@@ -322,8 +369,79 @@ fn embedding_send_message_runs_real_provider_and_persists_assistant_output() {
 }
 
 #[test]
+fn embedding_send_message_does_not_persist_invalid_tool_call_placeholders() {
+    let harness =
+        TestHarness::new("embedding_send_message_does_not_persist_invalid_tool_call_placeholders");
+    let server = MockHttpServer::start(harness.logger_arc());
+    server.add_route(
+        "POST",
+        "/v1/responses",
+        MockHttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
+            body: responses_sse_body_with_invalid_function_call("pong").into_bytes(),
+        },
+    );
+
+    let temp = tempdir().expect("tempdir");
+    let runtime = runtime();
+
+    runtime.block_on(async move {
+        let api = PrehenAgentRuntime::new().expect("runtime");
+        let mut config = valid_config(temp.path());
+        config.base_url = format!("{}/v1", server.base_url());
+        std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
+        std::fs::create_dir_all(&config.workspace).expect("workspace dir");
+
+        let session_path = config.session_dir.join(format!("{}.jsonl", config.session_id));
+        let handle = api.open_session(config).await.expect("open session");
+        handle
+            .send_message(
+                PrehenAgentMessageRequest {
+                    message: "hello".to_string(),
+                    images: Vec::new(),
+                },
+                PrehenAgentDeliveryMode::Immediate,
+            )
+            .await
+            .expect("send message");
+
+        let messages = wait_for_assistant_message(&handle, &server).await;
+        let assistant = messages
+            .iter()
+            .find_map(|message| match message {
+                Message::Assistant(assistant) => Some(assistant),
+                _ => None,
+            })
+            .expect("assistant message");
+
+        assert!(
+            assistant
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Text(text) if text.text == "pong")),
+            "assistant output should retain text content"
+        );
+        assert!(
+            !assistant.content.iter().any(|block| {
+                matches!(block, ContentBlock::ToolCall(tool_call)
+                    if tool_call.id.is_empty() || tool_call.name.is_empty())
+            }),
+            "assistant message should not retain invalid tool call placeholders: {assistant:?}"
+        );
+
+        let persisted = std::fs::read_to_string(&session_path).expect("session file");
+        assert!(
+            !persisted.contains(r#""type":"toolCall","id":"","name":"""#),
+            "persisted session should not contain invalid tool call placeholders: {persisted}"
+        );
+    });
+}
+
+#[test]
 fn embedding_local_gateway_requests_preserve_provider_qualified_model_ref() {
-    let harness = TestHarness::new("embedding_local_gateway_requests_preserve_provider_qualified_model_ref");
+    let harness =
+        TestHarness::new("embedding_local_gateway_requests_preserve_provider_qualified_model_ref");
     let server = MockHttpServer::start(harness.logger_arc());
     server.add_route(
         "POST",

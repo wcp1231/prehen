@@ -94,7 +94,7 @@ defmodule Prehen.LLM.OpenAIResponsesCompat do
   defp normalize_input_item(
          %{"type" => "function_call", "call_id" => call_id, "name" => name} = item
        )
-       when is_binary(call_id) and is_binary(name) do
+       when is_binary(call_id) and call_id != "" and is_binary(name) and name != "" do
     arguments = Map.get(item, "arguments", "")
 
     {:ok,
@@ -115,13 +115,23 @@ defmodule Prehen.LLM.OpenAIResponsesCompat do
   end
 
   defp normalize_input_item(%{"type" => "function_call_output", "call_id" => call_id} = item)
-       when is_binary(call_id) do
+       when is_binary(call_id) and call_id != "" do
     {:ok,
      %{
        "role" => "tool",
        "tool_call_id" => call_id,
        "content" => normalize_tool_output(Map.get(item, "output"))
      }}
+  end
+
+  defp normalize_input_item(%{"type" => "function_call", "call_id" => call_id, "name" => name})
+       when call_id in [nil, ""] or name in [nil, ""] do
+    {:ok, []}
+  end
+
+  defp normalize_input_item(%{"type" => "function_call_output", "call_id" => call_id})
+       when call_id in [nil, ""] do
+    {:ok, []}
   end
 
   defp normalize_input_item(_item), do: {:error, :invalid_request}
@@ -304,20 +314,27 @@ defmodule Prehen.LLM.OpenAIResponsesCompat do
   end
 
   defp encode_stream_chunk(%StreamChunk{type: :tool_call} = chunk, response_id, text_output?) do
-    {:event,
-     encode_sse_event("response.output_item.added", %{
-       "type" => "response.output_item.added",
-       "response_id" => response_id,
-       "output_index" => stream_output_index(Map.get(chunk.metadata, :index, 0), text_output?),
-       "item" => %{
-         "type" => "function_call",
-         "id" => Map.get(chunk.metadata, :id) || "call_prehen",
-         "call_id" => Map.get(chunk.metadata, :id) || "call_prehen",
-         "status" => "in_progress",
-         "name" => chunk.name,
-         "arguments" => encode_stream_tool_call_arguments(chunk.arguments)
-       }
-     })}
+    tool_call_id = chunk.metadata |> Map.get(:id) |> normalize_stream_tool_call_id()
+    tool_name = normalize_stream_tool_name(chunk.name)
+
+    if is_binary(tool_call_id) and is_binary(tool_name) do
+      {:event,
+       encode_sse_event("response.output_item.added", %{
+         "type" => "response.output_item.added",
+         "response_id" => response_id,
+         "output_index" => stream_output_index(Map.get(chunk.metadata, :index, 0), text_output?),
+         "item" => %{
+           "type" => "function_call",
+           "id" => tool_call_id,
+           "call_id" => tool_call_id,
+           "status" => "in_progress",
+           "name" => tool_name,
+           "arguments" => encode_stream_tool_call_arguments(chunk.arguments)
+         }
+       })}
+    else
+      :skip
+    end
   end
 
   defp encode_stream_chunk(
@@ -342,6 +359,7 @@ defmodule Prehen.LLM.OpenAIResponsesCompat do
          "delta" => fragment
        })}
     else
+      maybe_log_malformed_tool_call_args_delta(args_meta)
       :skip
     end
   end
@@ -460,6 +478,30 @@ defmodule Prehen.LLM.OpenAIResponsesCompat do
   defp encode_stream_tool_call_arguments(arguments) when arguments in [%{}, []], do: ""
   defp encode_stream_tool_call_arguments(arguments) when is_binary(arguments), do: arguments
   defp encode_stream_tool_call_arguments(arguments), do: Jason.encode!(arguments)
+
+  defp normalize_stream_tool_call_id(id) when is_binary(id) do
+    case String.trim(id) do
+      "" -> nil
+      normalized -> normalized
+    end
+  end
+
+  defp normalize_stream_tool_call_id(_id), do: nil
+
+  defp normalize_stream_tool_name(name) when is_binary(name) do
+    case String.trim(name) do
+      "" -> nil
+      normalized -> normalized
+    end
+  end
+
+  defp normalize_stream_tool_name(_name), do: nil
+
+  defp maybe_log_malformed_tool_call_args_delta(args_meta) when is_map(args_meta) do
+    :ok
+  end
+
+  defp maybe_log_malformed_tool_call_args_delta(_args_meta), do: :ok
 
   defp maybe_put_usage(response, usage) when is_map(usage) do
     case normalize_usage(usage) do

@@ -316,6 +316,10 @@ fn convert_message_to_responses(message: &Message) -> Vec<Value> {
                 ContentBlock::ToolCall(tool_call) => Some(tool_call),
                 _ => None,
             }) {
+                if !valid_tool_call_fields(&tool_call.id, &tool_call.name) {
+                    continue;
+                }
+
                 items.push(json!({
                     "type": "function_call",
                     "call_id": tool_call.id,
@@ -387,6 +391,17 @@ fn convert_tool_to_responses(tool: &ToolDef) -> Value {
         "description": tool.description,
         "parameters": tool.parameters,
     })
+}
+
+fn valid_tool_call_fields(call_id: &str, name: &str) -> bool {
+    !call_id.trim().is_empty() && !name.trim().is_empty()
+}
+
+fn is_valid_tool_call_block(block: &ContentBlock) -> bool {
+    match block {
+        ContentBlock::ToolCall(tool_call) => valid_tool_call_fields(&tool_call.id, &tool_call.name),
+        _ => true,
+    }
 }
 
 struct StreamState<S>
@@ -736,11 +751,12 @@ where
             }
         }
 
-        let has_tool_call = self
-            .partial
-            .content
-            .iter()
-            .any(|block| matches!(block, ContentBlock::ToolCall(_)));
+        let has_tool_call = self.partial.content.iter().any(|block| match block {
+            ContentBlock::ToolCall(tool_call) => {
+                valid_tool_call_fields(&tool_call.id, &tool_call.name)
+            }
+            _ => false,
+        });
         let reason = match incomplete_reason {
             Some("max_output_tokens") => StopReason::Length,
             Some("error") | Some("content_filter") => StopReason::Error,
@@ -860,6 +876,10 @@ where
 
         if let Some(ContentBlock::ToolCall(tool_call)) = self.partial.content.get_mut(content_index)
         {
+            if !valid_tool_call_fields(&tool_call.id, &tool_call.name) {
+                return;
+            }
+
             tool_call.arguments = parsed_arguments;
             self.pending_events.push_back(StreamEvent::ToolCallEnd {
                 content_index,
@@ -918,6 +938,8 @@ where
         for tool_index in tool_indexes {
             self.finalize_tool_call(tool_index);
         }
+
+        self.partial.content.retain(is_valid_tool_call_block);
 
         self.partial.stop_reason = reason;
         let message = std::mem::take(&mut self.partial);
@@ -1051,6 +1073,47 @@ mod tests {
     }
 
     #[test]
+    fn test_build_request_skips_invalid_tool_calls_from_history() {
+        let provider = OpenAIResponsesProvider::new("gateway/gpt-5");
+        let context = Context {
+            system_prompt: None,
+            messages: vec![Message::assistant(AssistantMessage {
+                content: vec![
+                    ContentBlock::ToolCall(ToolCall {
+                        id: "".to_string(),
+                        name: "".to_string(),
+                        arguments: Value::Null,
+                        thought_signature: None,
+                    }),
+                    ContentBlock::ToolCall(ToolCall {
+                        id: "call_ok".to_string(),
+                        name: "skills_search".to_string(),
+                        arguments: json!({}),
+                        thought_signature: None,
+                    }),
+                ],
+                api: "openai-responses".to_string(),
+                provider: "gateway".to_string(),
+                model: "gateway/gpt-5".to_string(),
+                usage: Usage::default(),
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                timestamp: 0,
+            })]
+            .into(),
+            tools: Vec::<ToolDef>::new().into(),
+        };
+
+        let body = provider.build_request_json(&context, &StreamOptions::default());
+        let input = body["input"].as_array().expect("input array");
+
+        assert_eq!(input.len(), 1);
+        assert_eq!(input[0]["type"], "function_call");
+        assert_eq!(input[0]["call_id"], "call_ok");
+        assert_eq!(input[0]["name"], "skills_search");
+    }
+
+    #[test]
     fn test_stream_fixtures() {
         let fixture = load_fixture("openai_responses_stream.json");
         for case in fixture.cases {
@@ -1058,6 +1121,61 @@ mod tests {
             let summaries: Vec<EventSummary> = events.iter().map(summarize_event).collect();
             assert_eq!(summaries, case.expected, "case {}", case.name);
         }
+    }
+
+    #[test]
+    fn test_stream_drops_invalid_tool_call_placeholders_from_final_message() {
+        let events = collect_events(&[
+            json!({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {
+                    "type": "function_call",
+                    "id": "",
+                    "call_id": "",
+                    "name": "",
+                    "arguments": ""
+                }
+            }),
+            json!({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "function_call",
+                    "id": "",
+                    "call_id": "",
+                    "name": "",
+                    "arguments": ""
+                }
+            }),
+            json!({
+                "type": "response.completed",
+                "response": {
+                    "incomplete_details": null,
+                    "usage": {
+                        "input_tokens": 1,
+                        "output_tokens": 1,
+                        "total_tokens": 2
+                    }
+                }
+            }),
+        ]);
+
+        let done = events
+            .iter()
+            .find_map(|event| match event {
+                StreamEvent::Done { message, .. } => Some(message),
+                _ => None,
+            })
+            .expect("done event");
+
+        assert!(
+            !done
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolCall(_))),
+            "invalid function_call placeholder should not survive into final assistant message: {done:?}"
+        );
     }
 
     #[test]
