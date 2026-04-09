@@ -1,5 +1,5 @@
 defmodule Prehen.Agents.Transports.NifTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias Prehen.Agents.Runtime.ControlMessage
   alias Prehen.Agents.Runtime.SessionContext
@@ -47,7 +47,10 @@ defmodule Prehen.Agents.Transports.NifTest do
              Nif.start_link(session_context: session_context(), native_module: NativeStub)
 
     NativeStub.set_open_reply(runtime, {:ok, 42})
-    assert {:ok, %{agent_session_id: agent_session_id}} = Nif.open_session(runtime, session_context())
+
+    assert {:ok, %{agent_session_id: agent_session_id}} =
+             Nif.open_session(runtime, session_context())
+
     assert is_binary(agent_session_id)
 
     config_json = NativeStub.last_open_json(runtime)
@@ -79,7 +82,9 @@ defmodule Prehen.Agents.Transports.NifTest do
              Nif.start_link(session_context: session_context(), native_module: NativeStub)
 
     NativeStub.set_open_reply(runtime, {:ok, 42})
-    assert {:ok, %{agent_session_id: _agent_session_id}} = Nif.open_session(runtime, session_context())
+
+    assert {:ok, %{agent_session_id: _agent_session_id}} =
+             Nif.open_session(runtime, session_context())
 
     assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
     assert 42 == NativeStub.last_abort_session(runtime)
@@ -92,7 +97,10 @@ defmodule Prehen.Agents.Transports.NifTest do
              Nif.start_link(session_context: session_context(), native_module: NativeStub)
 
     NativeStub.set_open_reply(runtime, {:ok, 42})
-    assert {:ok, %{agent_session_id: _agent_session_id}} = Nif.open_session(runtime, session_context())
+
+    assert {:ok, %{agent_session_id: _agent_session_id}} =
+             Nif.open_session(runtime, session_context())
+
     assert :ok = Nif.stop(runtime)
 
     assert 42 == NativeStub.last_close_session(runtime)
@@ -103,7 +111,10 @@ defmodule Prehen.Agents.Transports.NifTest do
              Nif.start_link(session_context: session_context(), native_module: NativeStub)
 
     NativeStub.set_open_reply(runtime, {:ok, 42})
-    assert {:ok, %{agent_session_id: _agent_session_id}} = Nif.open_session(runtime, session_context())
+
+    assert {:ok, %{agent_session_id: _agent_session_id}} =
+             Nif.open_session(runtime, session_context())
+
     assert {:error, :session_already_open} = Nif.open_session(runtime, session_context())
 
     assert :ok = Nif.stop(runtime)
@@ -114,7 +125,10 @@ defmodule Prehen.Agents.Transports.NifTest do
              Nif.start_link(session_context: session_context(), native_module: NativeStub)
 
     NativeStub.set_open_reply(runtime, {:ok, %{host_session: 42, extra: "value"}})
-    assert {:ok, %{agent_session_id: _agent_session_id}} = Nif.open_session(runtime, session_context())
+
+    assert {:ok, %{agent_session_id: _agent_session_id}} =
+             Nif.open_session(runtime, session_context())
+
     assert {:error, :transport_unavailable} = Nif.abort_turn(runtime)
     assert 42 == NativeStub.last_abort_session(runtime)
     assert :ok = Nif.stop(runtime)
@@ -132,6 +146,31 @@ defmodule Prehen.Agents.Transports.NifTest do
 
       assert :ok = Nif.stop(runtime)
     end
+  end
+
+  test "open_session normalizes unexpected native returns into contract_failed" do
+    assert {:ok, runtime} =
+             Nif.start_link(session_context: session_context(), native_module: NativeStub)
+
+    NativeStub.set_open_reply(runtime, :unexpected_native_term)
+
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "open_session maps unexpected register_notifier reply into contract_failed" do
+    assert {:ok, runtime} =
+             Nif.start_link(session_context: session_context(), native_module: NativeStub)
+
+    NativeStub.set_open_reply(runtime, {:ok, 46})
+    NativeStub.set_register_reply(runtime, :boom)
+
+    assert {:error, :contract_failed} = Nif.open_session(runtime, session_context())
+
+    assert {:error, :session_not_open} =
+             Nif.submit_turn(runtime, turn_envelope("msg_after_failed_open"))
+
+    assert :ok = Nif.stop(runtime)
   end
 
   test "recv_event drains queued events after notifier wake-up" do
@@ -177,6 +216,22 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert :ok = Nif.stop(runtime)
   end
 
+  test "submit_turn and send_control normalize unexpected native send_message returns" do
+    assert {:ok, runtime} =
+             Nif.start_link(session_context: session_context(), native_module: NativeStub)
+
+    NativeStub.set_open_reply(runtime, {:ok, 49})
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+
+    NativeStub.set_send_reply(runtime, :weird_send_reply)
+    assert {:error, :contract_failed} = Nif.submit_turn(runtime, turn_envelope("msg_bad_submit"))
+
+    assert {:ok, steer} = ControlMessage.new(%{kind: :steer, text: "stay focused"})
+    assert {:error, :contract_failed} = Nif.send_control(runtime, steer)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
   test "polling fallback drains events when notifier is missed" do
     assert {:ok, runtime} =
              Nif.start_link(
@@ -192,6 +247,86 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_poll"))
 
     assert {:ok, %{"type" => "session.output.completed"}} = Nif.recv_event(runtime, 200)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "drain failure without a waiter clears the running state" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: NativeStub,
+               poll_interval_ms: 10
+             )
+
+    NativeStub.set_open_reply(runtime, {:ok, 47})
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+    assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_running_1"))
+
+    NativeStub.set_drain_replies(runtime, [{:error, :transport_unavailable}])
+    {host_session, _owner, session_token} = NativeStub.last_register_notifier(runtime)
+    send(runtime, {:prehen_nif, session_token, host_session})
+    Process.sleep(20)
+
+    assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_running_2"))
+
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "submit_turn clears stale queued events from a prior completed run" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: NativeStub,
+               poll_interval_ms: 10
+             )
+
+    NativeStub.set_open_reply(runtime, {:ok, 48})
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+
+    NativeStub.set_drain_batches(runtime, [
+      [
+        %{
+          "type" => "message_update",
+          "message" => %{"role" => "assistant", "content" => []},
+          "assistantMessageEvent" => %{"type" => "text_delta", "delta" => "first"}
+        },
+        %{"type" => "agent_end", "messages" => []}
+      ]
+    ])
+
+    assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_stale_1"))
+
+    assert {:ok,
+            %{
+              "type" => "session.output.delta",
+              "payload" => %{"message_id" => "msg_stale_1", "text" => "first"}
+            }} = Nif.recv_event(runtime, 200)
+
+    NativeStub.set_drain_batches(runtime, [
+      [
+        %{
+          "type" => "message_update",
+          "message" => %{"role" => "assistant", "content" => []},
+          "assistantMessageEvent" => %{"type" => "text_delta", "delta" => "second"}
+        },
+        %{"type" => "agent_end", "messages" => []}
+      ]
+    ])
+
+    assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_stale_2"))
+
+    assert {:ok,
+            %{
+              "type" => "session.output.delta",
+              "payload" => %{"message_id" => "msg_stale_2", "text" => "second"}
+            }} = Nif.recv_event(runtime, 200)
+
+    assert {:ok,
+            %{
+              "type" => "session.output.completed",
+              "payload" => %{"message_id" => "msg_stale_2"}
+            }} = Nif.recv_event(runtime, 200)
 
     assert :ok = Nif.stop(runtime)
   end
@@ -280,7 +415,11 @@ defmodule Prehen.Agents.Transports.NifTest do
     def register_notifier(host_session, owner_pid, session_token) do
       ensure_table()
       :ets.insert(@table, {{self(), :last_register}, {host_session, owner_pid, session_token}})
-      :ok
+
+      case :ets.lookup(@table, {self(), :register_reply}) do
+        [{{_runtime, :register_reply}, reply}] -> reply
+        _ -> :ok
+      end
     end
 
     def send_message(_host_session, request_json) when is_binary(request_json) do
@@ -288,7 +427,11 @@ defmodule Prehen.Agents.Transports.NifTest do
       runtime = self()
       current = sent_messages(runtime)
       :ets.insert(@table, {{runtime, :sent_messages}, current ++ [request_json]})
-      :ok
+
+      case :ets.lookup(@table, {runtime, :send_reply}) do
+        [{{^runtime, :send_reply}, reply}] -> reply
+        _ -> :ok
+      end
     end
 
     def drain_events(host_session) do
@@ -299,6 +442,19 @@ defmodule Prehen.Agents.Transports.NifTest do
           [{{^host_session, :runtime}, runtime}] -> runtime
           _ -> self()
         end
+
+      case :ets.lookup(@table, {runtime, :drain_replies}) do
+        [{{^runtime, :drain_replies}, [reply | rest]}] ->
+          :ets.insert(@table, {{runtime, :drain_replies}, rest})
+          reply
+
+        _ ->
+          drain_events_batch(runtime)
+      end
+    end
+
+    defp drain_events_batch(runtime) do
+      ensure_table()
 
       batches = drain_batches(runtime)
 
@@ -327,6 +483,21 @@ defmodule Prehen.Agents.Transports.NifTest do
     def set_drain_batches(runtime, batches) when is_list(batches) do
       ensure_table()
       :ets.insert(@table, {{runtime, :drain_batches}, batches})
+    end
+
+    def set_drain_replies(runtime, replies) when is_list(replies) do
+      ensure_table()
+      :ets.insert(@table, {{runtime, :drain_replies}, replies})
+    end
+
+    def set_register_reply(runtime, reply) do
+      ensure_table()
+      :ets.insert(@table, {{runtime, :register_reply}, reply})
+    end
+
+    def set_send_reply(runtime, reply) do
+      ensure_table()
+      :ets.insert(@table, {{runtime, :send_reply}, reply})
     end
 
     def drain_batches(runtime) do

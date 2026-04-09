@@ -58,8 +58,7 @@ defmodule Prehen.Agents.Transports.Nif do
   @impl true
   def init(opts) do
     native = Keyword.get(opts, :native_module, Native)
-
-    Process.flag(:trap_exit, true)
+    poll_interval_ms = normalize_poll_interval(Keyword.get(opts, :poll_interval_ms, 100))
 
     {:ok,
      %{
@@ -75,7 +74,7 @@ defmodule Prehen.Agents.Transports.Nif do
        recv_request_ref: nil,
        recv_timer_ref: nil,
        poll_timer_ref: nil,
-       poll_interval_ms: Keyword.get(opts, :poll_interval_ms, 100)
+       poll_interval_ms: poll_interval_ms
      }}
   end
 
@@ -124,18 +123,29 @@ defmodule Prehen.Agents.Transports.Nif do
 
           {:error, reason} ->
             {:reply, {:error, normalize_runtime_error(reason)}, state}
+
+          _other ->
+            {:reply, {:error, :contract_failed}, state}
         end
 
       other ->
-        {:reply, other, state}
+        {:reply, {:error, normalize_runtime_error(other)}, state}
     end
   end
 
-  def handle_call({:submit_turn, %TurnEnvelope{} = _turn_envelope}, _from, %{host_session: nil} = state) do
+  def handle_call(
+        {:submit_turn, %TurnEnvelope{} = _turn_envelope},
+        _from,
+        %{host_session: nil} = state
+      ) do
     {:reply, {:error, :session_not_open}, state}
   end
 
-  def handle_call({:submit_turn, %TurnEnvelope{} = _turn_envelope}, _from, %{status: :running} = state) do
+  def handle_call(
+        {:submit_turn, %TurnEnvelope{} = _turn_envelope},
+        _from,
+        %{status: :running} = state
+      ) do
     {:reply, {:error, :session_busy}, state}
   end
 
@@ -151,6 +161,7 @@ defmodule Prehen.Agents.Transports.Nif do
       :ok ->
         {:reply, :ok,
          state
+         |> Map.put(:pending_events, :queue.new())
          |> ensure_poll_timer()
          |> put_current_run(turn_envelope)}
 
@@ -158,11 +169,15 @@ defmodule Prehen.Agents.Transports.Nif do
         {:reply, {:error, normalize_runtime_error(reason)}, state}
 
       other ->
-        {:reply, other, state}
+        {:reply, {:error, normalize_runtime_error(other)}, state}
     end
   end
 
-  def handle_call({:send_control, %ControlMessage{} = _control_message}, _from, %{host_session: nil} = state) do
+  def handle_call(
+        {:send_control, %ControlMessage{} = _control_message},
+        _from,
+        %{host_session: nil} = state
+      ) do
     {:reply, {:error, :session_not_open}, state}
   end
 
@@ -187,7 +202,7 @@ defmodule Prehen.Agents.Transports.Nif do
       case state.native.send_message(state.host_session, request_json) do
         :ok -> {:reply, :ok, state}
         {:error, reason} -> {:reply, {:error, normalize_runtime_error(reason)}, state}
-        other -> {:reply, other, state}
+        other -> {:reply, {:error, normalize_runtime_error(other)}, state}
       end
     end
   end
@@ -226,7 +241,7 @@ defmodule Prehen.Agents.Transports.Nif do
       case state.native.abort(state.host_session) do
         :ok -> {:reply, :ok, state}
         {:error, reason} -> {:reply, {:error, normalize_runtime_error(reason)}, state}
-        other -> {:reply, other, state}
+        other -> {:reply, {:error, normalize_runtime_error(other)}, state}
       end
     end
   end
@@ -259,11 +274,11 @@ defmodule Prehen.Agents.Transports.Nif do
 
   defp extract_host_session(%{host_session: host_session})
        when is_integer(host_session) and host_session >= 1 and host_session <= @host_session_max,
-    do: {:ok, host_session}
+       do: {:ok, host_session}
 
   defp extract_host_session(host_session)
        when is_integer(host_session) and host_session >= 1 and host_session <= @host_session_max,
-    do: {:ok, host_session}
+       do: {:ok, host_session}
 
   defp extract_host_session(_), do: :error
 
@@ -272,7 +287,7 @@ defmodule Prehen.Agents.Transports.Nif do
   end
 
   defp put_current_run(state, %TurnEnvelope{} = turn_envelope) do
-    %{state | status: :running, current_run: %{message_id: turn_envelope.message_id, assistant_text: ""}}
+    %{state | status: :running, current_run: %{message_id: turn_envelope.message_id}}
   end
 
   defp ensure_poll_timer(%{poll_timer_ref: ref} = state) when is_reference(ref), do: state
@@ -321,33 +336,38 @@ defmodule Prehen.Agents.Transports.Nif do
           |> maybe_complete_run(projected)
         else
           {:error, reason} ->
-            fail_recv_waiter(state, normalize_runtime_error(reason))
+            fail_drain(state, normalize_runtime_error(reason))
 
           false ->
-            fail_recv_waiter(state, :contract_failed)
+            fail_drain(state, :contract_failed)
 
           :error ->
-            fail_recv_waiter(state, :contract_failed)
+            fail_drain(state, :contract_failed)
         end
 
       {:error, reason} ->
-        fail_recv_waiter(state, normalize_runtime_error(reason))
+        fail_drain(state, normalize_runtime_error(reason))
 
       _other ->
-        fail_recv_waiter(state, :contract_failed)
+        fail_drain(state, :contract_failed)
     end
   end
 
   defp project_events(raw_events, state) do
-    Enum.reduce_while(raw_events, {:ok, [], state}, fn raw_event, {:ok, projected_acc, acc_state} ->
+    Enum.reduce_while(raw_events, {:ok, [], state}, fn raw_event,
+                                                       {:ok, projected_acc, acc_state} ->
       case project_event(raw_event, acc_state) do
         {:ok, projected, next_state} ->
-          {:cont, {:ok, projected_acc ++ projected, next_state}}
+          {:cont, {:ok, Enum.reverse(projected, projected_acc), next_state}}
 
         {:error, reason} ->
           {:halt, {:error, reason}}
       end
     end)
+    |> case do
+      {:ok, projected_acc, next_state} -> {:ok, Enum.reverse(projected_acc), next_state}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp project_event(raw_event, state) do
@@ -357,66 +377,21 @@ defmodule Prehen.Agents.Transports.Nif do
         _ -> nil
       end
 
-    raw_event = maybe_enrich_agent_end(raw_event, state)
-    next_state = update_run_text(state, raw_event)
-
     if is_binary(message_id) do
       case EventProjector.project(raw_event, message_id: message_id) do
         {:ok, projected} ->
-          {:ok, projected, next_state}
-
-        {:error, :contract_failed} ->
-          fallback_project_event(raw_event, message_id, next_state)
+          {:ok, projected, state}
 
         {:error, reason} ->
           {:error, reason}
       end
     else
       case raw_event do
-        %{"type" => "session"} -> {:ok, [], next_state}
+        %{"type" => "session"} -> {:ok, [], state}
         _ -> {:error, :contract_failed}
       end
     end
   end
-
-  defp fallback_project_event(%{"type" => "agent_end"}, message_id, state) do
-    {:ok, [%{"type" => "session.output.completed", "payload" => %{"message_id" => message_id}}], state}
-  end
-
-  defp fallback_project_event(_raw_event, _message_id, _state), do: {:error, :contract_failed}
-
-  defp maybe_enrich_agent_end(
-         %{"type" => "agent_end", "messages" => []} = raw_event,
-         %{current_run: %{assistant_text: text}}
-       )
-       when is_binary(text) and text != "" do
-    %{
-      raw_event
-      | "messages" => [
-          %{
-            "role" => "assistant",
-            "content" => [%{"type" => "text", "text" => text}]
-          }
-        ]
-    }
-  end
-
-  defp maybe_enrich_agent_end(raw_event, _state), do: raw_event
-
-  defp update_run_text(%{current_run: nil} = state, _raw_event), do: state
-
-  defp update_run_text(
-         %{current_run: %{assistant_text: assistant_text}} = state,
-         %{
-           "type" => "message_update",
-           "assistantMessageEvent" => %{"type" => "text_delta", "delta" => delta}
-         }
-       )
-       when is_binary(delta) do
-    put_in(state.current_run.assistant_text, assistant_text <> delta)
-  end
-
-  defp update_run_text(state, _raw_event), do: state
 
   defp maybe_complete_run(state, events) when is_list(events) do
     if Enum.any?(events, &match?(%{"type" => "session.output.completed"}, &1)) do
@@ -443,12 +418,20 @@ defmodule Prehen.Agents.Transports.Nif do
 
   defp fail_recv_waiter(%{recv_from: recv_from} = state, reason) when not is_nil(recv_from) do
     GenServer.reply(recv_from, {:error, reason})
+
     state
     |> clear_recv_waiter()
     |> maybe_clear_poll_timer()
   end
 
   defp fail_recv_waiter(state, _reason), do: state
+
+  defp fail_drain(state, reason) do
+    state
+    |> fail_recv_waiter(reason)
+    |> Map.merge(%{status: :idle, current_run: nil})
+    |> maybe_clear_poll_timer()
+  end
 
   defp maybe_clear_poll_timer(state) do
     if needs_polling?(state) do
@@ -470,7 +453,11 @@ defmodule Prehen.Agents.Transports.Nif do
             ],
        do: reason
 
+  defp normalize_runtime_error({:error, reason}), do: normalize_runtime_error(reason)
   defp normalize_runtime_error(_reason), do: :contract_failed
+
+  defp normalize_poll_interval(value) when is_integer(value) and value > 0, do: value
+  defp normalize_poll_interval(_value), do: 1
 
   defp host_session_config_json(%SessionContext{} = session_context) do
     config = %{

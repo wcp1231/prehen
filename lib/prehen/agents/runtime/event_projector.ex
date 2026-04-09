@@ -61,11 +61,12 @@ defmodule Prehen.Agents.Runtime.EventProjector do
 
   def project(_raw, _opts), do: {:error, :contract_failed}
 
-  @spec agent_end_assistant_text(map()) :: {:ok, binary()} | {:error, term()}
+  @spec agent_end_assistant_text(map()) :: {:ok, binary() | nil} | {:error, term()}
   def agent_end_assistant_text(%{"type" => "agent_end", "messages" => messages})
       when is_list(messages) do
     case extract_latest_assistant_text(messages) do
       assistant_text when is_binary(assistant_text) -> {:ok, assistant_text}
+      nil when messages == [] -> {:ok, nil}
       _other -> {:error, :contract_failed}
     end
   end
@@ -109,7 +110,8 @@ defmodule Prehen.Agents.Runtime.EventProjector do
 
   # PiJsonV1 is a raw protocol parser, not a runtime event consumer. Keep this strict so
   # stdout streams cannot "smuggle" canonical session events.
-  def project_for_parser(%{"type" => <<"session.", _::binary>>}, _opts), do: {:error, :contract_failed}
+  def project_for_parser(%{"type" => <<"session.", _::binary>>}, _opts),
+    do: {:error, :contract_failed}
 
   def project_for_parser(%{"type" => "message_end"} = event, _opts) do
     {:ok,

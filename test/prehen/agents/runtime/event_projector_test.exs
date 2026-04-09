@@ -4,7 +4,11 @@ defmodule Prehen.Agents.Runtime.EventProjectorTest do
   alias Prehen.Agents.Runtime.EventProjector
 
   test "passes through canonical session.* events" do
-    raw = %{"type" => "session.output.delta", "payload" => %{"message_id" => "msg_0", "text" => "hi"}}
+    raw = %{
+      "type" => "session.output.delta",
+      "payload" => %{"message_id" => "msg_0", "text" => "hi"}
+    }
+
     assert {:ok, [^raw]} = EventProjector.project(raw, message_id: "msg_ignored")
   end
 
@@ -71,21 +75,44 @@ defmodule Prehen.Agents.Runtime.EventProjectorTest do
 
     assert {:ok,
             %{
-              events: [%{"type" => "session.output.completed", "payload" => %{"message_id" => "msg_2"}}],
+              events: [
+                %{"type" => "session.output.completed", "payload" => %{"message_id" => "msg_2"}}
+              ],
               append_text: nil,
               replace_text: "pong",
               completed?: true
             }} = EventProjector.project_for_parser(raw, message_id: "msg_2")
   end
 
-  test "rejects agent_end without assistant content" do
-    assert {:error, :contract_failed} =
-             EventProjector.project(%{"type" => "agent_end", "messages" => []}, message_id: "msg_3")
+  test "projects compact host agent_end without assistant content into completed" do
+    assert {:ok, [%{"type" => "session.output.completed"} = event]} =
+             EventProjector.project(%{"type" => "agent_end", "messages" => []},
+               message_id: "msg_3"
+             )
+
+    assert event["payload"] == %{"message_id" => "msg_3"}
+  end
+
+  test "project_for_parser accepts compact host agent_end without replacement text" do
+    assert {:ok,
+            %{
+              events: [
+                %{"type" => "session.output.completed", "payload" => %{"message_id" => "msg_4"}}
+              ],
+              append_text: nil,
+              replace_text: nil,
+              completed?: true
+            }} =
+             EventProjector.project_for_parser(%{"type" => "agent_end", "messages" => []},
+               message_id: "msg_4"
+             )
   end
 
   test "ignored event types stay ignored" do
     assert {:ok, []} = EventProjector.project(%{"type" => "agent_start"}, message_id: "msg_4")
-    assert {:ok, []} = EventProjector.project(%{"type" => "tool_execution_begin"}, message_id: "msg_4")
+
+    assert {:ok, []} =
+             EventProjector.project(%{"type" => "tool_execution_begin"}, message_id: "msg_4")
   end
 
   test "project_many/2 projects in order and ignores ignored types" do
@@ -112,8 +139,14 @@ defmodule Prehen.Agents.Runtime.EventProjectorTest do
     assert {:ok, events} = EventProjector.project_many(raw_events, message_id: "msg_many")
 
     assert events == [
-             %{"type" => "session.output.delta", "payload" => %{"message_id" => "msg_many", "text" => "a"}},
-             %{"type" => "session.output.delta", "payload" => %{"message_id" => "msg_many", "text" => "b"}},
+             %{
+               "type" => "session.output.delta",
+               "payload" => %{"message_id" => "msg_many", "text" => "a"}
+             },
+             %{
+               "type" => "session.output.delta",
+               "payload" => %{"message_id" => "msg_many", "text" => "b"}
+             },
              %{"type" => "session.output.completed", "payload" => %{"message_id" => "msg_many"}}
            ]
   end
