@@ -71,7 +71,9 @@ defmodule Prehen.Config do
            ),
          {:ok, prompt_profile} <- resolve_prompt_profile(profile, opts) do
       session_id = "sess_" <> Integer.to_string(System.unique_integer([:positive]))
-      {:ok, session_dir} = RuntimeContract.session_dir(profile.name, prehen_home_root(config, opts))
+
+      {:ok, session_dir} =
+        RuntimeContract.session_dir(profile.name, prehen_home_root(config, opts))
 
       {:ok,
        %SessionConfig{
@@ -79,6 +81,8 @@ defmodule Prehen.Config do
          provider: llm_defaults.provider,
          model: llm_defaults.model,
          llm_route: llm_defaults.llm_route,
+         runtime_id: implementation.name,
+         transport_id: implementation.transport || profile.transport,
          prompt_profile: prompt_profile,
          workspace_policy: profile.workspace_policy,
          implementation: implementation,
@@ -187,6 +191,7 @@ defmodule Prehen.Config do
       |> normalize_agent_profiles()
     end
   end
+
   defp bridge_user_profiles(profiles) when is_list(profiles) do
     Enum.reduce(profiles, [], fn profile, acc ->
       case bridge_user_profile(profile) do
@@ -438,15 +443,17 @@ defmodule Prehen.Config do
 
   defp normalize_implementation(attrs) do
     with {:ok, name} <- required_string(attrs, :name),
-         {:ok, command} <- required_string(attrs, :command),
-         {:ok, args} <- required_args(attrs, :args),
-         {:ok, wrapper} <- required_wrapper(attrs, :wrapper) do
+         {:ok, transport} <- required_implementation_transport(attrs),
+         {:ok, wrapper} <- required_wrapper(attrs, :wrapper),
+         {:ok, command, args, env, opts} <- normalize_implementation_launch(attrs, transport) do
       {:ok,
        %Implementation{
          name: name,
+         transport: transport,
          command: command,
          args: args,
-         env: normalize_env(fetch_attr(attrs, :env)),
+         env: env,
+         opts: opts,
          wrapper: wrapper
        }}
     else
@@ -476,19 +483,33 @@ defmodule Prehen.Config do
     end
   end
 
-  defp required_args(attrs, key) do
-    case fetch_attr(attrs, key) do
-      args when is_list(args) -> {:ok, Enum.map(args, &to_string/1)}
-      _ -> :error
-    end
-  end
-
   defp required_wrapper(attrs, key) do
     case normalize_wrapper(fetch_attr(attrs, key)) do
       nil -> :error
       wrapper -> {:ok, wrapper}
     end
   end
+
+  defp required_implementation_transport(attrs) do
+    case implementation_transport(attrs) do
+      nil -> :error
+      transport -> {:ok, transport}
+    end
+  end
+
+  defp normalize_implementation_launch(attrs, :stdio) do
+    with {:ok, command} <- required_string(attrs, :command) do
+      {:ok, command, normalize_args(fetch_attr(attrs, :args)),
+       normalize_env(fetch_attr(attrs, :env)), normalize_opts(fetch_attr(attrs, :opts))}
+    end
+  end
+
+  defp normalize_implementation_launch(attrs, :nif) do
+    {:ok, normalize_optional_string(fetch_attr(attrs, :command)), [],
+     normalize_env(fetch_attr(attrs, :env)), normalize_opts(fetch_attr(attrs, :opts))}
+  end
+
+  defp normalize_implementation_launch(_attrs, _transport), do: :error
 
   defp required_user_string(attrs, key) do
     case normalize_optional_string(fetch_attr(attrs, key)) do
@@ -500,6 +521,7 @@ defmodule Prehen.Config do
   defp user_runtime_implementation(profile) do
     case normalize_optional_string(fetch_attr(profile, :runtime)) do
       "pi" -> {:ok, "pi_coding_agent"}
+      "builtin" -> {:ok, "builtin_nif"}
       runtime -> {:error, {:unsupported_runtime, runtime}}
     end
   end
@@ -521,10 +543,19 @@ defmodule Prehen.Config do
   defp default_agent_implementations do
     [
       %{
-        name: "pi_coding_agent",
-        command: pi_coding_agent_command(),
-        args: ["--mode", "json"],
+        name: "builtin_nif",
+        transport: :nif,
         env: %{},
+        opts: %{},
+        wrapper: Prehen.Agents.Transports.Nif
+      },
+      %{
+        name: "pi_coding_agent",
+        transport: :stdio,
+        command: pi_coding_agent_command(),
+        args: [],
+        env: %{},
+        opts: %{},
         wrapper: Prehen.Agents.Wrappers.PiCodingAgent
       }
     ]
@@ -721,11 +752,29 @@ defmodule Prehen.Config do
 
   defp normalize_env(_env), do: %{}
 
+  defp normalize_opts(opts) when is_map(opts), do: opts
+  defp normalize_opts(_opts), do: %{}
+
   defp normalize_transport(nil), do: :stdio
+  defp normalize_transport(:nif), do: :nif
+  defp normalize_transport("nif"), do: :nif
   defp normalize_transport(:stdio), do: :stdio
   defp normalize_transport("stdio"), do: :stdio
   defp normalize_transport(module) when is_atom(module), do: module
   defp normalize_transport(_transport), do: :stdio
+
+  defp implementation_transport(attrs) do
+    case fetch_attr(attrs, :transport) do
+      nil ->
+        infer_implementation_transport(fetch_attr(attrs, :wrapper))
+
+      transport ->
+        normalize_transport(transport)
+    end
+  end
+
+  defp infer_implementation_transport(Prehen.Agents.Transports.Nif), do: :nif
+  defp infer_implementation_transport(_wrapper), do: :stdio
 
   defp normalize_wrapper(wrapper) when is_atom(wrapper), do: wrapper
   defp normalize_wrapper(_wrapper), do: nil

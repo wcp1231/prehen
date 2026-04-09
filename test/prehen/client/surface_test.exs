@@ -415,6 +415,7 @@ defmodule Prehen.Client.SurfaceTest do
     write_profile_home!(prehen_home, "correlated_agent")
     write_profile_home!(prehen_home, "snapshot_agent")
     write_profile_home!(prehen_home, "slow_open")
+    write_profile_home!(prehen_home, "builtin_agent")
 
     on_exit(fn ->
       PiAgentFixture.restore_registry!(original)
@@ -444,6 +445,44 @@ defmodule Prehen.Client.SurfaceTest do
 
     assert workspace == profile_workspace(prehen_home, "coder")
 
+    assert :ok = Surface.stop_session(gateway_session_id)
+  end
+
+  test "create_session allows a commandless nif-backed profile", %{prehen_home: prehen_home} do
+    assert {:ok, %{session_id: gateway_session_id, agent: "builtin_agent"}} =
+             Surface.create_session(agent: "builtin_agent", prehen_home: prehen_home)
+
+    assert is_binary(gateway_session_id)
+    assert :ok = Surface.stop_session(gateway_session_id)
+  end
+
+  test "create_session preserves live nif transport when a user config profile overrides builtin runtime",
+       %{
+         prehen_home: prehen_home
+       } do
+    user_config = %{
+      profiles: [
+        %{
+          id: "builtin_agent",
+          label: "Builtin Agent",
+          runtime: "builtin",
+          default_provider: "openai",
+          default_model: "gpt-5.4"
+        }
+      ],
+      mounts: %{},
+      providers: %{},
+      channels: %{}
+    }
+
+    assert {:ok, %{session_id: gateway_session_id, agent: "builtin_agent"}} =
+             Surface.create_session(
+               agent: "builtin_agent",
+               prehen_home: prehen_home,
+               user_config: user_config
+             )
+
+    assert is_binary(gateway_session_id)
     assert :ok = Surface.stop_session(gateway_session_id)
   end
 
@@ -525,14 +564,14 @@ defmodule Prehen.Client.SurfaceTest do
     assert system_prompt =~ "SOUL for inspecting."
     assert system_prompt =~ "AGENTS for inspecting."
     assert system_prompt =~ "workspace: #{expected_workspace}"
-    assert system_prompt =~ "fs.edit"
-    assert system_prompt =~ "fs.find"
-    assert system_prompt =~ "fs.grep"
-    assert system_prompt =~ "fs.ls"
-    assert system_prompt =~ "fs.read"
-    assert system_prompt =~ "fs.write"
-    assert system_prompt =~ "skills.search"
-    assert system_prompt =~ "skills.load"
+    assert system_prompt =~ "fs_edit"
+    assert system_prompt =~ "fs_find"
+    assert system_prompt =~ "fs_grep"
+    assert system_prompt =~ "fs_ls"
+    assert system_prompt =~ "fs_read"
+    assert system_prompt =~ "fs_write"
+    assert system_prompt =~ "skills_search"
+    assert system_prompt =~ "skills_load"
 
     assert is_binary(session_id)
     assert :ok = Surface.stop_session(session_id)
@@ -978,6 +1017,12 @@ defmodule Prehen.Client.SurfaceTest do
         description: "slow_open profile",
         implementation: "slow_open_impl",
         prompt_profile: "slow_default"
+      ),
+      PiAgentFixture.profile("builtin_agent",
+        label: "Builtin Agent",
+        description: "builtin_agent profile",
+        implementation: "builtin_nif_impl",
+        prompt_profile: "builtin_default"
       )
     ]
 
@@ -1004,7 +1049,16 @@ defmodule Prehen.Client.SurfaceTest do
       PiAgentFixture.implementation("slow_open", %{},
         name: "slow_open_impl",
         wrapper: SlowOpenWrapper
-      )
+      ),
+      %Implementation{
+        name: "builtin_nif_impl",
+        transport: :nif,
+        command: nil,
+        args: [],
+        env: %{},
+        opts: %{},
+        wrapper: CorrelatingWrapper
+      }
     ]
 
     PiAgentFixture.registry_state(profiles, implementations)
@@ -1071,15 +1125,6 @@ defmodule Prehen.Client.SurfaceTest do
   end
 
   defp expected_mcp_capabilities do
-    [
-      "fs.edit",
-      "fs.find",
-      "fs.grep",
-      "fs.ls",
-      "fs.read",
-      "fs.write",
-      "skills.load",
-      "skills.search"
-    ]
+    Prehen.Tools.Names.all()
   end
 end

@@ -22,6 +22,7 @@ defmodule Prehen.Client.Surface do
   alias Prehen.Gateway.Router
   alias Prehen.Gateway.SessionRegistry
   alias Prehen.Gateway.SessionWorker
+  alias Prehen.Tools.Names
   alias Prehen.ProfileEnvironment
   alias Prehen.PromptBuilder
   alias Prehen.VFS.MountTable
@@ -367,7 +368,7 @@ defmodule Prehen.Client.Surface do
         command: normalize_override_command(override.command, live_profile.command),
         args: normalize_override_args(override.command, override.args, live_profile.args),
         env: normalize_override_env(override.command, override.env, live_profile.env),
-        transport: normalize_override_transport(override.transport, live_profile.transport),
+        transport: normalize_override_transport(override, live_profile.transport),
         wrapper: override.wrapper || live_profile.wrapper,
         metadata: Map.merge(live_profile.metadata || %{}, override.metadata || %{})
     }
@@ -381,18 +382,24 @@ defmodule Prehen.Client.Surface do
   end
 
   defp implementation_from_profile(%Profile{} = profile) do
-    with {:ok, command, args} <- normalize_command(profile),
-         {:ok, wrapper} <- normalize_wrapper(profile.wrapper) do
+    with {:ok, wrapper} <- normalize_wrapper(profile.wrapper),
+         {:ok, command, args} <- normalize_implementation_command(profile) do
       {:ok,
        %Implementation{
          name: profile.implementation || profile.name,
+         transport: profile.transport || :stdio,
          command: command,
          args: args,
          env: normalize_env(profile.env),
+         opts: %{},
          wrapper: wrapper
        }}
     end
   end
+
+  defp normalize_implementation_command(%Profile{transport: :nif}), do: {:ok, nil, []}
+
+  defp normalize_implementation_command(profile), do: normalize_command(profile)
 
   defp normalize_command(%Profile{command: [command | args]})
        when is_binary(command) and command != "" do
@@ -431,8 +438,12 @@ defmodule Prehen.Client.Surface do
 
   defp normalize_override_env(_command, _env, fallback), do: fallback
 
-  defp normalize_override_transport(nil, fallback), do: fallback
-  defp normalize_override_transport(transport, _fallback), do: transport
+  defp normalize_override_transport(%Profile{transport: nil}, fallback), do: fallback
+
+  defp normalize_override_transport(%Profile{transport: :stdio, command: nil}, fallback),
+    do: fallback
+
+  defp normalize_override_transport(%Profile{transport: transport}, _fallback), do: transport
 
   defp normalize_optional_string(value) when is_binary(value) do
     case String.trim(value) do
@@ -462,16 +473,7 @@ defmodule Prehen.Client.Surface do
   end
 
   defp mcp_capabilities do
-    [
-      "fs.edit",
-      "fs.find",
-      "fs.grep",
-      "fs.ls",
-      "fs.read",
-      "fs.write",
-      "skills.load",
-      "skills.search"
-    ]
+    Names.all()
   end
 
   defp normalize_llm_catalog_status(status, _llm_catalog)

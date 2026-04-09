@@ -5,10 +5,10 @@ defmodule Prehen.PromptBuilder do
   PREHEN GLOBAL
   You are running inside Prehen.
   Use MCP tools for skills instead of assuming skill content is embedded in this prompt.
-  Search for relevant skills with `skills.search` first, then load the selected skill with `skills.load`.
-  Use `fs.ls` and `fs.read` before falling back to assumptions about files.
-  Use `fs.find` and `fs.grep` for targeted filesystem discovery.
-  Use `fs.edit` for targeted changes and `fs.write` for full-file creation or replacement when available.
+  Search for relevant skills with `skills_search` first, then load the selected skill with `skills_load`.
+  Use `fs_ls` and `fs_read` before falling back to assumptions about files.
+  Use `fs_find` and `fs_grep` for targeted filesystem discovery.
+  Use `fs_edit` for targeted changes and `fs_write` for full-file creation or replacement when available.
   """
 
   @spec build(map() | struct(), map(), map()) :: String.t()

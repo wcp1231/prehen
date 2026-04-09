@@ -5,17 +5,9 @@ defmodule Prehen.MCP.SessionAuth do
 
   alias Prehen.Gateway.SessionRegistry
   alias Prehen.Gateway.SessionWorker
+  alias Prehen.Tools.Names
 
-  @default_capabilities [
-    "fs.edit",
-    "fs.find",
-    "fs.grep",
-    "fs.ls",
-    "fs.read",
-    "fs.write",
-    "skills.load",
-    "skills.search"
-  ]
+  @default_capabilities Names.all()
 
   @type context :: %{
           required(:session_id) => String.t(),

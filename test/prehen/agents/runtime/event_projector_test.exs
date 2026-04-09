@@ -108,6 +108,24 @@ defmodule Prehen.Agents.Runtime.EventProjectorTest do
              )
   end
 
+  test "projects host error events into ai.request.failed" do
+    raw = %{
+      "type" => "error",
+      "error" => "Provider error: yunwu: OpenAI Responses API error (HTTP 400): invalid request"
+    }
+
+    assert {:ok,
+            [
+              %{
+                "type" => "ai.request.failed",
+                "error" => %{
+                  "code" => "upstream_error",
+                  "reason" => "Provider error: yunwu: OpenAI Responses API error (HTTP 400): invalid request"
+                }
+              }
+            ]} = EventProjector.project(raw, message_id: "msg_err")
+  end
+
   test "ignored event types stay ignored" do
     assert {:ok, []} = EventProjector.project(%{"type" => "agent_start"}, message_id: "msg_4")
 

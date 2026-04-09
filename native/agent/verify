@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$SCRIPT_DIR"
+
+OFFLINE_FLAG="--offline"
+if [[ "${1:-}" == "--online" ]]; then
+    OFFLINE_FLAG=""
+    shift
+elif [[ "${1:-}" == "--offline" ]]; then
+    shift
+elif [[ $# -gt 0 ]]; then
+    echo "Usage: ./verify [--offline|--online]" >&2
+    exit 2
+fi
+
+echo "[verify] cargo check"
+env RUSTC_BOOTSTRAP=1 cargo check --all-targets ${OFFLINE_FLAG}
+
+echo "[verify] retained MVP integration suite"
+cargo test ${OFFLINE_FLAG} \
+    --test headless_cli \
+    --test headless_run \
+    --test mcp_session_context \
+    --test mcp_tool_bridge \
+    --test session_linear \
+    --test session_sqlite \
+    --test rpc_protocol \
+    --test rpc_mode \
+    --test e2e_rpc \
+    --test provider_streaming

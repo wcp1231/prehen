@@ -19,6 +19,10 @@ defmodule PrehenWeb.Router do
   end
 
   scope "/", PrehenWeb do
+    get("/mcp/v1", MCPController, :stream)
+  end
+
+  scope "/", PrehenWeb do
     pipe_through(:api)
 
     get("/healthz", OpsController, :healthz)
@@ -31,8 +35,6 @@ defmodule PrehenWeb.Router do
   end
 
   scope "/llm/openai/v1", PrehenWeb do
-    pipe_through(:api)
-
     post("/chat/completions", LLMOpenAIController, :create_chat_completion)
     post("/responses", LLMOpenAIController, :create_response)
   end

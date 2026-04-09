@@ -5,7 +5,7 @@ defmodule Prehen.Agents.Transports.Nif.Native do
     otp_app: :prehen,
     crate: "prehen-agent",
     path: "native/agent",
-    lib: false,
+    lib: Mix.env() != :test,
     skip_compilation?: true
 
   @transport_unavailable {:error, :transport_unavailable}

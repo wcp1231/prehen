@@ -42,6 +42,16 @@ defmodule Prehen.Agents.Runtime.EventProjector do
 
   def project(%{"type" => "message_update"}, _opts), do: {:ok, []}
 
+  def project(%{"type" => "error", "error" => message}, _opts) when is_binary(message) do
+    {:ok,
+     [
+       %{
+         "type" => "ai.request.failed",
+         "error" => %{"code" => "upstream_error", "reason" => message}
+       }
+     ]}
+  end
+
   def project(%{"type" => "agent_end"} = event, opts) do
     with {:ok, message_id} <- fetch_message_id(opts),
          {:ok, _assistant_text} <- agent_end_assistant_text(event) do

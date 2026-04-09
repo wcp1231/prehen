@@ -199,4 +199,70 @@ describe("sessionStore restoreAndConnect", () => {
       }),
     ]);
   });
+
+  it("drops stale connect joins so only the latest channel stays active", async () => {
+    const staleLeave = vi.fn();
+    const freshLeave = vi.fn();
+
+    let resolveFirst: ((value: { leave: ReturnType<typeof vi.fn>; submit: ReturnType<typeof vi.fn> }) => void) | null = null;
+
+    joinSessionChannel
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        leave: freshLeave,
+        submit: vi.fn(),
+      });
+
+    const first = useSessionStore.getState().connect("gw_1");
+    const second = useSessionStore.getState().connect("gw_1");
+
+    await second;
+
+    resolveFirst?.({
+      leave: staleLeave,
+      submit: vi.fn(),
+    });
+
+    await first;
+
+    expect(staleLeave).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().channelHandle).toEqual(
+      expect.objectContaining({ leave: freshLeave })
+    );
+  });
+});
+
+describe("sessionStore event dedupe", () => {
+  beforeEach(() => {
+    joinSessionChannel.mockReset();
+    replaySession.mockReset();
+    useSessionStore.getState().reset();
+  });
+
+  it("ignores duplicate gateway events with the same seq", () => {
+    useSessionStore.getState().handleEvent({
+      type: "session.output.delta",
+      seq: 7,
+      payload: { text: "hello" },
+    });
+
+    useSessionStore.getState().handleEvent({
+      type: "session.output.delta",
+      seq: 7,
+      payload: { text: "hello" },
+    });
+
+    expect(useSessionStore.getState().messages).toEqual([
+      expect.objectContaining({
+        role: "assistant",
+        content: "hello",
+      }),
+    ]);
+    expect(useSessionStore.getState().lastSeq).toBe(7);
+  });
 });

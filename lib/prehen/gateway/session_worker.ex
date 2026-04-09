@@ -10,6 +10,7 @@ defmodule Prehen.Gateway.SessionWorker do
   alias Prehen.Gateway.SessionRegistry
   alias Prehen.MCP.SessionAuth
   alias Prehen.Observability.TraceCollector
+  alias Prehen.Tools.Names
 
   @recv_poll_timeout_ms 100
   @startup_timeout_ms 20_000
@@ -51,7 +52,7 @@ defmodule Prehen.Gateway.SessionWorker do
             })
           )
 
-        {:error, reason}
+        {:error, normalize_start_error(reason)}
     end
   end
 
@@ -478,21 +479,19 @@ defmodule Prehen.Gateway.SessionWorker do
     end
   end
 
+  defp normalize_start_error({:shutdown, reason}), do: normalize_start_error(reason)
+  defp normalize_start_error({{_kind, reason}, _child}) when is_tuple(reason), do: normalize_start_error(reason)
+  defp normalize_start_error({{_kind, reason}, _child}), do: normalize_start_error(reason)
+  defp normalize_start_error({reason, _child}) when is_binary(reason), do: reason
+  defp normalize_start_error({reason, _child}) when is_atom(reason), do: reason
+  defp normalize_start_error(reason), do: reason
+
   defp gen_gateway_session_id do
     "gw_" <> Integer.to_string(System.unique_integer([:positive]))
   end
 
   defp mcp_capabilities do
-    [
-      "fs.edit",
-      "fs.find",
-      "fs.grep",
-      "fs.ls",
-      "fs.read",
-      "fs.write",
-      "skills.load",
-      "skills.search"
-    ]
+    Names.all()
   end
 
   defp mcp_url do

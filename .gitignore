@@ -26,4 +26,6 @@ prehen-*.tar
 .prehen/
 priv/static/app/
 priv/native/
+native/agent/target/
+native/agent/fuzz/target/
 native/vfs/target/

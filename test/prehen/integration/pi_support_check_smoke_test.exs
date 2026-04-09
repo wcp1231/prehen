@@ -6,19 +6,9 @@ defmodule Prehen.Integration.PiSupportCheckSmokeTest do
   alias Prehen.Config
   alias Prehen.ProfileEnvironment
   alias Prehen.PromptBuilder
+  alias Prehen.Tools.Names
 
-  @default_capabilities %{
-    skills: [
-      "fs.edit",
-      "fs.find",
-      "fs.grep",
-      "fs.ls",
-      "fs.read",
-      "fs.write",
-      "skills.load",
-      "skills.search"
-    ]
-  }
+  @default_capabilities %{skills: Names.all()}
 
   @enable_env "PREHEN_REAL_PI_SUPPORT_CHECK"
   @enabled? System.get_env(@enable_env) in ["1", "true", "TRUE", "yes", "YES", "on", "ON"]

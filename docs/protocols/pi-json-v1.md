@@ -1,6 +1,6 @@
 # pi-json-v1
 
-`pi-json-v1` is Prehen's current stable wire slice for the short-lived `pi --mode json` runtime path. It describes the JSONL events Prehen accepts from `pi` on stdout during a single user turn.
+`pi-json-v1` is Prehen's current stable wire slice for the short-lived `pi run --stdio-json` runtime path. It describes the JSONL events Prehen accepts from `pi` on stdout during a single user turn.
 
 ## Transport
 

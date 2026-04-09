@@ -1,0 +1,417 @@
+mod common;
+
+use asupersync::runtime::RuntimeBuilder;
+use common::{MockHttpResponse, MockHttpServer, TestHarness};
+use prehen_agent::embed::{
+    PrehenAgentDeliveryMode, PrehenAgentEvent, PrehenAgentMessageRequest, PrehenAgentRuntime,
+    PrehenAgentSessionConfig,
+};
+use prehen_agent::model::{ContentBlock, ImageContent, Message, UserContent};
+use std::sync::{Arc, Mutex};
+use tempfile::tempdir;
+
+fn runtime() -> asupersync::runtime::Runtime {
+    RuntimeBuilder::current_thread()
+        .build()
+        .expect("build runtime")
+}
+
+fn valid_config(root: &std::path::Path) -> PrehenAgentSessionConfig {
+    PrehenAgentSessionConfig {
+        model: "openai/gpt-5-mini".to_string(),
+        session_dir: root.join("sessions"),
+        session_id: "session-abc".to_string(),
+        workspace: root.join("workspace"),
+        system_prompt: "You are Prehen Agent.".to_string(),
+        base_url: "https://gateway.example/v1".to_string(),
+        api_key: "secret".to_string(),
+        mcp_url: None,
+        mcp_token: None,
+    }
+}
+
+fn responses_sse_body(delta: &str) -> String {
+    [
+        "event: response.output_text.delta".to_string(),
+        format!(
+            r#"data: {{"type":"response.output_text.delta","item_id":"msg_1","content_index":0,"delta":"{delta}"}}"#
+        ),
+        String::new(),
+        "event: response.completed".to_string(),
+        r#"data: {"type":"response.completed","response":{"incomplete_details":null,"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}"#.to_string(),
+        String::new(),
+    ]
+    .join("\n")
+}
+
+#[test]
+fn embedding_session_config_requires_model_session_workspace_and_prompt() {
+    let temp = tempdir().expect("tempdir");
+    let runtime = runtime();
+
+    runtime.block_on(async move {
+        let api = PrehenAgentRuntime::new().expect("runtime");
+
+        let mut config = valid_config(temp.path());
+        std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
+        std::fs::create_dir_all(&config.workspace).expect("workspace dir");
+
+        config.model.clear();
+        let err = match api.open_session(config.clone()).await {
+            Ok(_) => panic!("blank model should fail"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("model"), "{err}");
+
+        config = valid_config(temp.path());
+        config.session_dir = std::path::PathBuf::new();
+        let err = match api.open_session(config.clone()).await {
+            Ok(_) => panic!("blank session dir should fail"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("session_dir"), "{err}");
+
+        config = valid_config(temp.path());
+        config.workspace = std::path::PathBuf::new();
+        let err = match api.open_session(config.clone()).await {
+            Ok(_) => panic!("blank workspace should fail"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("workspace"), "{err}");
+
+        config = valid_config(temp.path());
+        config.session_id.clear();
+        let err = match api.open_session(config.clone()).await {
+            Ok(_) => panic!("blank session id should fail"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("session_id"), "{err}");
+
+        config = valid_config(temp.path());
+        config.system_prompt.clear();
+        let err = match api.open_session(config).await {
+            Ok(_) => panic!("blank prompt should fail"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("system_prompt"), "{err}");
+
+        config = valid_config(temp.path());
+        config.base_url.clear();
+        let err = match api.open_session(config.clone()).await {
+            Ok(_) => panic!("blank base url should fail"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("base_url"), "{err}");
+
+        config = valid_config(temp.path());
+        config.api_key.clear();
+        let err = match api.open_session(config).await {
+            Ok(_) => panic!("blank api key should fail"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("api_key"), "{err}");
+    });
+}
+
+#[test]
+fn embedding_open_session_creates_or_resumes_linear_session() {
+    let temp = tempdir().expect("tempdir");
+    let runtime = runtime();
+
+    runtime.block_on(async move {
+        let api = PrehenAgentRuntime::new().expect("runtime");
+        let config = valid_config(temp.path());
+        std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
+        std::fs::create_dir_all(&config.workspace).expect("workspace dir");
+
+        let session_path = config.session_dir.join("session-abc.jsonl");
+        let handle = api
+            .open_session(config.clone())
+            .await
+            .expect("create session");
+        assert!(session_path.exists(), "session file should be created");
+
+        let state = handle.state().await.expect("state");
+        assert_eq!(state["sessionId"], "session-abc");
+        assert_eq!(
+            state["sessionPath"].as_str(),
+            Some(session_path.to_str().expect("session path"))
+        );
+
+        let resumed = api
+            .open_session(config)
+            .await
+            .expect("resume existing session");
+        let resumed_state = resumed.state().await.expect("resumed state");
+        assert_eq!(resumed_state["sessionId"], "session-abc");
+        assert_eq!(
+            resumed_state["sessionPath"].as_str(),
+            Some(session_path.to_str().expect("session path"))
+        );
+        assert_eq!(resumed_state["model"], "openai/gpt-5-mini");
+    });
+}
+
+#[test]
+fn embedding_delivery_modes_include_immediate_steer_and_follow_up() {
+    let harness = TestHarness::new("embedding_delivery_modes_include_immediate_steer_and_follow_up");
+    let server = MockHttpServer::start(harness.logger_arc());
+    server.add_route(
+        "POST",
+        "/v1/responses",
+        MockHttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
+            body: responses_sse_body("pong").into_bytes(),
+        },
+    );
+
+    let temp = tempdir().expect("tempdir");
+    let runtime = runtime();
+
+    runtime.block_on(async move {
+        let api = PrehenAgentRuntime::new().expect("runtime");
+        let mut config = valid_config(temp.path());
+        config.base_url = format!("{}/v1", server.base_url());
+        std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
+        std::fs::create_dir_all(&config.workspace).expect("workspace dir");
+
+        let handle = api.open_session(config).await.expect("open session");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let event_log = events.clone();
+        handle
+            .set_event_sink(Arc::new(move |event| {
+                event_log.lock().expect("event log").push(event);
+            }))
+            .expect("set sink");
+
+        for mode in [
+            PrehenAgentDeliveryMode::Immediate,
+            PrehenAgentDeliveryMode::Steer,
+            PrehenAgentDeliveryMode::FollowUp,
+        ] {
+            handle
+                .send_message(
+                    PrehenAgentMessageRequest {
+                        message: "hello".to_string(),
+                        images: vec![UserContent::Blocks(vec![ContentBlock::Image(
+                            ImageContent {
+                                data: "aGVsbG8=".to_string(),
+                                mime_type: "image/png".to_string(),
+                            },
+                        )])],
+                    },
+                    mode,
+                )
+                .await
+                .expect("send message");
+        }
+
+        let state = handle.state().await.expect("state");
+        assert_eq!(
+            state["mcpServers"].as_array().expect("mcp servers").len(),
+            0
+        );
+
+        let messages = handle.messages().await.expect("messages");
+        let user_messages = messages
+            .iter()
+            .filter_map(|message| match message {
+                Message::User(user) => Some(user),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(user_messages.len(), 3);
+        for user in user_messages {
+            match &user.content {
+                UserContent::Blocks(blocks) => {
+                    assert!(
+                        blocks
+                            .iter()
+                            .any(|block| matches!(block, ContentBlock::Image(_)))
+                    );
+                }
+                other => panic!("expected blocks content, got {other:?}"),
+            }
+        }
+        assert!(
+            messages
+                .iter()
+                .any(|message| matches!(message, Message::Assistant(_))),
+            "real provider runs should persist assistant output"
+        );
+
+        let events = events.lock().expect("events");
+        assert!(matches!(
+            events.first(),
+            Some(PrehenAgentEvent::Session { .. })
+        ));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, PrehenAgentEvent::MessageUpdate { .. }))
+        );
+    });
+}
+
+#[test]
+fn embedding_send_message_runs_real_provider_and_persists_assistant_output() {
+    let harness = TestHarness::new("embedding_send_message_runs_real_provider");
+    let server = MockHttpServer::start(harness.logger_arc());
+    server.add_route(
+        "POST",
+        "/v1/responses",
+        MockHttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
+            body: responses_sse_body("pong").into_bytes(),
+        },
+    );
+
+    let temp = tempdir().expect("tempdir");
+    let runtime = runtime();
+
+    runtime.block_on(async move {
+        let api = PrehenAgentRuntime::new().expect("runtime");
+        let mut config = valid_config(temp.path());
+        config.base_url = format!("{}/v1", server.base_url());
+        std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
+        std::fs::create_dir_all(&config.workspace).expect("workspace dir");
+
+        let handle = api.open_session(config).await.expect("open session");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let event_log = Arc::clone(&events);
+        handle
+            .set_event_sink(Arc::new(move |event| {
+                event_log.lock().expect("event log").push(event);
+            }))
+            .expect("set sink");
+
+        handle
+            .send_message(
+                PrehenAgentMessageRequest {
+                    message: "hello".to_string(),
+                    images: Vec::new(),
+                },
+                PrehenAgentDeliveryMode::Immediate,
+            )
+            .await
+            .expect("send message");
+
+        let messages = handle.messages().await.expect("messages");
+        assert!(
+            messages.iter().any(|message| match message {
+                Message::Assistant(assistant) => assistant
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Text(text) if text.text == "pong")),
+                _ => false,
+            }),
+            "assistant output should be persisted in session"
+        );
+
+        let events = events.lock().expect("events");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                PrehenAgentEvent::MessageUpdate { delta } if delta == "pong"
+            )),
+            "assistant delta should come from provider output"
+        );
+    });
+}
+
+#[test]
+fn embedding_local_gateway_requests_preserve_provider_qualified_model_ref() {
+    let harness = TestHarness::new("embedding_local_gateway_requests_preserve_provider_qualified_model_ref");
+    let server = MockHttpServer::start(harness.logger_arc());
+    server.add_route(
+        "POST",
+        "/llm/openai/v1/responses",
+        MockHttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
+            body: responses_sse_body("pong").into_bytes(),
+        },
+    );
+
+    let temp = tempdir().expect("tempdir");
+    let runtime = runtime();
+
+    runtime.block_on(async move {
+        let api = PrehenAgentRuntime::new().expect("runtime");
+        let config = PrehenAgentSessionConfig {
+            model: "yunwu/gpt-5.4-mini".to_string(),
+            session_dir: temp.path().join("sessions"),
+            session_id: "session-local-gateway".to_string(),
+            workspace: temp.path().join("workspace"),
+            system_prompt: "You are Prehen Agent.".to_string(),
+            base_url: format!("{}/llm/openai/v1", server.base_url()),
+            api_key: "secret".to_string(),
+            mcp_url: None,
+            mcp_token: None,
+        };
+        std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
+        std::fs::create_dir_all(&config.workspace).expect("workspace dir");
+
+        let handle = api.open_session(config).await.expect("open session");
+        handle
+            .send_message(
+                PrehenAgentMessageRequest {
+                    message: "hello".to_string(),
+                    images: vec![],
+                },
+                PrehenAgentDeliveryMode::Immediate,
+            )
+            .await
+            .expect("send message");
+
+        let requests = server.requests();
+        let request = requests.last().expect("request");
+        let payload: serde_json::Value =
+            serde_json::from_slice(&request.body).expect("request json");
+
+        assert_eq!(payload["model"], "yunwu/gpt-5.4-mini");
+    });
+}
+
+#[test]
+fn embedding_open_session_persists_single_mcp_server_config() {
+    let temp = tempdir().expect("tempdir");
+    let runtime = runtime();
+
+    runtime.block_on(async move {
+        let api = PrehenAgentRuntime::new().expect("runtime");
+        let mut config = valid_config(temp.path());
+        std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
+        std::fs::create_dir_all(&config.workspace).expect("workspace dir");
+        config.mcp_url = Some("http://localhost:8123/sse".to_string());
+        config.mcp_token = Some("secret".to_string());
+
+        let handle = api.open_session(config).await.expect("open session");
+        let state = handle.state().await.expect("state");
+        let mcp_servers = state["mcpServers"].as_array().expect("mcp servers");
+        assert_eq!(mcp_servers.len(), 1);
+        assert_eq!(mcp_servers[0]["url"], "http://localhost:8123/sse");
+        assert_eq!(mcp_servers[0]["token"], "secret");
+
+        let reopened = api
+            .open_session(valid_config_with_mcp(temp.path()))
+            .await
+            .expect("reopen session");
+        let reopened_state = reopened.state().await.expect("reopened state");
+        let reopened_mcp_servers = reopened_state["mcpServers"]
+            .as_array()
+            .expect("mcp servers");
+        assert_eq!(reopened_mcp_servers.len(), 1);
+        assert_eq!(reopened_mcp_servers[0]["url"], "http://localhost:8123/sse");
+        assert_eq!(reopened_mcp_servers[0]["token"], "secret");
+    });
+}
+
+fn valid_config_with_mcp(root: &std::path::Path) -> PrehenAgentSessionConfig {
+    let mut config = valid_config(root);
+    config.mcp_url = Some("http://localhost:8123/sse".to_string());
+    config.mcp_token = Some("secret".to_string());
+    config
+}

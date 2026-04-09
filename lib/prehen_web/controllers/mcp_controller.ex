@@ -5,6 +5,10 @@ defmodule PrehenWeb.MCPController do
   alias Prehen.MCP.SessionAuth
   alias Prehen.MCP.ToolDispatch
 
+  def stream(conn, _params) do
+    send_resp(conn, :method_not_allowed, "")
+  end
+
   def handle(conn, params) do
     request_id = Map.get(params, "id")
 

@@ -6,6 +6,7 @@ defmodule Prehen.Integration.MCPFSTest do
 
   alias Prehen.Trace
   alias Prehen.MCP.SessionAuth
+  alias Prehen.Tools.Names
   alias Prehen.VFS.Mount
   alias Prehen.VFS.MountTable
 
@@ -64,10 +65,10 @@ defmodule Prehen.Integration.MCPFSTest do
     assert %{"jsonrpc" => "2.0", "id" => "list-1", "result" => %{"tools" => tools}} =
              json_response(conn, 200)
 
-    assert Enum.any?(tools, &(&1["name"] == "fs.ls"))
-    assert Enum.any?(tools, &(&1["name"] == "fs.read"))
-    assert Enum.any?(tools, &(&1["name"] == "fs.find"))
-    assert Enum.any?(tools, &(&1["name"] == "fs.grep"))
+    assert Enum.any?(tools, &(&1["name"] == Names.fs_ls()))
+    assert Enum.any?(tools, &(&1["name"] == Names.fs_read()))
+    assert Enum.any?(tools, &(&1["name"] == Names.fs_find()))
+    assert Enum.any?(tools, &(&1["name"] == Names.fs_grep()))
 
     conn =
       build_conn()
@@ -77,7 +78,7 @@ defmodule Prehen.Integration.MCPFSTest do
         "id" => "ls-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "fs.ls",
+          "name" => Names.fs_ls(),
           "arguments" => %{"path" => "/workspace"}
         }
       })
@@ -96,7 +97,7 @@ defmodule Prehen.Integration.MCPFSTest do
         "id" => "read-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "fs.read",
+          "name" => Names.fs_read(),
           "arguments" => %{"path" => "/workspace/README.md"}
         }
       })
@@ -117,7 +118,7 @@ defmodule Prehen.Integration.MCPFSTest do
         "id" => "find-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "fs.find",
+          "name" => Names.fs_find(),
           "arguments" => %{"path" => "/workspace", "pattern" => "**/*.ex"}
         }
       })
@@ -135,7 +136,7 @@ defmodule Prehen.Integration.MCPFSTest do
         "id" => "grep-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "fs.grep",
+          "name" => Names.fs_grep(),
           "arguments" => %{"path" => "/workspace", "pattern" => "defmodule"}
         }
       })
@@ -157,7 +158,7 @@ defmodule Prehen.Integration.MCPFSTest do
         "id" => "write-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "fs.write",
+          "name" => Names.fs_write(),
           "arguments" => %{"path" => "/workspace/tmp/out.txt", "content" => "hello world"}
         }
       })
@@ -177,7 +178,7 @@ defmodule Prehen.Integration.MCPFSTest do
         "id" => "edit-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "fs.edit",
+          "name" => Names.fs_edit(),
           "arguments" => %{
             "path" => "/workspace/README.md",
             "oldText" => "# Hello from MCP",
@@ -215,7 +216,7 @@ defmodule Prehen.Integration.MCPFSTest do
         "id" => "write-ro-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "fs.write",
+          "name" => Names.fs_write(),
           "arguments" => %{"path" => "/mounts/docs/out.txt", "content" => "nope"}
         }
       })
@@ -231,7 +232,7 @@ defmodule Prehen.Integration.MCPFSTest do
 
     assert Enum.any?(events, fn event ->
              event.type == "mcp.fs.tool" and
-               event.tool_name == "fs.write" and
+               event.tool_name == Names.fs_write() and
                event.virtual_path == "/mounts/docs/out.txt" and
                event.mount_id == "docs" and
                event.access_mode == "read_only" and
@@ -256,7 +257,7 @@ defmodule Prehen.Integration.MCPFSTest do
 
     assert {:ok, token_a} =
              SessionAuth.issue("gw_fs_iso_a", "coder",
-               capabilities: ["fs.read"],
+               capabilities: [Names.fs_read()],
                mount_table: %MountTable{
                  cwd: "/workspace",
                  mounts: %{
@@ -273,7 +274,7 @@ defmodule Prehen.Integration.MCPFSTest do
 
     assert {:ok, token_b} =
              SessionAuth.issue("gw_fs_iso_b", "coder",
-               capabilities: ["fs.read"],
+               capabilities: [Names.fs_read()],
                mount_table: %MountTable{
                  cwd: "/workspace",
                  mounts: %{
@@ -296,7 +297,7 @@ defmodule Prehen.Integration.MCPFSTest do
         "id" => "fs-read-iso-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "fs.read",
+          "name" => Names.fs_read(),
           "arguments" => %{"path" => "/workspace/profile.txt"}
         }
       })
@@ -315,7 +316,7 @@ defmodule Prehen.Integration.MCPFSTest do
         "id" => "fs-read-iso-2",
         "method" => "tools/call",
         "params" => %{
-          "name" => "fs.read",
+          "name" => Names.fs_read(),
           "arguments" => %{"path" => "/workspace/profile.txt"}
         }
       })
@@ -339,7 +340,7 @@ defmodule Prehen.Integration.MCPFSTest do
         "id" => "read-audit-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "fs.read",
+          "name" => Names.fs_read(),
           "arguments" => %{"path" => "README.md"}
         }
       })
@@ -354,7 +355,7 @@ defmodule Prehen.Integration.MCPFSTest do
 
     assert Enum.any?(events, fn event ->
              event.type == "mcp.fs.tool" and
-               event.tool_name == "fs.read" and
+               event.tool_name == Names.fs_read() and
                event.virtual_path == "/workspace/README.md" and
                event.mount_id == "workspace" and
                event.access_mode == "read_write" and
@@ -383,7 +384,7 @@ defmodule Prehen.Integration.MCPFSTest do
         "id" => "read-denied-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "fs.read",
+          "name" => Names.fs_read(),
           "arguments" => %{"path" => "/workspace/secret.txt"}
         }
       })

@@ -14,7 +14,7 @@ The real-`pi` smoke tests are drift detectors, not exhaustive protocol proofs.
 
 The phase-1 Rust agent compatibility target is the same stable output slice that Prehen already tests today:
 
-- single-shot `pi --mode json`
+- single-shot `pi run --stdio-json`
 - newline-delimited stdout events
 - canonical assistant text projection
 - `agent_end` as the terminal rule

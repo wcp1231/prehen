@@ -1,6 +1,8 @@
 import type { Channel } from "phoenix";
 import { getSocket } from "./socket";
 
+const activeChannels = new Map<string, Channel>();
+
 export interface SessionChannelOptions {
   sessionId: string;
   getLastSeq?: () => number;
@@ -20,6 +22,12 @@ export function joinSessionChannel(
 ): Promise<SessionChannelHandle> {
   const socket = getSocket();
   const topic = `session:${options.sessionId}`;
+  const existingChannel = activeChannels.get(topic);
+
+  if (existingChannel) {
+    existingChannel.leave();
+    activeChannels.delete(topic);
+  }
 
   // Use a function for params so last_seq is fresh on each rejoin
   const channel = socket.channel(topic, () => {
@@ -39,9 +47,15 @@ export function joinSessionChannel(
     channel.onError(options.onError);
   }
 
-  if (options.onClose) {
-    channel.onClose(options.onClose);
-  }
+  channel.onClose(() => {
+    if (activeChannels.get(topic) === channel) {
+      activeChannels.delete(topic);
+    }
+
+    options.onClose?.();
+  });
+
+  activeChannels.set(topic, channel);
 
   return new Promise((resolve, reject) => {
     channel
@@ -62,6 +76,9 @@ export function joinSessionChannel(
           },
 
           leave() {
+            if (activeChannels.get(topic) === channel) {
+              activeChannels.delete(topic);
+            }
             channel.leave();
           },
         };
@@ -69,6 +86,9 @@ export function joinSessionChannel(
         resolve(handle);
       })
       .receive("error", (reason: unknown) => {
+        if (activeChannels.get(topic) === channel) {
+          activeChannels.delete(topic);
+        }
         reject(reason);
       });
   });

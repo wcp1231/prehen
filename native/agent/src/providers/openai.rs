@@ -78,6 +78,14 @@ pub struct OpenAIProvider {
 }
 
 impl OpenAIProvider {
+    fn request_model(&self) -> String {
+        if self.base_url.contains("/llm/openai/v1/") {
+            format!("{}/{}", self.provider, self.model)
+        } else {
+            self.model.clone()
+        }
+    }
+
     /// Create a new OpenAI provider.
     pub fn new(model: impl Into<String>) -> Self {
         Self {
@@ -129,6 +137,7 @@ impl OpenAIProvider {
         context: &'a Context<'_>,
         options: &StreamOptions,
     ) -> OpenAIRequest<'a> {
+        let request_model = self.request_model();
         let system_role = self
             .compat
             .as_ref()
@@ -171,7 +180,7 @@ impl OpenAIProvider {
         let stream_options = Some(OpenAIStreamOptions { include_usage });
 
         OpenAIRequest {
-            model: &self.model,
+            model: request_model,
             messages,
             max_tokens,
             max_completion_tokens,
@@ -766,7 +775,7 @@ where
 
 #[derive(Debug, Serialize)]
 pub struct OpenAIRequest<'a> {
-    model: &'a str,
+    model: String,
     messages: Vec<OpenAIMessage<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,

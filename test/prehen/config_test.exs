@@ -68,6 +68,38 @@ defmodule Prehen.ConfigTest do
     assert is_binary(session_config.session_id)
   end
 
+  test "carries runtime and transport metadata into resolved session configs" do
+    config =
+      Config.load(
+        user_config: %{
+          profiles: [
+            %{
+              id: "coder",
+              label: "Coder",
+              runtime: "pi",
+              default_provider: "github-copilot",
+              default_model: "gpt-5.4-mini"
+            }
+          ],
+          providers: %{},
+          llm_routes: %{},
+          channels: %{},
+          mounts: %{},
+          runtimes: %{
+            "pi" => %{
+              "command" => "pi",
+              "env" => %{"PI_TRACE" => "1"}
+            }
+          }
+        }
+      )
+
+    assert %SessionConfig{
+             runtime_id: "pi_coding_agent",
+             transport_id: :stdio
+           } = Config.resolve_session_config!(config, agent: "coder")
+  end
+
   test "resolve_session_config uses default_llm when no explicit provider/model override is passed" do
     config =
       Config.load(

@@ -3365,6 +3365,10 @@ impl AgentSession {
         self.model_registry = Some(registry);
     }
 
+    pub fn extend_tools(&mut self, tools: ToolRegistry) {
+        self.agent.extend_tools(tools.into_tools());
+    }
+
     pub fn set_queue_modes(&mut self, steering_mode: QueueMode, follow_up_mode: QueueMode) {
         self.agent.set_queue_modes(steering_mode, follow_up_mode);
     }

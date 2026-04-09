@@ -6,10 +6,11 @@ defmodule PrehenWeb.SessionChannel do
   alias PrehenWeb.EventSerializer
 
   @impl true
-  def join("session:" <> session_id, _params, socket) do
+  def join("session:" <> session_id, params, socket) do
     case SessionRegistry.fetch_worker(session_id) do
       {:ok, worker_pid} ->
         with {:ok, session} <- SessionRegistry.fetch(session_id) do
+          :ok = claim_channel_slot(socket, session_id)
           :ok = Phoenix.PubSub.subscribe(Prehen.PubSub, "session:#{session_id}")
           monitor_ref = Process.monitor(worker_pid)
 
@@ -18,6 +19,7 @@ defmodule PrehenWeb.SessionChannel do
             |> assign(:session_id, session_id)
             |> assign(:worker_pid, worker_pid)
             |> assign(:monitor_ref, monitor_ref)
+            |> assign(:last_seq, normalize_last_seq(params))
 
           {:ok, join_payload(session_id, session), socket}
         else
@@ -60,8 +62,8 @@ defmodule PrehenWeb.SessionChannel do
           {:ok, ack} ->
             {:reply, {:ok, %{"request_id" => ack.request_id}}, socket}
 
-          {:error, _reason} ->
-            {:reply, {:error, submit_error_payload(socket.assigns.session_id)}, socket}
+          {:error, reason} ->
+            {:reply, {:error, submit_error_payload(socket.assigns.session_id, reason)}, socket}
         end
 
       {:error, :missing_text_field} ->
@@ -75,8 +77,24 @@ defmodule PrehenWeb.SessionChannel do
 
   @impl true
   def handle_info({:gateway_event, event}, socket) do
-    push(socket, "event", EventSerializer.serialize(event))
-    {:noreply, socket}
+    last_seq = socket.assigns[:last_seq] || 0
+
+    case event_seq(event) do
+      seq when is_integer(seq) and seq > 0 and seq <= last_seq ->
+        {:noreply, socket}
+
+      seq ->
+        push(socket, "event", EventSerializer.serialize(event))
+
+        socket =
+          if is_integer(seq) and seq > 0 do
+            assign(socket, :last_seq, seq)
+          else
+            socket
+          end
+
+        {:noreply, socket}
+    end
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{assigns: %{monitor_ref: ref}} = socket) do
@@ -131,7 +149,7 @@ defmodule PrehenWeb.SessionChannel do
     }
   end
 
-  defp submit_error_payload(session_id) do
+  defp submit_error_payload(session_id, reason) do
     case SessionRegistry.fetch(session_id) do
       {:ok, %{status: status}} when status in [:stopped, :crashed] ->
         %{
@@ -141,10 +159,65 @@ defmodule PrehenWeb.SessionChannel do
         }
 
       _ ->
-        %{
-          "reason" => "session_unavailable",
-          "session_id" => session_id
-        }
+        submit_error_details(session_id, reason)
     end
   end
+
+  defp submit_error_details(session_id, %{reason: :not_found}) do
+    %{
+      "reason" => "session_unavailable",
+      "session_id" => session_id
+    }
+  end
+
+  defp submit_error_details(session_id, %{reason: reason, message: message}) do
+    %{
+      "reason" => "submit_failed",
+      "session_id" => session_id,
+      "message" => message,
+      "detail" => inspect(reason)
+    }
+  end
+
+  defp submit_error_details(session_id, reason) do
+    %{
+      "reason" => "submit_failed",
+      "session_id" => session_id,
+      "message" => inspect(reason)
+    }
+  end
+
+  defp claim_channel_slot(socket, session_id) do
+    key = {transport_pid(socket), session_id}
+
+    case Registry.register(PrehenWeb.SessionChannelRegistry, key, nil) do
+      {:ok, _owner} ->
+        :ok
+
+      {:error, {:already_registered, owner_pid}} ->
+        ref = Process.monitor(owner_pid)
+        Process.exit(owner_pid, :normal)
+
+        receive do
+          {:DOWN, ^ref, :process, ^owner_pid, _reason} ->
+            claim_channel_slot(socket, session_id)
+        after
+          200 ->
+            :ok = Process.demonitor(ref, [:flush])
+            claim_channel_slot(socket, session_id)
+        end
+    end
+  end
+
+  defp transport_pid(socket) do
+    Map.get(socket, :transport_pid) || self()
+  end
+
+  defp normalize_last_seq(%{"last_seq" => seq}) when is_integer(seq) and seq > 0, do: seq
+  defp normalize_last_seq(%{last_seq: seq}) when is_integer(seq) and seq > 0, do: seq
+  defp normalize_last_seq(_params), do: 0
+
+  defp event_seq(%{seq: seq}) when is_integer(seq), do: seq
+  defp event_seq(%{"seq" => seq}) when is_integer(seq), do: seq
+  defp event_seq(_event), do: nil
 end

@@ -4,6 +4,26 @@ defmodule PrehenWeb.SessionChannelTest do
   alias Prehen.Gateway.SessionRegistry
   alias Prehen.TestSupport.PiAgentFixture
 
+  defmodule RejectingWorker do
+    use GenServer
+
+    def start_link(opts \\ []) do
+      GenServer.start_link(__MODULE__, opts)
+    end
+
+    @impl true
+    def init(opts), do: {:ok, opts}
+
+    @impl true
+    def handle_call({:submit_message, _attrs}, _from, state) do
+      {:reply, {:error, :boom}, state}
+    end
+
+    def handle_call(_message, _from, state) do
+      {:reply, {:error, :unsupported}, state}
+    end
+  end
+
   setup do
     original = PiAgentFixture.replace_registry!(PiAgentFixture.registry_state("coder"))
     prehen_home = tmp_prehen_home("session_channel")
@@ -285,6 +305,35 @@ defmodule PrehenWeb.SessionChannelTest do
              PrehenWeb.SessionChannel.handle_in("submit", %{"text" => "hello"}, socket)
 
     assert returned_socket.assigns.session_id == "missing_session"
+  end
+
+  test "returns submit failure details when the session is still attached" do
+    {:ok, worker_pid} = start_supervised(RejectingWorker)
+
+    :ok =
+      SessionRegistry.put(%{
+        gateway_session_id: "gw_submit_failed",
+        worker_pid: worker_pid,
+        agent_name: "coder",
+        agent_session_id: "agent_gw_submit_failed",
+        status: :attached
+      })
+
+    on_exit(fn ->
+      SessionRegistry.delete("gw_submit_failed")
+    end)
+
+    socket =
+      socket(PrehenWeb.UserSocket, "user_1", %{})
+      |> Phoenix.Socket.assign(:session_id, "gw_submit_failed")
+
+    assert {:reply, {:error, error_payload}, returned_socket} =
+             PrehenWeb.SessionChannel.handle_in("submit", %{"text" => "hello"}, socket)
+
+    assert error_payload["reason"] == "submit_failed"
+    assert error_payload["session_id"] == "gw_submit_failed"
+    assert is_binary(error_payload["message"])
+    assert returned_socket.assigns.session_id == "gw_submit_failed"
   end
 
   test "returns session read-only for retained stopped sessions" do

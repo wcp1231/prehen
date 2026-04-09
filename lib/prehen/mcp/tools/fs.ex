@@ -2,6 +2,7 @@ defmodule Prehen.MCP.Tools.FS do
   @moduledoc false
 
   alias Prehen.Observability.TraceCollector
+  alias Prehen.Tools.Names
   alias Prehen.VFS
   alias Prehen.VFS.MountTable
 
@@ -17,22 +18,22 @@ defmodule Prehen.MCP.Tools.FS do
   ]
 
   @spec list(map(), map()) :: {:ok, map()} | {:error, atom()}
-  def list(context, args), do: dispatch("fs.ls", context, args, :list)
+  def list(context, args), do: dispatch(Names.fs_ls(), context, args, :list)
 
   @spec read(map(), map()) :: {:ok, map()} | {:error, atom()}
-  def read(context, args), do: dispatch("fs.read", context, args, :read_text)
+  def read(context, args), do: dispatch(Names.fs_read(), context, args, :read_text)
 
   @spec find(map(), map()) :: {:ok, map()} | {:error, atom()}
-  def find(context, args), do: dispatch("fs.find", context, args, :find)
+  def find(context, args), do: dispatch(Names.fs_find(), context, args, :find)
 
   @spec grep(map(), map()) :: {:ok, map()} | {:error, atom()}
-  def grep(context, args), do: dispatch("fs.grep", context, args, :grep)
+  def grep(context, args), do: dispatch(Names.fs_grep(), context, args, :grep)
 
   @spec write(map(), map()) :: {:ok, map()} | {:error, atom()}
-  def write(context, args), do: dispatch("fs.write", context, args, :write_text)
+  def write(context, args), do: dispatch(Names.fs_write(), context, args, :write_text)
 
   @spec edit(map(), map()) :: {:ok, map()} | {:error, atom()}
-  def edit(context, args), do: dispatch("fs.edit", context, args, :edit_text)
+  def edit(context, args), do: dispatch(Names.fs_edit(), context, args, :edit_text)
 
   defp dispatch(tool_name, context, args, operation) when is_map(context) and is_map(args) do
     table = mount_table(context)

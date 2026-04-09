@@ -381,15 +381,6 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
   end
 
   defp expected_mcp_capabilities do
-    [
-      "fs.edit",
-      "fs.find",
-      "fs.grep",
-      "fs.ls",
-      "fs.read",
-      "fs.write",
-      "skills.load",
-      "skills.search"
-    ]
+    Prehen.Tools.Names.all()
   end
 end

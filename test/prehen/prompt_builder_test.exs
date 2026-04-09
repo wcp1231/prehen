@@ -2,6 +2,7 @@ defmodule Prehen.PromptBuilderTest do
   use ExUnit.Case, async: true
 
   alias Prehen.PromptBuilder
+  alias Prehen.Tools.Names
 
   test "builds the system prompt in fixed order with runtime context" do
     env = %{
@@ -18,7 +19,7 @@ defmodule Prehen.PromptBuilderTest do
 
     prompt =
       PromptBuilder.build(env, session, %{
-        skills: ["skills.search", "skills.load", "fs.ls", "fs.read"]
+        skills: [Names.skills_search(), Names.skills_load(), Names.fs_ls(), Names.fs_read()]
       })
 
     assert prompt =~ "PREHEN GLOBAL"
@@ -28,16 +29,16 @@ defmodule Prehen.PromptBuilderTest do
     assert prompt =~ "provider: github-copilot"
     assert prompt =~ "model: gpt-5.4-mini"
     assert prompt =~ "workspace: /tmp/prehen/profiles/coder"
-    assert prompt =~ "skills.search"
-    assert prompt =~ "skills.load"
-    assert prompt =~ "fs.ls"
-    assert prompt =~ "fs.read"
-    assert prompt =~ "fs.edit"
-    assert prompt =~ "fs.write"
-    assert prompt =~ "Use `fs.ls` and `fs.read` before falling back to assumptions about files."
+    assert prompt =~ "skills_search"
+    assert prompt =~ "skills_load"
+    assert prompt =~ "fs_ls"
+    assert prompt =~ "fs_read"
+    assert prompt =~ "fs_edit"
+    assert prompt =~ "fs_write"
+    assert prompt =~ "Use `fs_ls` and `fs_read` before falling back to assumptions about files."
 
     assert prompt =~
-             "Use `fs.edit` for targeted changes and `fs.write` for full-file creation or replacement when available."
+             "Use `fs_edit` for targeted changes and `fs_write` for full-file creation or replacement when available."
 
     assert String.contains?(prompt, "PREHEN GLOBAL")
     assert String.contains?(prompt, "SOUL\n\nAGENTS")

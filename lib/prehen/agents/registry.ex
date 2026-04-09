@@ -10,18 +10,10 @@ defmodule Prehen.Agents.Registry do
   alias Prehen.Config
   alias Prehen.ProfileEnvironment
   alias Prehen.PromptBuilder
+  alias Prehen.Tools.Names
 
   @default_capabilities %{
-    skills: [
-      "fs.edit",
-      "fs.find",
-      "fs.grep",
-      "fs.ls",
-      "fs.read",
-      "fs.write",
-      "skills.load",
-      "skills.search"
-    ]
+    skills: Names.all()
   }
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -126,7 +118,7 @@ defmodule Prehen.Agents.Registry do
              llm_catalog_status,
              prehen_home
            ),
-         :ok <- wrapper.support_check(session_config) do
+         :ok <- support_check_wrapper(wrapper, implementation, session_config) do
       {:ok, profile}
     end
   end
@@ -175,9 +167,11 @@ defmodule Prehen.Agents.Registry do
       {:ok,
        %Implementation{
          name: profile.implementation || profile.name,
+         transport: profile.transport || :stdio,
          command: normalized_command,
          args: normalized_args,
          env: normalize_env(env),
+         opts: %{},
          wrapper: normalized_wrapper
        }}
     end
@@ -220,10 +214,23 @@ defmodule Prehen.Agents.Registry do
          base_session_config
          | workspace: profile_environment.workspace_dir,
            profile_dir: profile_environment.profile_dir,
+           runtime_id: implementation.name,
+           transport_id: implementation.transport || profile.transport,
            system_prompt: system_prompt
        }}
     end
   end
+
+  defp support_check_wrapper(wrapper, %Implementation{transport: :nif}, session_config) do
+    case wrapper.support_check(session_config) do
+      :ok -> :ok
+      {:error, :transport_unavailable} -> :ok
+      other -> other
+    end
+  end
+
+  defp support_check_wrapper(wrapper, _implementation, session_config),
+    do: wrapper.support_check(session_config)
 
   defp wrapper_module(%Implementation{wrapper: wrapper}), do: wrapper_module(%{wrapper: wrapper})
 
@@ -265,8 +272,14 @@ defmodule Prehen.Agents.Registry do
       Atom.to_string(reason),
       "phase=" <> inspect(phase),
       if(is_binary(detail[:detail]), do: "detail=" <> detail.detail, else: nil),
-      if(is_binary(detail[:stdout_excerpt]), do: "stdout=" <> inspect(detail.stdout_excerpt), else: nil),
-      if(is_binary(detail[:stderr_excerpt]), do: "stderr=" <> inspect(detail.stderr_excerpt), else: nil)
+      if(is_binary(detail[:stdout_excerpt]),
+        do: "stdout=" <> inspect(detail.stdout_excerpt),
+        else: nil
+      ),
+      if(is_binary(detail[:stderr_excerpt]),
+        do: "stderr=" <> inspect(detail.stderr_excerpt),
+        else: nil
+      )
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")

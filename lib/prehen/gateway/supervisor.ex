@@ -13,6 +13,7 @@ defmodule Prehen.Gateway.Supervisor do
       {Prehen.Agents.Registry, registry_opts(opts)},
       {Prehen.Gateway.SessionRegistry, []},
       {Prehen.Gateway.InboxProjection, []},
+      {Registry, keys: :unique, name: PrehenWeb.SessionChannelRegistry},
       {DynamicSupervisor, strategy: :one_for_one, name: Prehen.Gateway.SessionWorkerSupervisor}
     ]
 

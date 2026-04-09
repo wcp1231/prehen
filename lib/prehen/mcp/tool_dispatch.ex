@@ -3,19 +3,42 @@ defmodule Prehen.MCP.ToolDispatch do
 
   alias Prehen.MCP.Tools.FS
   alias Prehen.MCP.Tools.Skills
+  alias Prehen.Tools.Names
+
+  @fs_edit Names.fs_edit()
+  @fs_find Names.fs_find()
+  @fs_grep Names.fs_grep()
+  @fs_ls Names.fs_ls()
+  @fs_read Names.fs_read()
+  @fs_write Names.fs_write()
+  @skills_search Names.skills_search()
+  @skills_load Names.skills_load()
 
   @tools [
-    %{"name" => "fs.edit", "description" => "Edit a file through the VFS"},
-    %{"name" => "fs.find", "description" => "Find files through the VFS"},
-    %{"name" => "fs.grep", "description" => "Search file contents through the VFS"},
-    %{"name" => "fs.ls", "description" => "List directory entries through the VFS"},
-    %{"name" => "fs.read", "description" => "Read a file through the VFS"},
-    %{"name" => "fs.write", "description" => "Write a file through the VFS"},
-    %{"name" => "skills.search", "description" => "Search visible skills"},
-    %{"name" => "skills.load", "description" => "Load one visible skill"}
+    %{"name" => @fs_edit, "description" => "Edit a file through the VFS"},
+    %{"name" => @fs_find, "description" => "Find files through the VFS"},
+    %{"name" => @fs_grep, "description" => "Search file contents through the VFS"},
+    %{"name" => @fs_ls, "description" => "List directory entries through the VFS"},
+    %{"name" => @fs_read, "description" => "Read a file through the VFS"},
+    %{"name" => @fs_write, "description" => "Write a file through the VFS"},
+    %{"name" => @skills_search, "description" => "Search visible skills"},
+    %{"name" => @skills_load, "description" => "Load one visible skill"}
   ]
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, :method_not_found | :not_found}
+  def call(_context, %{"method" => "initialize"}) do
+    {:ok,
+     %{
+       "protocolVersion" => "2025-03-26",
+       "capabilities" => %{"tools" => %{}},
+       "serverInfo" => %{"name" => "prehen", "version" => "dev"}
+     }}
+  end
+
+  def call(_context, %{"method" => "notifications/initialized"}) do
+    {:ok, %{}}
+  end
+
   def call(context, %{"method" => "tools/list"}) do
     {:ok, %{"tools" => available_tools(context)}}
   end
@@ -31,14 +54,14 @@ defmodule Prehen.MCP.ToolDispatch do
 
   def call(_context, _payload), do: {:error, :method_not_found}
 
-  defp dispatch_tool(context, "fs.edit", args), do: FS.edit(context, args)
-  defp dispatch_tool(context, "fs.find", args), do: FS.find(context, args)
-  defp dispatch_tool(context, "fs.grep", args), do: FS.grep(context, args)
-  defp dispatch_tool(context, "fs.ls", args), do: FS.list(context, args)
-  defp dispatch_tool(context, "fs.read", args), do: FS.read(context, args)
-  defp dispatch_tool(context, "fs.write", args), do: FS.write(context, args)
-  defp dispatch_tool(context, "skills.search", args), do: Skills.search(context, args)
-  defp dispatch_tool(context, "skills.load", args), do: Skills.load(context, args)
+  defp dispatch_tool(context, name, args) when name == @fs_edit, do: FS.edit(context, args)
+  defp dispatch_tool(context, name, args) when name == @fs_find, do: FS.find(context, args)
+  defp dispatch_tool(context, name, args) when name == @fs_grep, do: FS.grep(context, args)
+  defp dispatch_tool(context, name, args) when name == @fs_ls, do: FS.list(context, args)
+  defp dispatch_tool(context, name, args) when name == @fs_read, do: FS.read(context, args)
+  defp dispatch_tool(context, name, args) when name == @fs_write, do: FS.write(context, args)
+  defp dispatch_tool(context, name, args) when name == @skills_search, do: Skills.search(context, args)
+  defp dispatch_tool(context, name, args) when name == @skills_load, do: Skills.load(context, args)
   defp dispatch_tool(_context, _name, _args), do: {:error, :method_not_found}
 
   defp available_tools(context) do

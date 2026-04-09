@@ -47,6 +47,14 @@ pub struct OpenAIResponsesProvider {
 }
 
 impl OpenAIResponsesProvider {
+    fn request_model(&self) -> String {
+        if self.base_url.contains("/llm/openai/v1/") {
+            format!("{}/{}", self.provider, self.model)
+        } else {
+            self.model.clone()
+        }
+    }
+
     #[must_use]
     pub fn new(model: impl Into<String>) -> Self {
         Self {
@@ -83,8 +91,9 @@ impl OpenAIResponsesProvider {
     }
 
     fn build_request_json(&self, context: &Context<'_>, options: &StreamOptions) -> Value {
+        let request_model = self.request_model();
         let mut request = json!({
-            "model": self.model,
+            "model": request_model,
             "input": build_input_items(context),
             "stream": true,
             "max_output_tokens": options.max_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),

@@ -10,9 +10,11 @@ defmodule Prehen.RuntimeConfig do
       {:ok,
        %{
          name: "pi_coding_agent",
+         transport: :stdio,
          command: command,
          args: [],
          env: env,
+         opts: %{},
          wrapper: PiCodingAgent
        }}
     end

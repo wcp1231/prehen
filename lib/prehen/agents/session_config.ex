@@ -29,7 +29,7 @@ defmodule Prehen.Agents.SessionConfig do
           model: String.t(),
           llm_route: String.t() | nil,
           runtime_id: String.t() | nil,
-          transport_id: String.t() | nil,
+          transport_id: atom() | String.t() | nil,
           prompt_profile: String.t(),
           workspace_policy: map() | nil,
           implementation: module() | struct() | map() | nil,

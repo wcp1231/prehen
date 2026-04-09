@@ -1,8 +1,16 @@
+use crate::agent::{AbortHandle, Agent, AgentConfig, AgentEvent, AgentSession};
 use crate::agent_cx::AgentCx;
+use crate::compaction::ResolvedCompactionSettings;
 use crate::error::{Error, Result};
+use crate::headless::build_session_tool_registry;
 use crate::mcp::session_context::McpServerConfig;
-use crate::model::{ContentBlock, Message, TextContent, UserContent};
-use crate::session::{Session, SessionMessage};
+use crate::model::{
+    AssistantMessageEvent, ContentBlock, Message, StopReason, TextContent, UserContent,
+};
+use crate::models::{ModelRegistry, parse_gateway_model_entry_with_api_key};
+use crate::provider::StreamOptions;
+use crate::providers::create_provider;
+use crate::session::Session;
 use asupersync::runtime::reactor::create_reactor;
 use asupersync::runtime::{Runtime, RuntimeBuilder, RuntimeHandle};
 use asupersync::sync::Mutex;
@@ -63,13 +71,15 @@ pub struct PrehenAgentSessionHandle {
 
 struct PiSessionInner {
     runtime: PrehenAgentRuntime,
-    session: Mutex<Session>,
+    agent_session: Mutex<AgentSession>,
     event_dispatch: StdMutex<EventDispatch>,
     session_path: PathBuf,
     session_id: String,
     workspace: PathBuf,
     configured_system_prompt: String,
     aborted: AtomicBool,
+    mcp_tools_loaded: AtomicBool,
+    current_abort: StdMutex<Option<AbortHandle>>,
     deliveries: StdMutex<Vec<PrehenAgentDeliveryMode>>,
 }
 
@@ -239,21 +249,57 @@ impl PrehenAgentRuntime {
             session.header.model_id = Some(config.model.clone());
             header_changed = true;
         }
+        let model_entry = parse_gateway_model_entry_with_api_key(
+            &config.model,
+            &config.base_url,
+            Some(config.api_key.clone()),
+        )?;
+        let provider_id = model_entry.model.provider.clone();
+        let model_id = model_entry.model.id.clone();
+        session.set_model_header(Some(provider_id), Some(model_id), None);
         session.session_dir = Some(config.session_dir.clone());
         if header_changed {
             session.save().await?;
         }
 
+        let provider = create_provider(&model_entry)?;
+        let stream_options = StreamOptions {
+            api_key: model_entry.api_key.clone(),
+            headers: model_entry.headers.clone(),
+            ..Default::default()
+        };
+        let agent = Agent::new(
+            provider,
+            crate::tools::ToolRegistry::empty(),
+            AgentConfig {
+                system_prompt: Some(config.system_prompt.clone()),
+                max_tool_iterations: 50,
+                stream_options,
+                block_images: false,
+            },
+        );
+        let model_registry = ModelRegistry::load(None);
+        let agent_session = AgentSession::new(
+            agent,
+            Arc::new(Mutex::new(session)),
+            true,
+            ResolvedCompactionSettings::default(),
+        )
+        .with_runtime_handle(self.handle.clone())
+        .with_model_registry(model_registry);
+
         let handle = PrehenAgentSessionHandle {
             inner: Arc::new(PiSessionInner {
                 runtime: self.clone(),
-                session: Mutex::new(session),
+                agent_session: Mutex::new(agent_session),
                 event_dispatch: StdMutex::new(EventDispatch::default()),
                 session_path,
                 session_id: config.session_id,
                 workspace: config.workspace,
                 configured_system_prompt: config.system_prompt,
                 aborted: AtomicBool::new(false),
+                mcp_tools_loaded: AtomicBool::new(false),
+                current_abort: StdMutex::new(None),
                 deliveries: StdMutex::new(Vec::new()),
             }),
         };
@@ -310,41 +356,103 @@ impl PrehenAgentSessionHandle {
             return Err(Error::Aborted);
         }
 
-        let cx = AgentCx::for_request();
-        let mut session = self
-            .inner
-            .session
-            .lock(cx.cx())
-            .await
-            .map_err(|err| Error::integration(err.to_string()))?;
-        let content = build_user_content(&request.message, &request.images);
-        session.append_message(SessionMessage::User {
-            content,
-            timestamp: None,
-        });
-        session.save().await?;
-        drop(session);
         if let Ok(mut deliveries) = self.inner.deliveries.lock() {
             deliveries.push(delivery);
         }
+        self.inner.aborted.store(false, Ordering::SeqCst);
 
-        self.queue_event(PrehenAgentEvent::MessageUpdate {
-            delta: request.message,
-        });
-        self.queue_event(PrehenAgentEvent::AgentEnd);
-        Ok(())
+        let content_blocks = build_prompt_content_blocks(&request.message, &request.images);
+        let (abort_handle, abort_signal) = AbortHandle::new();
+
+        if let Ok(mut current_abort) = self.inner.current_abort.lock() {
+            *current_abort = Some(abort_handle);
+        }
+
+        let result = {
+            let cx = AgentCx::for_request();
+            let mut agent_session = self
+                .inner
+                .agent_session
+                .lock(cx.cx())
+                .await
+                .map_err(|err| Error::integration(err.to_string()))?;
+
+            self.ensure_mcp_tools_loaded(&mut agent_session).await?;
+
+            let handle = self.clone();
+            let event_handler = move |event| handle.handle_agent_event(event);
+
+            match delivery {
+                PrehenAgentDeliveryMode::Immediate
+                | PrehenAgentDeliveryMode::Steer
+                | PrehenAgentDeliveryMode::FollowUp => {
+                    if request.images.is_empty() {
+                        agent_session
+                            .run_text_with_abort(
+                                request.message.clone(),
+                                Some(abort_signal),
+                                event_handler,
+                            )
+                            .await
+                    } else {
+                        agent_session
+                            .run_with_content_with_abort(
+                                content_blocks,
+                                Some(abort_signal),
+                                event_handler,
+                            )
+                            .await
+                    }
+                }
+            }
+        };
+
+        if let Ok(mut current_abort) = self.inner.current_abort.lock() {
+            *current_abort = None;
+        }
+
+        match result {
+            Ok(message) => {
+                if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
+                    Err(Error::integration(
+                        message
+                            .error_message
+                            .unwrap_or_else(|| "agent run failed".to_string()),
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            Err(err) => {
+                self.queue_event(PrehenAgentEvent::Error {
+                    message: err.to_string(),
+                });
+                Err(err)
+            }
+        }
     }
 
     pub async fn abort(&self) -> Result<()> {
         self.inner.aborted.store(true, Ordering::SeqCst);
-        self.queue_event(PrehenAgentEvent::AgentEnd);
+
+        if let Ok(current_abort) = self.inner.current_abort.lock() {
+            if let Some(abort_handle) = current_abort.as_ref() {
+                abort_handle.abort();
+            }
+        }
+
         Ok(())
     }
 
     pub async fn state(&self) -> Result<serde_json::Value> {
         let cx = AgentCx::for_request();
-        let session = self
+        let agent_session = self
             .inner
+            .agent_session
+            .lock(cx.cx())
+            .await
+            .map_err(|err| Error::integration(err.to_string()))?;
+        let session = agent_session
             .session
             .lock(cx.cx())
             .await
@@ -360,7 +468,7 @@ impl PrehenAgentSessionHandle {
             "sessionId": self.inner.session_id,
             "sessionPath": self.inner.session_path.display().to_string(),
             "workspace": self.inner.workspace.display().to_string(),
-            "model": session.header.model_id,
+            "model": state_model_value(&session),
             "configuredSystemPrompt": self.inner.configured_system_prompt,
             "mcpServers": session.header.mcp_servers,
             "messageCount": session.linear_messages().len(),
@@ -371,8 +479,13 @@ impl PrehenAgentSessionHandle {
 
     pub async fn messages(&self) -> Result<Vec<Message>> {
         let cx = AgentCx::for_request();
-        let session = self
+        let agent_session = self
             .inner
+            .agent_session
+            .lock(cx.cx())
+            .await
+            .map_err(|err| Error::integration(err.to_string()))?;
+        let session = agent_session
             .session
             .lock(cx.cx())
             .await
@@ -382,8 +495,13 @@ impl PrehenAgentSessionHandle {
 
     pub(crate) async fn session_snapshot(&self) -> Result<Session> {
         let cx = AgentCx::for_request();
-        let session = self
+        let agent_session = self
             .inner
+            .agent_session
+            .lock(cx.cx())
+            .await
+            .map_err(|err| Error::integration(err.to_string()))?;
+        let session = agent_session
             .session
             .lock(cx.cx())
             .await
@@ -402,6 +520,56 @@ impl PrehenAgentSessionHandle {
             return;
         }
         dispatch.pending.push(event);
+    }
+
+    fn handle_agent_event(&self, event: AgentEvent) {
+        match event {
+            AgentEvent::MessageUpdate {
+                assistant_message_event: AssistantMessageEvent::TextDelta { delta, .. },
+                ..
+            } => self.queue_event(PrehenAgentEvent::MessageUpdate { delta }),
+            AgentEvent::MessageUpdate {
+                assistant_message_event:
+                    AssistantMessageEvent::Error { error, .. },
+                ..
+            } => self.queue_event(PrehenAgentEvent::Error {
+                message: error
+                    .error_message
+                    .clone()
+                    .unwrap_or_else(|| "assistant message error".to_string()),
+            }),
+            AgentEvent::AgentEnd { error, .. } => {
+                if let Some(message) = error {
+                    self.queue_event(PrehenAgentEvent::Error { message });
+                }
+                self.queue_event(PrehenAgentEvent::AgentEnd);
+            }
+            _ => {}
+        }
+    }
+
+    async fn ensure_mcp_tools_loaded(&self, agent_session: &mut AgentSession) -> Result<()> {
+        if self.inner.mcp_tools_loaded.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+
+        let cx = AgentCx::for_request();
+        let session = agent_session
+            .session
+            .lock(cx.cx())
+            .await
+            .map_err(|err| Error::integration(err.to_string()))?
+            .clone();
+
+        if session.header.mcp_servers.is_empty() {
+            self.inner.mcp_tools_loaded.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
+
+        let tools = build_session_tool_registry(&session).await?;
+        agent_session.extend_tools(tools);
+        self.inner.mcp_tools_loaded.store(true, Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -427,6 +595,13 @@ fn build_user_content(message: &str, images: &[UserContent]) -> UserContent {
     UserContent::Blocks(blocks)
 }
 
+fn build_prompt_content_blocks(message: &str, images: &[UserContent]) -> Vec<ContentBlock> {
+    match build_user_content(message, images) {
+        UserContent::Text(text) => vec![ContentBlock::Text(TextContent::new(text))],
+        UserContent::Blocks(blocks) => blocks,
+    }
+}
+
 fn build_mcp_servers(
     mcp_url: Option<String>,
     mcp_token: Option<String>,
@@ -442,5 +617,16 @@ fn delivery_mode_name(mode: PrehenAgentDeliveryMode) -> &'static str {
         PrehenAgentDeliveryMode::Immediate => "immediate",
         PrehenAgentDeliveryMode::Steer => "steer",
         PrehenAgentDeliveryMode::FollowUp => "follow_up",
+    }
+}
+
+fn state_model_value(session: &Session) -> serde_json::Value {
+    match (
+        session.header.provider.as_deref(),
+        session.header.model_id.as_deref(),
+    ) {
+        (Some(provider), Some(model_id)) => json!(format!("{provider}/{model_id}")),
+        (_, Some(model_id)) => json!(model_id),
+        _ => serde_json::Value::Null,
     }
 }

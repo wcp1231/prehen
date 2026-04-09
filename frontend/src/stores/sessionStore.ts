@@ -56,6 +56,7 @@ function nextMessageId(): string {
  * Stored outside Zustand to avoid triggering re-renders.
  */
 let intentionalDisconnect = false;
+let connectionAttemptId = 0;
 
 function buildChannelCallbacks(
   get: () => SessionState,
@@ -91,7 +92,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   async connect(sessionId: string) {
     intentionalDisconnect = false;
-    set({ status: "connecting", sessionId, error: null });
+    const attemptId = ++connectionAttemptId;
+    const previousHandle = get().channelHandle;
+    if (previousHandle) {
+      previousHandle.leave();
+    }
+    set({ status: "connecting", sessionId, error: null, channelHandle: null });
 
     try {
       const callbacks = buildChannelCallbacks(get, set);
@@ -100,8 +106,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         ...callbacks,
       });
 
+      if (attemptId != connectionAttemptId || intentionalDisconnect || get().sessionId !== sessionId) {
+        handle.leave();
+        return;
+      }
+
       set({ status: "connected", channelHandle: handle });
     } catch (err) {
+      if (attemptId != connectionAttemptId || intentionalDisconnect || get().sessionId !== sessionId) {
+        return;
+      }
+
       set({
         status: "error",
         error: err instanceof Error ? err.message : String(err),
@@ -111,10 +126,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   async restoreAndConnect(sessionId: string) {
     intentionalDisconnect = false;
-    set({ status: "connecting", sessionId, messages: [], lastSeq: 0, error: null });
+    const attemptId = ++connectionAttemptId;
+    const previousHandle = get().channelHandle;
+    if (previousHandle) {
+      previousHandle.leave();
+    }
+    set({ status: "connecting", sessionId, messages: [], lastSeq: 0, error: null, channelHandle: null });
 
     try {
       const replay = await replaySession(sessionId);
+      if (attemptId != connectionAttemptId || intentionalDisconnect || get().sessionId !== sessionId) {
+        return;
+      }
+
       const supplementalEvents = supplementalReplayEvents(replay.events);
 
       for (const event of historyToReplayEvents(replay.history, replay.session)) {
@@ -139,8 +163,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         ...callbacks,
       });
 
+      if (attemptId != connectionAttemptId || intentionalDisconnect || get().sessionId !== sessionId) {
+        handle.leave();
+        return;
+      }
+
       set({ status: "connected", channelHandle: handle });
     } catch (err) {
+      if (attemptId != connectionAttemptId || intentionalDisconnect || get().sessionId !== sessionId) {
+        return;
+      }
+
       set({
         status: "error",
         error: err instanceof Error ? err.message : String(err),
@@ -150,6 +183,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   disconnect() {
     intentionalDisconnect = true;
+    connectionAttemptId += 1;
     const { channelHandle } = get();
     if (channelHandle) {
       channelHandle.leave();
@@ -180,6 +214,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   handleEvent(payload: Record<string, unknown>) {
     const type = payload.type as string;
     const seq = (payload.seq as number) || 0;
+    const previousSeq = get().lastSeq;
+
+    if (seq > 0 && seq <= previousSeq) {
+      return;
+    }
 
     set((state) => ({
       lastSeq: Math.max(state.lastSeq, seq),
@@ -224,6 +263,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   reset() {
     intentionalDisconnect = true;
+    connectionAttemptId += 1;
     const { channelHandle } = get();
     if (channelHandle) channelHandle.leave();
     intentionalDisconnect = false;

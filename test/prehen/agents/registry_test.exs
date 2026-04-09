@@ -47,6 +47,41 @@ defmodule Prehen.Agents.RegistryTest do
     def handle_call(_message, _from, state), do: {:reply, :ok, state}
   end
 
+  defmodule TransportUnavailableWrapper do
+    use GenServer
+
+    alias Prehen.Agents.Wrapper
+
+    @behaviour Wrapper
+
+    @impl Wrapper
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl Wrapper
+    def open_session(wrapper, attrs), do: GenServer.call(wrapper, {:open_session, attrs})
+
+    @impl Wrapper
+    def send_message(wrapper, attrs), do: GenServer.call(wrapper, {:send_message, attrs})
+
+    @impl Wrapper
+    def send_control(wrapper, attrs), do: GenServer.call(wrapper, {:send_control, attrs})
+
+    @impl Wrapper
+    def recv_event(wrapper, timeout), do: GenServer.call(wrapper, {:recv_event, timeout})
+
+    @impl Wrapper
+    def support_check(_session_config), do: {:error, :transport_unavailable}
+
+    @impl Wrapper
+    def stop(wrapper), do: GenServer.stop(wrapper)
+
+    @impl true
+    def init(opts), do: {:ok, Keyword.get(opts, :session_config)}
+
+    @impl true
+    def handle_call(_message, _from, state), do: {:reply, :ok, state}
+  end
+
   setup do
     original_home = System.get_env("PREHEN_HOME")
 
@@ -233,6 +268,91 @@ defmodule Prehen.Agents.RegistryTest do
 
     assert session_id =~ ~r/^sess_\d+$/
     assert session_dir == Path.join([prehen_home, "agents", "coder", "sessions"])
+  end
+
+  test "support check session config carries runtime and transport identity" do
+    prehen_home =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_registry_identity_#{System.unique_integer([:positive])}"
+      )
+
+    System.put_env("PREHEN_HOME", prehen_home)
+    Process.put(:registry_test_pid, self())
+
+    on_exit(fn ->
+      Process.delete(:registry_test_pid)
+      File.rm_rf(prehen_home)
+    end)
+
+    profile = %Prehen.Agents.Profile{
+      name: "coder",
+      label: "Coder",
+      implementation: "builtin_nif",
+      default_llm: %{provider: "openai", model: "gpt-5"},
+      default_provider: "openai",
+      default_model: "gpt-5",
+      prompt_profile: "coder_default",
+      workspace_policy: %{mode: "scoped"},
+      wrapper: CapturingWrapper
+    }
+
+    implementation = %Prehen.Agents.Implementation{
+      name: "builtin_nif",
+      transport: :nif,
+      command: "builtin_nif",
+      args: [],
+      env: %{},
+      opts: %{},
+      wrapper: CapturingWrapper
+    }
+
+    assert {:ok, state} =
+             Registry.init(
+               profiles: [profile],
+               implementations: [implementation]
+             )
+
+    assert state.supported_ordered == [profile]
+
+    assert_receive {:registry_support_check_session_config,
+                    %Prehen.Agents.SessionConfig{
+                      runtime_id: "builtin_nif",
+                      transport_id: :nif
+                    }}
+  end
+
+  test "keeps nif-backed implementations even when support_check reports transport unavailable" do
+    profile = %Prehen.Agents.Profile{
+      name: "coder",
+      label: "Coder",
+      implementation: "builtin_nif",
+      default_llm: %{provider: "openai", model: "gpt-5"},
+      default_provider: "openai",
+      default_model: "gpt-5",
+      prompt_profile: "coder_default",
+      workspace_policy: %{mode: "scoped"},
+      wrapper: TransportUnavailableWrapper
+    }
+
+    implementation = %Prehen.Agents.Implementation{
+      name: "builtin_nif",
+      transport: :nif,
+      command: "builtin_nif",
+      args: [],
+      env: %{},
+      opts: %{},
+      wrapper: TransportUnavailableWrapper
+    }
+
+    assert {:ok, state} =
+             Registry.init(
+               profiles: [profile],
+               implementations: [implementation]
+             )
+
+    assert state.supported_ordered == [profile]
+    assert Map.has_key?(state.supported_by_name, "coder")
   end
 
   test "support check session config uses the explicit registry prehen_home for session_dir" do

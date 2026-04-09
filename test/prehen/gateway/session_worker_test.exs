@@ -50,6 +50,41 @@ defmodule Prehen.Gateway.SessionWorkerTest do
     end
   end
 
+  defmodule BrokenOpenStringWrapper do
+    use GenServer
+
+    @behaviour Wrapper
+
+    @impl Wrapper
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl Wrapper
+    def open_session(wrapper, attrs), do: GenServer.call(wrapper, {:open_session, attrs})
+
+    @impl Wrapper
+    def send_message(_wrapper, _attrs), do: :ok
+
+    @impl Wrapper
+    def send_control(_wrapper, _attrs), do: :ok
+
+    @impl Wrapper
+    def recv_event(_wrapper, _timeout), do: {:error, :closed}
+
+    @impl Wrapper
+    def support_check(_session_config), do: :ok
+
+    @impl Wrapper
+    def stop(wrapper), do: GenServer.stop(wrapper)
+
+    @impl true
+    def init(opts), do: {:ok, %{test_pid: Keyword.get(opts, :test_pid)}}
+
+    @impl true
+    def handle_call({:open_session, _attrs}, _from, state) do
+      {:stop, :normal, {:error, "Workspace directory does not exist"}, state}
+    end
+  end
+
   defmodule OpenSessionCaptureWrapper do
     use GenServer
 
@@ -217,6 +252,25 @@ defmodule Prehen.Gateway.SessionWorkerTest do
     assert session.prompt_profile == "coder_default"
     assert session.workspace == workspace
     refute Map.has_key?(session, :agent_session_id)
+  end
+
+  test "unwraps child startup shutdown reasons so string diagnostics survive", %{workspace: workspace} do
+    assert {:error, "Workspace directory does not exist"} =
+             SessionWorker.start_session(
+               session_config(
+                 workspace,
+                 profile_name: "broken_string_coder",
+                 implementation:
+                   implementation(
+                     name: "broken_string_impl",
+                     command: "noop",
+                     args: [],
+                     wrapper: BrokenOpenStringWrapper
+                   )
+               ),
+               gateway_session_id: "gw_broken_string",
+               test_pid: self()
+             )
   end
 
   test "normal stop removes the live worker route while retaining terminal metadata", %{
@@ -390,10 +444,14 @@ defmodule Prehen.Gateway.SessionWorkerTest do
       profile_name: "coder",
       provider: "openai",
       model: "gpt-5",
+      runtime_id: "coder_impl",
+      transport_id: :stdio,
       prompt_profile: "coder_default",
       workspace_policy: %{mode: "scoped"},
       implementation: implementation(),
       workspace: workspace,
+      session_id: "sess_#{System.unique_integer([:positive])}",
+      session_dir: Path.join(workspace, ".prehen_sessions"),
       system_prompt: "PREHEN GLOBAL\n\nSOUL\n\nAGENTS"
     }
 
@@ -444,15 +502,6 @@ defmodule Prehen.Gateway.SessionWorkerTest do
   end
 
   defp expected_mcp_capabilities do
-    [
-      "fs.edit",
-      "fs.find",
-      "fs.grep",
-      "fs.ls",
-      "fs.read",
-      "fs.write",
-      "skills.load",
-      "skills.search"
-    ]
+    Prehen.Tools.Names.all()
   end
 end

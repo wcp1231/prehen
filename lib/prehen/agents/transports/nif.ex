@@ -3,10 +3,12 @@ defmodule Prehen.Agents.Transports.Nif do
 
   use GenServer
 
+  alias Prehen.Agents.RuntimeContract
   alias Prehen.Agents.Runtime.ControlMessage
   alias Prehen.Agents.Runtime.EventProjector
   alias Prehen.Agents.Runtime.SessionContext
   alias Prehen.Agents.Runtime.TurnEnvelope
+  alias Prehen.Agents.SessionConfig
   alias Prehen.Agents.Transports.Nif.Native
 
   @behaviour Prehen.Agents.Runtime
@@ -25,14 +27,26 @@ defmodule Prehen.Agents.Transports.Nif do
     GenServer.call(runtime, {:open_session, session_context})
   end
 
+  def open_session(runtime, attrs) when is_pid(runtime) and is_map(attrs) do
+    GenServer.call(runtime, {:open_session_wrapper, attrs})
+  end
+
   @impl Prehen.Agents.Runtime
   def submit_turn(runtime, %TurnEnvelope{} = turn_envelope) when is_pid(runtime) do
     GenServer.call(runtime, {:submit_turn, turn_envelope})
   end
 
+  def send_message(runtime, attrs) when is_pid(runtime) and is_map(attrs) do
+    GenServer.call(runtime, {:send_message_wrapper, attrs})
+  end
+
   @impl Prehen.Agents.Runtime
   def send_control(runtime, %ControlMessage{} = control_message) when is_pid(runtime) do
     GenServer.call(runtime, {:send_control, control_message})
+  end
+
+  def send_control(runtime, attrs) when is_pid(runtime) and is_map(attrs) do
+    GenServer.call(runtime, {:send_control_wrapper, attrs})
   end
 
   @impl Prehen.Agents.Runtime
@@ -62,7 +76,8 @@ defmodule Prehen.Agents.Transports.Nif do
 
     {:ok,
      %{
-       native: native,
+      native: native,
+       base_session_config: Keyword.get(opts, :session_config),
        host_session: nil,
        gateway_session_id: nil,
        agent_session_id: nil,
@@ -73,8 +88,9 @@ defmodule Prehen.Agents.Transports.Nif do
        recv_from: nil,
        recv_request_ref: nil,
        recv_timer_ref: nil,
-       poll_timer_ref: nil,
-       poll_interval_ms: poll_interval_ms
+      poll_timer_ref: nil,
+       poll_interval_ms: poll_interval_ms,
+       send_task_ref: nil
      }}
   end
 
@@ -96,40 +112,47 @@ defmodule Prehen.Agents.Transports.Nif do
     {:reply, {:error, :session_already_open}, state}
   end
 
+  def handle_call({:open_session_wrapper, attrs}, from, state) do
+    with {:ok, session_context} <- wrapper_session_context(state, attrs) do
+      handle_call({:open_session, session_context}, from, state)
+    else
+      {:error, reason} ->
+        {:reply, {:error, normalize_capability_error(reason)}, state}
+    end
+  end
+
   def handle_call({:open_session, %SessionContext{} = session_context}, _from, state) do
-    config_json = host_session_config_json(session_context)
+    with :ok <- ensure_session_dir(session_context),
+         config_json = host_session_config_json(session_context),
+         {:ok, payload} <- normalize_native_reply(state.native.open_session(config_json)),
+         {:ok, host_session} <- extract_host_session(payload),
+         session_token <- System.unique_integer([:positive, :monotonic]),
+         :ok <-
+           normalize_native_reply(
+             state.native.register_notifier(host_session, self(), session_token)
+           ) do
+      agent_session_id = synthetic_agent_session_id()
 
-    case state.native.open_session(config_json) do
-      {:ok, payload} ->
-        with {:ok, host_session} <- extract_host_session(payload),
-             session_token <- System.unique_integer([:positive, :monotonic]),
-             :ok <- state.native.register_notifier(host_session, self(), session_token) do
-          agent_session_id = synthetic_agent_session_id()
+      {:reply, {:ok, %{agent_session_id: agent_session_id, status: :connected}},
+       %{
+         state
+         | host_session: host_session,
+           gateway_session_id: session_context.session_id,
+           agent_session_id: agent_session_id,
+           session_token: session_token,
+           status: :idle,
+           current_run: nil,
+           pending_events: :queue.new()
+       }}
+    else
+      :error ->
+        {:reply, {:error, :contract_failed}, state}
 
-          {:reply, {:ok, %{agent_session_id: agent_session_id, status: :connected}},
-           %{
-             state
-             | host_session: host_session,
-               gateway_session_id: session_context.session_id,
-               agent_session_id: agent_session_id,
-               session_token: session_token,
-               status: :idle,
-               current_run: nil,
-               pending_events: :queue.new()
-           }}
-        else
-          :error ->
-            {:reply, {:error, :contract_failed}, state}
+      {:error, reason} ->
+        {:reply, {:error, normalize_runtime_error(reason)}, state}
 
-          {:error, reason} ->
-            {:reply, {:error, normalize_runtime_error(reason)}, state}
-
-          _other ->
-            {:reply, {:error, :contract_failed}, state}
-        end
-
-      other ->
-        {:reply, {:error, normalize_runtime_error(other)}, state}
+      _other ->
+        {:reply, {:error, :contract_failed}, state}
     end
   end
 
@@ -149,6 +172,15 @@ defmodule Prehen.Agents.Transports.Nif do
     {:reply, {:error, :session_busy}, state}
   end
 
+  def handle_call({:send_message_wrapper, attrs}, from, state) do
+    with {:ok, turn_envelope} <- TurnEnvelope.new(attrs) do
+      handle_call({:submit_turn, turn_envelope}, from, state)
+    else
+      {:error, reason} ->
+        {:reply, {:error, normalize_capability_error(reason)}, state}
+    end
+  end
+
   def handle_call({:submit_turn, %TurnEnvelope{} = turn_envelope}, _from, state) do
     request_json =
       Jason.encode!(%{
@@ -157,20 +189,11 @@ defmodule Prehen.Agents.Transports.Nif do
         delivery_mode: "immediate"
       })
 
-    case state.native.send_message(state.host_session, request_json) do
-      :ok ->
-        {:reply, :ok,
-         state
-         |> Map.put(:pending_events, :queue.new())
-         |> ensure_poll_timer()
-         |> put_current_run(turn_envelope)}
-
-      {:error, reason} ->
-        {:reply, {:error, normalize_runtime_error(reason)}, state}
-
-      other ->
-        {:reply, {:error, normalize_runtime_error(other)}, state}
-    end
+    {:reply, :ok,
+     state
+     |> Map.put(:pending_events, :queue.new())
+     |> put_current_run(turn_envelope)
+     |> start_native_send(request_json)}
   end
 
   def handle_call(
@@ -179,6 +202,15 @@ defmodule Prehen.Agents.Transports.Nif do
         %{host_session: nil} = state
       ) do
     {:reply, {:error, :session_not_open}, state}
+  end
+
+  def handle_call({:send_control_wrapper, attrs}, from, state) do
+    with {:ok, control_message} <- ControlMessage.new(attrs) do
+      handle_call({:send_control, control_message}, from, state)
+    else
+      {:error, reason} ->
+        {:reply, {:error, normalize_capability_error(reason)}, state}
+    end
   end
 
   def handle_call({:send_control, %ControlMessage{} = control_message}, _from, state) do
@@ -199,11 +231,7 @@ defmodule Prehen.Agents.Transports.Nif do
           delivery_mode: delivery_mode
         })
 
-      case state.native.send_message(state.host_session, request_json) do
-        :ok -> {:reply, :ok, state}
-        {:error, reason} -> {:reply, {:error, normalize_runtime_error(reason)}, state}
-        other -> {:reply, {:error, normalize_runtime_error(other)}, state}
-      end
+      {:reply, :ok, start_native_send(state, request_json)}
     end
   end
 
@@ -255,6 +283,20 @@ defmodule Prehen.Agents.Transports.Nif do
     end
   end
 
+  def handle_info({:native_send_result, send_task_ref, result}, %{send_task_ref: send_task_ref} = state) do
+    state = %{state | send_task_ref: nil}
+
+    case normalize_native_reply(result) do
+      :ok ->
+        {:noreply, drain_events(state)}
+
+      {:error, reason} ->
+        {:noreply, fail_drain(state, normalize_runtime_error(reason))}
+    end
+  end
+
+  def handle_info({:native_send_result, _send_task_ref, _result}, state), do: {:noreply, state}
+
   def handle_info(:poll, state) do
     {:noreply, state |> clear_poll_timer() |> drain_events() |> ensure_poll_timer()}
   end
@@ -288,6 +330,31 @@ defmodule Prehen.Agents.Transports.Nif do
 
   defp put_current_run(state, %TurnEnvelope{} = turn_envelope) do
     %{state | status: :running, current_run: %{message_id: turn_envelope.message_id}}
+  end
+
+  defp start_native_send(%{host_session: host_session, native: native} = state, request_json)
+       when is_integer(host_session) and is_binary(request_json) do
+    owner = self()
+    send_task_ref = make_ref()
+
+    _pid =
+      spawn(fn ->
+        result =
+          try do
+            native.send_message(host_session, request_json)
+          rescue
+            _error -> {:error, :contract_failed}
+          catch
+            :exit, reason -> {:error, reason}
+            kind, reason -> {:error, {kind, reason}}
+          end
+
+        send(owner, {:native_send_result, send_task_ref, result})
+      end)
+
+    state
+    |> Map.put(:send_task_ref, send_task_ref)
+    |> ensure_poll_timer()
   end
 
   defp ensure_poll_timer(%{poll_timer_ref: ref} = state) when is_reference(ref), do: state
@@ -453,8 +520,23 @@ defmodule Prehen.Agents.Transports.Nif do
             ],
        do: reason
 
+  defp normalize_runtime_error(reason) when is_binary(reason) and byte_size(reason) > 0,
+    do: reason
+
   defp normalize_runtime_error({:error, reason}), do: normalize_runtime_error(reason)
   defp normalize_runtime_error(_reason), do: :contract_failed
+
+  defp normalize_native_reply(:ok), do: :ok
+  defp normalize_native_reply({:ok, payload}), do: {:ok, payload}
+  defp normalize_native_reply({:error, reason}), do: {:error, reason}
+  defp normalize_native_reply(other), do: {:error, other}
+
+  defp ensure_session_dir(%SessionContext{session_dir: session_dir}) when is_binary(session_dir) do
+    case File.mkdir_p(session_dir) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp normalize_poll_interval(value) when is_integer(value) and value > 0, do: value
   defp normalize_poll_interval(_value), do: 1
@@ -474,6 +556,30 @@ defmodule Prehen.Agents.Transports.Nif do
 
     Jason.encode!(config)
   end
+
+  defp wrapper_session_context(%{base_session_config: %SessionConfig{} = session_config}, attrs) do
+    with {:ok, runtime_model} <- RuntimeContract.runtime_model(session_config) do
+      SessionContext.new(%{
+        agent_id: session_config.profile_name,
+        runtime_id: session_config.runtime_id,
+        session_id: Map.get(attrs, :gateway_session_id) || Map.get(attrs, "gateway_session_id"),
+        session_dir: session_config.session_dir,
+        workspace: session_config.workspace,
+        model: runtime_model,
+        system_prompt: session_config.system_prompt,
+        mcp_url: Map.get(attrs, :mcp_url) || Map.get(attrs, "mcp_url"),
+        mcp_token: Map.get(attrs, :mcp_token) || Map.get(attrs, "mcp_token")
+      })
+    else
+      {:error, _reason} -> {:error, %{reason: :capability_failed}}
+    end
+  end
+
+  defp wrapper_session_context(_state, _attrs), do: {:error, %{reason: :capability_failed}}
+
+  defp normalize_capability_error(%{reason: :capability_failed, detail: detail}), do: detail
+  defp normalize_capability_error(%{reason: :capability_failed}), do: :contract_failed
+  defp normalize_capability_error(reason), do: reason
 
   defp local_llm_gateway_base_url do
     "http://127.0.0.1:#{endpoint_port()}/llm/openai/v1"

@@ -31,8 +31,8 @@ Included today:
 - `session:<gateway_session_id>` Phoenix Channel streaming
 - profile-based prompt and workspace resolution
 - session-scoped MCP auth
-- `skills.search` and `skills.load`
-- `fs.read`, `fs.write`, `fs.edit`, `fs.grep`, `fs.find`, and `fs.ls`
+- `skills_search` and `skills_load`
+- `fs_read`, `fs_write`, `fs_edit`, `fs_grep`, `fs_find`, and `fs_ls`
 
 Not included yet:
 
@@ -107,7 +107,7 @@ channels: {}
 mounts: {}
 ```
 
-The current runtime implementation still goes through the Gateway-owned V1 contract, but users work with profiles. Users still choose provider/model defaults through profile config or overrides. User-editable runtime config in `~/.prehen/config.yaml` only covers the runtime `command` and static `env`. Prehen owns how those choices are translated into the launch contract, including `run --stdio-json`, `--model`, `--session-dir`, `--session-id`, `--workspace`, `--system-prompt`, and the `PREHEN_*` environment variables.
+The current runtime implementation still goes through the Gateway-owned V1 contract, but users work with profiles. Users still choose provider/model defaults through profile config or overrides. User-editable runtime config in `~/.prehen/config.yaml` only covers the runtime `command` and static `env`. Prehen now treats runtime identity as transport-aware: the built-in agent path resolves to the `nif` transport by default, while user-configured `pi` runtimes still resolve through `stdio`. Prehen owns how those choices are translated into the launch contract, including `run --stdio-json`, `--model`, `--session-dir`, `--session-id`, `--workspace`, `--system-prompt`, and the `PREHEN_*` environment variables.
 
 Provider credentials are stored locally under `~/.prehen/providers/<auth_ref>/credentials.json`.
 
@@ -164,14 +164,14 @@ Skills are no longer injected wholesale into the system prompt.
 
 Prehen exposes profile-scoped MCP tools over local HTTP:
 
-- `skills.search`
-- `skills.load`
-- `fs.read`
-- `fs.write`
-- `fs.edit`
-- `fs.grep`
-- `fs.find`
-- `fs.ls`
+- `skills_search`
+- `skills_load`
+- `fs_read`
+- `fs_write`
+- `fs_edit`
+- `fs_grep`
+- `fs_find`
+- `fs_ls`
 
 Filesystem visibility is controlled through the session VFS:
 

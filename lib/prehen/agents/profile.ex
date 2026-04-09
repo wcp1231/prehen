@@ -46,6 +46,7 @@ defmodule Prehen.Agents.Profile do
       | command: implementation.command,
         args: implementation.args,
         env: implementation.env,
+        transport: implementation.transport || profile.transport,
         wrapper: implementation.wrapper
     }
   end
@@ -56,6 +57,7 @@ defmodule Prehen.Agents.Profile do
       | command: Map.get(implementation, :command),
         args: Map.get(implementation, :args, []),
         env: Map.get(implementation, :env, %{}),
+        transport: Map.get(implementation, :transport, profile.transport),
         wrapper: Map.get(implementation, :wrapper)
     }
   end

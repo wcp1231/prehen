@@ -5,6 +5,7 @@ defmodule Prehen.Integration.MCPSkillsTest do
   import Plug.Conn
 
   alias Prehen.MCP.SessionAuth
+  alias Prehen.Tools.Names
 
   @endpoint PrehenWeb.Endpoint
 
@@ -57,8 +58,8 @@ defmodule Prehen.Integration.MCPSkillsTest do
     assert %{"jsonrpc" => "2.0", "id" => "list-1", "result" => %{"tools" => tools}} =
              json_response(conn, 200)
 
-    assert Enum.any?(tools, &(&1["name"] == "skills.search"))
-    assert Enum.any?(tools, &(&1["name"] == "skills.load"))
+    assert Enum.any?(tools, &(&1["name"] == Names.skills_search()))
+    assert Enum.any?(tools, &(&1["name"] == Names.skills_load()))
 
     conn =
       build_conn()
@@ -68,7 +69,7 @@ defmodule Prehen.Integration.MCPSkillsTest do
         "id" => "search-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "skills.search",
+          "name" => Names.skills_search(),
           "arguments" => %{"query" => "skill"}
         }
       })
@@ -92,7 +93,7 @@ defmodule Prehen.Integration.MCPSkillsTest do
         "id" => "load-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "skills.load",
+          "name" => Names.skills_load(),
           "arguments" => %{"id" => "profile:coder:coder"}
         }
       })
@@ -104,6 +105,41 @@ defmodule Prehen.Integration.MCPSkillsTest do
            } = json_response(conn, 200)
 
     assert body =~ "Coder body."
+  end
+
+  test "POST /mcp/v1 supports MCP initialize and initialized notification" do
+    assert {:ok, token} = SessionAuth.issue("gw_init", "coder")
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp/v1", %{
+        "jsonrpc" => "2.0",
+        "id" => "init-1",
+        "method" => "initialize",
+        "params" => %{}
+      })
+
+    assert %{
+             "jsonrpc" => "2.0",
+             "id" => "init-1",
+             "result" => %{
+               "protocolVersion" => "2025-03-26",
+               "capabilities" => %{"tools" => %{}},
+               "serverInfo" => %{"name" => "prehen", "version" => "dev"}
+             }
+           } = json_response(conn, 200)
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp/v1", %{
+        "jsonrpc" => "2.0",
+        "method" => "notifications/initialized",
+        "params" => %{}
+      })
+
+    assert %{"jsonrpc" => "2.0", "id" => nil, "result" => %{}} = json_response(conn, 200)
   end
 
   test "POST /mcp/v1 returns a JSON-RPC unauthorized error without a valid bearer token" do
@@ -123,7 +159,7 @@ defmodule Prehen.Integration.MCPSkillsTest do
   end
 
   test "POST /mcp/v1 keeps tools scoped to the session capability set" do
-    assert {:ok, token} = SessionAuth.issue("gw_2", "coder", capabilities: ["skills.search"])
+    assert {:ok, token} = SessionAuth.issue("gw_2", "coder", capabilities: [Names.skills_search()])
 
     conn =
       build_conn()
@@ -138,8 +174,9 @@ defmodule Prehen.Integration.MCPSkillsTest do
     assert %{
              "jsonrpc" => "2.0",
              "id" => "restricted-list-1",
-             "result" => %{"tools" => [%{"name" => "skills.search"}]}
+             "result" => %{"tools" => [%{"name" => name}]}
            } = json_response(conn, 200)
+    assert name == Names.skills_search()
 
     conn =
       build_conn()
@@ -149,7 +186,7 @@ defmodule Prehen.Integration.MCPSkillsTest do
         "id" => "restricted-load-1",
         "method" => "tools/call",
         "params" => %{
-          "name" => "skills.load",
+          "name" => Names.skills_load(),
           "arguments" => %{"id" => "profile:coder:coder"}
         }
       })
@@ -216,6 +253,10 @@ defmodule Prehen.Integration.MCPSkillsTest do
       })
 
     assert response(conn, 404)
+  end
+
+  test "GET /mcp/v1 returns method_not_allowed so clients can skip SSE" do
+    assert response(get(build_conn(), "/mcp/v1"), 405) == ""
   end
 
   defp tmp_prehen_home(label) do

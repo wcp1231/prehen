@@ -9,6 +9,7 @@ defmodule Prehen.RuntimeConfigTest do
               name: "pi_coding_agent",
               command: "/usr/local/bin/pi",
               env: %{"PI_LOG" => "debug"},
+              transport: :stdio,
               wrapper: Prehen.Agents.Wrappers.PiCodingAgent
             }} =
              RuntimeConfig.build_implementation("pi", %{
@@ -24,6 +25,7 @@ defmodule Prehen.RuntimeConfigTest do
                "args" => ["--mode", "json"]
              })
   end
+
   test "rejects missing command for pi runtimes" do
     assert {:error, {:launch_config_invalid, :missing_command}} =
              RuntimeConfig.build_implementation("pi", %{

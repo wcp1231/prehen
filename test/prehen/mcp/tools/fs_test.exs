@@ -2,6 +2,7 @@ defmodule Prehen.MCP.Tools.FSTest do
   use ExUnit.Case, async: true
 
   alias Prehen.MCP.ToolDispatch
+  alias Prehen.Tools.Names
   alias Prehen.VFS.Mount
   alias Prehen.VFS.MountTable
 
@@ -35,19 +36,22 @@ defmodule Prehen.MCP.Tools.FSTest do
   end
 
   test "dispatches read-only fs tools through ToolDispatch", %{table: table} do
-    context = %{mount_table: table, capabilities: ["fs.ls", "fs.read", "fs.find", "fs.grep"]}
+    context = %{
+      mount_table: table,
+      capabilities: [Names.fs_ls(), Names.fs_read(), Names.fs_find(), Names.fs_grep()]
+    }
 
     assert {:ok, %{"tools" => tools}} = ToolDispatch.call(context, %{"method" => "tools/list"})
-    assert Enum.any?(tools, &(&1["name"] == "fs.ls"))
-    assert Enum.any?(tools, &(&1["name"] == "fs.read"))
-    assert Enum.any?(tools, &(&1["name"] == "fs.find"))
-    assert Enum.any?(tools, &(&1["name"] == "fs.grep"))
+    assert Enum.any?(tools, &(&1["name"] == Names.fs_ls()))
+    assert Enum.any?(tools, &(&1["name"] == Names.fs_read()))
+    assert Enum.any?(tools, &(&1["name"] == Names.fs_find()))
+    assert Enum.any?(tools, &(&1["name"] == Names.fs_grep()))
 
     assert {:ok, %{"entries" => entries}} =
              ToolDispatch.call(context, %{
                "method" => "tools/call",
                "params" => %{
-                 "name" => "fs.ls",
+                 "name" => Names.fs_ls(),
                  "arguments" => %{"path" => "/workspace"}
                }
              })
@@ -59,7 +63,7 @@ defmodule Prehen.MCP.Tools.FSTest do
              ToolDispatch.call(context, %{
                "method" => "tools/call",
                "params" => %{
-                 "name" => "fs.read",
+                 "name" => Names.fs_read(),
                  "arguments" => %{"path" => "/workspace/README.md"}
                }
              })
@@ -70,7 +74,7 @@ defmodule Prehen.MCP.Tools.FSTest do
              ToolDispatch.call(context, %{
                "method" => "tools/call",
                "params" => %{
-                 "name" => "fs.find",
+                 "name" => Names.fs_find(),
                  "arguments" => %{"path" => "/workspace", "pattern" => "**/*.ex"}
                }
              })
@@ -81,7 +85,7 @@ defmodule Prehen.MCP.Tools.FSTest do
              ToolDispatch.call(context, %{
                "method" => "tools/call",
                "params" => %{
-                 "name" => "fs.grep",
+                 "name" => Names.fs_grep(),
                  "arguments" => %{"path" => "/workspace", "pattern" => "defmodule"}
                }
              })
@@ -90,13 +94,13 @@ defmodule Prehen.MCP.Tools.FSTest do
   end
 
   test "fs write and edit calls reach the vfs layer", %{table: table} do
-    context = %{mount_table: table, capabilities: ["fs.write", "fs.edit"]}
+    context = %{mount_table: table, capabilities: [Names.fs_write(), Names.fs_edit()]}
 
     assert {:ok, %{"path" => "/workspace/out.txt", "bytes_written" => 11}} =
              ToolDispatch.call(context, %{
                "method" => "tools/call",
                "params" => %{
-                 "name" => "fs.write",
+                 "name" => Names.fs_write(),
                  "arguments" => %{"path" => "/workspace/out.txt", "content" => "hello world"}
                }
              })
@@ -105,7 +109,7 @@ defmodule Prehen.MCP.Tools.FSTest do
              ToolDispatch.call(context, %{
                "method" => "tools/call",
                "params" => %{
-                 "name" => "fs.edit",
+                 "name" => Names.fs_edit(),
                  "arguments" => %{
                    "path" => "/workspace/README.md",
                    "oldText" => "# Hello",
@@ -116,7 +120,7 @@ defmodule Prehen.MCP.Tools.FSTest do
   end
 
   test "fs write and edit calls shape vfs errors safely", %{table: table} do
-    context = %{mount_table: table, capabilities: ["fs.write", "fs.edit"]}
+    context = %{mount_table: table, capabilities: [Names.fs_write(), Names.fs_edit()]}
 
     read_only_table = %{
       table
@@ -134,7 +138,7 @@ defmodule Prehen.MCP.Tools.FSTest do
              ToolDispatch.call(context, %{
                "method" => "tools/call",
                "params" => %{
-                 "name" => "fs.write",
+                 "name" => Names.fs_write(),
                  "arguments" => %{"path" => "/mounts/docs/out.txt", "content" => "nope"}
                }
              })
@@ -143,7 +147,7 @@ defmodule Prehen.MCP.Tools.FSTest do
              ToolDispatch.call(context, %{
                "method" => "tools/call",
                "params" => %{
-                 "name" => "fs.edit",
+                 "name" => Names.fs_edit(),
                  "arguments" => %{
                    "path" => "/mounts/docs/out.txt",
                    "newText" => "nope"

@@ -4,11 +4,13 @@ defmodule Prehen.Agents.Transports.NifTest do
   alias Prehen.Agents.Runtime.ControlMessage
   alias Prehen.Agents.Runtime.SessionContext
   alias Prehen.Agents.Runtime.TurnEnvelope
+  alias Prehen.Agents.SessionConfig
   alias Prehen.Agents.Transports.Nif
   alias __MODULE__.NativeStub
 
   setup do
     NativeStub.ensure_table()
+    NativeStub.reset()
     :ok
   end
 
@@ -73,6 +75,91 @@ defmodule Prehen.Agents.Transports.NifTest do
 
     assert {42, ^runtime, session_token} = NativeStub.last_register_notifier(runtime)
     assert is_integer(session_token)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "open_session creates session_dir before calling native open" do
+    session_dir =
+      Path.join(System.tmp_dir!(), "prehen_nif_session_dir_#{System.unique_integer([:positive])}")
+
+    File.rm_rf(session_dir)
+
+    {:ok, session_context} =
+      SessionContext.new(%{
+        agent_id: "coder",
+        runtime_id: "prehen-agent",
+        session_id: "sess_nif_stub_create_dir",
+        session_dir: session_dir,
+        workspace: tmp_path("workspace"),
+        model: "nif_stub",
+        system_prompt: "You are Prehen coder."
+      })
+
+    assert {:ok, runtime} =
+             Nif.start_link(session_context: session_context, native_module: NativeStub)
+
+    NativeStub.set_open_reply(runtime, {:ok, 52})
+
+    assert {:ok, %{agent_session_id: _agent_session_id}} =
+             Nif.open_session(runtime, session_context)
+
+    assert File.dir?(session_dir)
+    assert true == NativeStub.last_session_dir_exists?(runtime)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "wrapper open_session builds session context from session_config and attrs" do
+    assert {:ok, runtime} =
+             Nif.start_link(session_config: session_config(), native_module: NativeStub)
+
+    NativeStub.set_open_reply(runtime, {:ok, 42})
+
+    assert {:ok, %{agent_session_id: agent_session_id}} =
+             Nif.open_session(runtime, %{
+               gateway_session_id: "gw_wrapper_nif",
+               mcp_url: "http://127.0.0.1:4000/mcp/v1",
+               mcp_token: "token_wrapper"
+             })
+
+    assert is_binary(agent_session_id)
+
+    config = runtime |> NativeStub.last_open_json() |> Jason.decode!()
+    assert config["session_id"] == "gw_wrapper_nif"
+    assert config["model"] == "openai/nif_stub"
+    assert config["mcp_url"] == "http://127.0.0.1:4000/mcp/v1"
+    assert config["mcp_token"] == "token_wrapper"
+
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "wrapper send_message maps attrs into turn submission" do
+    assert {:ok, runtime} =
+             Nif.start_link(session_config: session_config(), native_module: NativeStub)
+
+    NativeStub.set_open_reply(runtime, {:ok, 42})
+    assert {:ok, _opened} = Nif.open_session(runtime, %{gateway_session_id: "gw_wrapper_turn"})
+
+    assert :ok =
+             Nif.send_message(runtime, %{
+               agent_session_id: "ignored_by_nif",
+               message_id: "msg_wrapper_turn",
+               parts: [%{type: "text", text: "ping from wrapper"}]
+             })
+
+    assert {:ok, [request_json]} =
+             wait_until(fn ->
+               case NativeStub.sent_messages(runtime) do
+                 [request_json] -> {:ok, [request_json]}
+                 _ -> :retry
+               end
+             end)
+
+    request = Jason.decode!(request_json)
+
+    assert request["message"] == "ping from wrapper"
+    assert request["delivery_mode"] == "immediate"
 
     assert :ok = Nif.stop(runtime)
   end
@@ -158,6 +245,18 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert :ok = Nif.stop(runtime)
   end
 
+  test "open_session preserves native string errors for diagnosis" do
+    assert {:ok, runtime} =
+             Nif.start_link(session_context: session_context(), native_module: NativeStub)
+
+    NativeStub.set_open_reply(runtime, {:error, "Workspace directory does not exist"})
+
+    assert {:error, "Workspace directory does not exist"} =
+             Nif.open_session(runtime, session_context())
+
+    assert :ok = Nif.stop(runtime)
+  end
+
   test "open_session maps unexpected register_notifier reply into contract_failed" do
     assert {:ok, runtime} =
              Nif.start_link(session_context: session_context(), native_module: NativeStub)
@@ -209,14 +308,21 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert {:ok, follow_up} = ControlMessage.new(%{kind: :follow_up, text: "continue"})
     assert :ok = Nif.send_control(runtime, follow_up)
 
-    [first, second] = NativeStub.sent_messages(runtime)
+    assert {:ok, [first, second]} =
+             wait_until(fn ->
+               case NativeStub.sent_messages(runtime) do
+                 [first, second] -> {:ok, [first, second]}
+                 _ -> :retry
+               end
+             end)
+
     assert %{"delivery_mode" => "steer", "message" => "stay focused"} = Jason.decode!(first)
     assert %{"delivery_mode" => "follow_up", "message" => "continue"} = Jason.decode!(second)
 
     assert :ok = Nif.stop(runtime)
   end
 
-  test "submit_turn and send_control normalize unexpected native send_message returns" do
+  test "submit_turn async send failure clears running state for the next turn" do
     assert {:ok, runtime} =
              Nif.start_link(session_context: session_context(), native_module: NativeStub)
 
@@ -224,10 +330,16 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert {:ok, _} = Nif.open_session(runtime, session_context())
 
     NativeStub.set_send_reply(runtime, :weird_send_reply)
-    assert {:error, :contract_failed} = Nif.submit_turn(runtime, turn_envelope("msg_bad_submit"))
+    assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_bad_submit"))
 
-    assert {:ok, steer} = ControlMessage.new(%{kind: :steer, text: "stay focused"})
-    assert {:error, :contract_failed} = Nif.send_control(runtime, steer)
+    assert {:ok, :ready} =
+             wait_until(fn ->
+               case Nif.submit_turn(runtime, turn_envelope("msg_after_bad_submit")) do
+                 :ok -> {:ok, :ready}
+                 {:error, :session_busy} -> :retry
+                 other -> {:ok, other}
+               end
+             end)
 
     assert :ok = Nif.stop(runtime)
   end
@@ -248,6 +360,27 @@ defmodule Prehen.Agents.Transports.NifTest do
 
     assert {:ok, %{"type" => "session.output.completed"}} = Nif.recv_event(runtime, 200)
 
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "background native send does not block recv_event timeouts" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: NativeStub,
+               poll_interval_ms: 10
+             )
+
+    NativeStub.set_open_reply(runtime, {:ok, 50})
+    NativeStub.block_send(runtime, self())
+
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+    assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_async_send"))
+    assert_receive {:native_stub_send_started, ^runtime}, 500
+
+    assert {:error, :timeout} = Nif.recv_event(runtime, 50)
+
+    NativeStub.unblock_send(runtime)
     assert :ok = Nif.stop(runtime)
   end
 
@@ -346,6 +479,20 @@ defmodule Prehen.Agents.Transports.NifTest do
     session_context
   end
 
+  defp session_config do
+    %SessionConfig{
+      profile_name: "coder",
+      provider: "openai",
+      model: "nif_stub",
+      runtime_id: "prehen-agent",
+      transport_id: :nif,
+      prompt_profile: "coder_default",
+      workspace: tmp_path("workspace"),
+      system_prompt: "You are Prehen coder.",
+      session_dir: tmp_path("session_dir")
+    }
+  end
+
   defp tmp_path(suffix) do
     Path.join(System.tmp_dir!(), "prehen_nif_#{suffix}")
   end
@@ -382,6 +529,11 @@ defmodule Prehen.Agents.Transports.NifTest do
       end
     end
 
+    def reset do
+      ensure_table()
+      :ets.delete_all_objects(@table)
+    end
+
     def set_open_reply(runtime, reply) do
       ensure_table()
       :ets.insert(@table, {{runtime, :open_reply}, reply})
@@ -391,6 +543,16 @@ defmodule Prehen.Agents.Transports.NifTest do
       ensure_table()
       runtime = self()
       :ets.insert(@table, {{runtime, :last_open_json}, config_json})
+      session_dir_exists =
+        case Jason.decode(config_json) do
+          {:ok, %{"session_dir" => session_dir}} when is_binary(session_dir) ->
+            File.dir?(session_dir)
+
+          _ ->
+            false
+        end
+
+      :ets.insert(@table, {{runtime, :last_session_dir_exists}, session_dir_exists})
 
       reply =
         case :ets.lookup(@table, {runtime, :open_reply}) do
@@ -422,11 +584,13 @@ defmodule Prehen.Agents.Transports.NifTest do
       end
     end
 
-    def send_message(_host_session, request_json) when is_binary(request_json) do
+    def send_message(host_session, request_json) when is_integer(host_session) and is_binary(request_json) do
       ensure_table()
-      runtime = self()
+      runtime = runtime_for_send(host_session)
       current = sent_messages(runtime)
       :ets.insert(@table, {{runtime, :sent_messages}, current ++ [request_json]})
+
+      maybe_block_send(runtime)
 
       case :ets.lookup(@table, {runtime, :send_reply}) do
         [{{^runtime, :send_reply}, reply}] -> reply
@@ -500,6 +664,16 @@ defmodule Prehen.Agents.Transports.NifTest do
       :ets.insert(@table, {{runtime, :send_reply}, reply})
     end
 
+    def block_send(runtime, notify_pid) when is_pid(notify_pid) do
+      ensure_table()
+      :ets.insert(@table, {{runtime, :block_send}, notify_pid})
+    end
+
+    def unblock_send(runtime) do
+      ensure_table()
+      :ets.insert(@table, {{runtime, :send_continue}, true})
+    end
+
     def drain_batches(runtime) do
       ensure_table()
 
@@ -545,6 +719,15 @@ defmodule Prehen.Agents.Transports.NifTest do
       end
     end
 
+    def last_session_dir_exists?(runtime) do
+      ensure_table()
+
+      case :ets.lookup(@table, {runtime, :last_session_dir_exists}) do
+        [{{^runtime, :last_session_dir_exists}, exists?}] -> exists?
+        _ -> nil
+      end
+    end
+
     def last_close_session(runtime) do
       ensure_table()
 
@@ -553,5 +736,54 @@ defmodule Prehen.Agents.Transports.NifTest do
         _ -> nil
       end
     end
+
+    defp runtime_for_send(host_session) do
+      ensure_table()
+
+      case :ets.lookup(@table, {host_session, :runtime}) do
+        [{{^host_session, :runtime}, runtime}] -> runtime
+        _ -> self()
+      end
+    end
+
+    defp maybe_block_send(runtime) do
+      ensure_table()
+
+      case :ets.lookup(@table, {runtime, :block_send}) do
+        [{{^runtime, :block_send}, notify_pid}] when is_pid(notify_pid) ->
+          send(notify_pid, {:native_stub_send_started, runtime})
+          wait_for_continue(runtime)
+
+        _ ->
+          :ok
+      end
+    end
+
+    defp wait_for_continue(runtime) do
+      case :ets.lookup(@table, {runtime, :send_continue}) do
+        [{{^runtime, :send_continue}, true}] ->
+          :ets.delete(@table, {runtime, :send_continue})
+          :ok
+
+        _ ->
+          Process.sleep(10)
+          wait_for_continue(runtime)
+      end
+    end
   end
+
+  defp wait_until(fun, attempts \\ 20)
+
+  defp wait_until(fun, attempts) when attempts > 0 do
+    case fun.() do
+      :retry ->
+        Process.sleep(10)
+        wait_until(fun, attempts - 1)
+
+      result ->
+        result
+    end
+  end
+
+  defp wait_until(_fun, 0), do: {:error, :timeout}
 end

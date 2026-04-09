@@ -26,9 +26,11 @@ defmodule Prehen.TestSupport.PiAgentFixture do
   def implementation(name \\ "coder", env \\ %{}, opts \\ []) do
     %Implementation{
       name: Keyword.get(opts, :name, "#{name}_impl"),
+      transport: Keyword.get(opts, :transport, :stdio),
       command: Keyword.get(opts, :command, @python),
       args: Keyword.get(opts, :args, [@fake_pi_path]),
       env: normalize_env(env),
+      opts: Keyword.get(opts, :opts, %{}),
       wrapper: Keyword.get(opts, :wrapper, PiCodingAgent)
     }
   end

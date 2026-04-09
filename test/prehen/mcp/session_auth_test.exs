@@ -2,6 +2,7 @@ defmodule Prehen.MCP.SessionAuthTest do
   use ExUnit.Case, async: false
 
   alias Prehen.MCP.SessionAuth
+  alias Prehen.Tools.Names
 
   setup do
     case Process.whereis(SessionAuth) do
@@ -22,18 +23,11 @@ defmodule Prehen.MCP.SessionAuthTest do
             %{
               session_id: "gw_1",
               profile_id: "coder",
-              capabilities: [
-                "fs.edit",
-                "fs.find",
-                "fs.grep",
-                "fs.ls",
-                "fs.read",
-                "fs.write",
-                "skills.load",
-                "skills.search"
-              ],
+              capabilities: capabilities,
               mount_table: nil
             }} = SessionAuth.lookup(token)
+
+    assert capabilities == Names.all()
 
     assert :ok = SessionAuth.invalidate(token)
     assert {:error, :not_found} = SessionAuth.lookup(token)

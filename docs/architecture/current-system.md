@@ -151,13 +151,13 @@ The system remains single-node and in-memory. There is no durable recovery layer
 
 - indexes global skills from `~/.prehen/skills/`
 - indexes private skills from `~/.prehen/profiles/<profile_id>/skills/`
-- exposes `skills.search`
-- exposes `skills.load`
+- exposes `skills_search`
+- exposes `skills_load`
 - keeps skill visibility scoped to the selected profile
 
 ### 2.13 `Prehen.MCP.Tools.FS`
 
-- exposes `fs.read`, `fs.write`, `fs.edit`, `fs.grep`, `fs.find`, and `fs.ls`
+- exposes `fs_read`, `fs_write`, `fs_edit`, `fs_grep`, `fs_find`, and `fs_ls`
 - routes filesystem work through the session-scoped VFS mount table
 - records `mcp.fs.tool` audit events into the gateway trace
 - keeps HTTP MCP responses in stable error categories such as `not_found` and `read_only_mount`
