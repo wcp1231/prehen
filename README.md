@@ -214,10 +214,6 @@ The runtime also receives the Prehen environment it needs to talk back to the Ga
 
 Prehen also probes whether the installed `pi` exposes a recognized MCP ingestion contract. Deterministic wrapper tests use a fake `pi` fixture; a real `pi` contract smoke remains opt-in:
 
-```bash
-PREHEN_REAL_PI_MCP_CONTRACT=1 mix test --no-start test/prehen/integration/pi_mcp_contract_smoke_test.exs
-```
-
 ## Runtime Protocol
 
 The stable long-term target for this launch surface is the V1 runtime contract spec. Start with:
