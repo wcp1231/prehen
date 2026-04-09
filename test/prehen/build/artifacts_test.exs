@@ -10,6 +10,7 @@ defmodule Prehen.Build.ArtifactsTest do
     assert File.read!(Path.join(Artifacts.repo_root(), "frontend/vite.config.ts")) =~
              ~s(outDir: "../priv/static/app")
     assert Artifacts.native_dir() =~ "/priv/native"
+    assert Artifacts.native_agent_target_path() =~ "/priv/native/prehen-agent#{nif_suffix()}"
     assert Artifacts.native_vfs_target_path() =~ "/priv/native/prehen-vfs#{executable_suffix()}"
   end
 
@@ -17,6 +18,13 @@ defmodule Prehen.Build.ArtifactsTest do
     case :os.type() do
       {:win32, _} -> ".exe"
       _ -> ""
+    end
+  end
+
+  defp nif_suffix do
+    case :os.type() do
+      {:win32, _} -> ".dll"
+      _ -> ".so"
     end
   end
 end

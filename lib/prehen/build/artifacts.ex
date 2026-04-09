@@ -9,7 +9,16 @@ defmodule Prehen.Build.Artifacts do
 
   def native_dir, do: Path.join(repo_root(), "priv/native")
 
+  def native_agent_target_path, do: Path.join(native_dir(), "prehen-agent#{nif_target_suffix()}")
+
   def native_vfs_target_path, do: Path.join(native_dir(), "prehen-vfs#{executable_suffix()}")
+
+  defp nif_target_suffix do
+    case :os.type() do
+      {:win32, _} -> ".dll"
+      _ -> ".so"
+    end
+  end
 
   defp executable_suffix do
     case :os.type() do

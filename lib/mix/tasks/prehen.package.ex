@@ -1,11 +1,11 @@
 defmodule Mix.Tasks.Prehen.Package do
   use Mix.Task
 
-  @shortdoc "Build frontend and VFS artifacts for packaging"
+  @shortdoc "Build frontend, agent, and VFS artifacts for packaging"
 
   @moduledoc """
-  Orchestrates the local packaging flow by building packaged frontend and VFS
-  artifacts before a separate `mix release` step.
+  Orchestrates the local packaging flow by building packaged frontend, agent,
+  and VFS artifacts before a separate `mix release` step.
   """
 
   @impl Mix.Task
@@ -29,6 +29,9 @@ defmodule Mix.Tasks.Prehen.Package do
     :ok =
       run_task.("prehen.build_frontend", maybe_skip_frontend_arg(parsed[:skip_frontend_build]))
 
+    :ok = reenable_task.("prehen.build_agent")
+    :ok = run_task.("prehen.build_agent", build_agent_args(parsed[:skip_vfs_build]))
+
     :ok = reenable_task.("prehen.build_vfs")
     :ok = run_task.("prehen.build_vfs", maybe_skip_arg(parsed[:skip_vfs_build]))
     :ok
@@ -39,4 +42,7 @@ defmodule Mix.Tasks.Prehen.Package do
 
   defp maybe_skip_arg(true), do: ["--skip-build"]
   defp maybe_skip_arg(_), do: []
+
+  defp build_agent_args(true), do: ["--skip-build", "--release"]
+  defp build_agent_args(_), do: ["--release"]
 end

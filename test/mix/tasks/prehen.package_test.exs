@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Prehen.PackageTest do
   use ExUnit.Case, async: false
 
-  test "runs frontend build and vfs build in order" do
+  test "runs frontend, agent, and vfs build tasks in order" do
     parent = self()
 
     assert :ok =
@@ -18,6 +18,8 @@ defmodule Mix.Tasks.Prehen.PackageTest do
 
     assert_receive {:reenable_task, "prehen.build_frontend"}
     assert_receive {:run_task, "prehen.build_frontend", []}
+    assert_receive {:reenable_task, "prehen.build_agent"}
+    assert_receive {:run_task, "prehen.build_agent", ["--release"]}
     assert_receive {:reenable_task, "prehen.build_vfs"}
     assert_receive {:run_task, "prehen.build_vfs", []}
     refute_received {:run_task, "release", _}
@@ -40,6 +42,8 @@ defmodule Mix.Tasks.Prehen.PackageTest do
 
     assert_receive {:reenable_task, "prehen.build_frontend"}
     assert_receive {:run_task, "prehen.build_frontend", ["--skip-command"]}
+    assert_receive {:reenable_task, "prehen.build_agent"}
+    assert_receive {:run_task, "prehen.build_agent", ["--skip-build", "--release"]}
     assert_receive {:reenable_task, "prehen.build_vfs"}
     assert_receive {:run_task, "prehen.build_vfs", ["--skip-build"]}
     refute_received {:run_task, "release", _}
