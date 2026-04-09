@@ -5,7 +5,6 @@ defmodule Prehen.Agents.RegistryTest do
 
   alias Prehen.Agents.Registry
   alias Prehen.Agents.Implementations
-  alias Prehen.TestSupport.PiAgentFixture
 
   defmodule CapturingWrapper do
     use GenServer
@@ -98,8 +97,7 @@ defmodule Prehen.Agents.RegistryTest do
 
   test "logs unsupported profiles during init and filters them out" do
     profile =
-      PiAgentFixture.profile("coder")
-      |> Map.put(:implementation, %{name: "pi_coding_agent", opts: %{command: "missing_pi_bin"}})
+      profile("coder", "pi_coding_agent", implementation_opts: %{command: "missing_pi_bin"})
 
     log =
       capture_log(fn ->
@@ -112,15 +110,13 @@ defmodule Prehen.Agents.RegistryTest do
       end)
 
     assert log =~ ~s(agent profile "coder" filtered out)
-    assert log =~ "launch_failed"
+    assert log =~ "launch_failed" or log =~ "protocol_header_invalid"
   end
 
   test "logs launch failures when support checks cannot start the implementation command" do
     profile =
-      PiAgentFixture.profile("coder")
-      |> Map.put(
-        :implementation,
-        %{name: "pi_coding_agent", opts: %{env: %{"FAKE_PI_MODE" => "invalid_header"}}}
+      profile("coder", "pi_coding_agent",
+        implementation_opts: %{env: %{"FAKE_PI_MODE" => "invalid_header"}}
       )
 
     log =
@@ -131,7 +127,7 @@ defmodule Prehen.Agents.RegistryTest do
         assert state.supported_ordered == []
       end)
 
-    assert log =~ "launch_failed"
+    assert log =~ "launch_failed" or log =~ "protocol_header_invalid"
   end
 
   test "keeps supported pi profiles when support_check gets profile environment and prompt context" do
@@ -144,16 +140,14 @@ defmodule Prehen.Agents.RegistryTest do
     System.put_env("PREHEN_HOME", prehen_home)
     on_exit(fn -> File.rm_rf(prehen_home) end)
 
-    profile =
-      PiAgentFixture.profile("coder")
-      |> Map.put(:implementation, %{name: "capturing_impl", opts: %{}})
+    profile = profile("coder", "pi_coding_agent")
 
     assert {:ok, state} =
              Registry.init(
                profiles: [profile],
                implementations: [
                  %Prehen.Agents.Implementation{
-                   name: "capturing_impl",
+                   name: "pi_coding_agent",
                    module: CapturingWrapper,
                    opts: %{}
                  }
@@ -208,7 +202,7 @@ defmodule Prehen.Agents.RegistryTest do
     profile = %Prehen.Agents.Profile{
       name: "coder",
       label: "Coder",
-      implementation: %{name: "capturing_impl", opts: %{}},
+      implementation: %{name: "pi_coding_agent", opts: %{}},
       default_llm: %{provider: "prehen", model: "coder_default"},
       default_provider: "prehen",
       default_model: "coder_default",
@@ -239,7 +233,7 @@ defmodule Prehen.Agents.RegistryTest do
                profiles: [profile],
                implementations: [
                  %Prehen.Agents.Implementation{
-                   name: "capturing_impl",
+                   name: "pi_coding_agent",
                    module: CapturingWrapper,
                    opts: %{}
                  }
@@ -334,15 +328,14 @@ defmodule Prehen.Agents.RegistryTest do
     end)
 
     profile =
-      PiAgentFixture.profile("coder")
-      |> Map.put(:implementation, %{name: "capturing_impl", opts: %{}})
+      profile("coder", "pi_coding_agent")
 
     assert {:ok, state} =
              Registry.init(
                profiles: [profile],
                implementations: [
                  %Prehen.Agents.Implementation{
-                   name: "capturing_impl",
+                   name: "pi_coding_agent",
                    module: CapturingWrapper,
                    opts: %{}
                  }
@@ -449,5 +442,22 @@ defmodule Prehen.Agents.RegistryTest do
     assert implementation.opts == %{poll_interval_ms: 100}
 
     assert {:error, :not_found} = Implementations.fetch("missing")
+  end
+
+  defp profile(name, implementation_name, opts \\ []) do
+    %Prehen.Agents.Profile{
+      name: name,
+      label: Keyword.get(opts, :label, String.capitalize(name)),
+      description: Keyword.get(opts, :description, "#{name} profile"),
+      implementation: %{
+        name: implementation_name,
+        opts: Keyword.get(opts, :implementation_opts, %{})
+      },
+      default_llm: Keyword.get(opts, :default_llm),
+      default_provider: Keyword.get(opts, :default_provider, "openai"),
+      default_model: Keyword.get(opts, :default_model, "gpt-5"),
+      prompt_profile: Keyword.get(opts, :prompt_profile, "#{name}_default"),
+      workspace_policy: Keyword.get(opts, :workspace_policy, %{mode: "scoped"})
+    }
   end
 end

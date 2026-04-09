@@ -16,7 +16,10 @@ defmodule Prehen.Client.Surface do
 
   alias Prehen.Agent.EventBridge
   alias Prehen.Agents.Implementation
+  alias Prehen.Agents.Implementations
   alias Prehen.Agents.Profile
+  alias Prehen.Agents.Profile.ImplementationRef
+  alias Prehen.Agents.Registry, as: AgentsRegistry
   alias Prehen.Agents.SessionConfig
   alias Prehen.Config
   alias Prehen.Gateway.Router
@@ -296,12 +299,12 @@ defmodule Prehen.Client.Surface do
     with :ok <- reject_workspace_override(opts),
          {:ok, profile_environment} <-
            ProfileEnvironment.load(profile, prehen_home: Keyword.get(opts, :prehen_home)),
-         {:ok, implementation} <- implementation_from_profile(profile),
+         {:ok, implementation_ref} <- implementation_ref(profile),
+         {:ok, implementation} <- implementation_from_ref(implementation_ref),
          {:ok, %SessionConfig{} = base_session_config} <-
            Config.resolve_session_config(
              %{
-               agent_profiles: [profile],
-               agent_implementations: [implementation],
+               agent_profiles: [profile_for_config_resolution(profile, implementation_ref)],
                llm_catalog: llm_catalog,
                llm_catalog_status:
                  normalize_llm_catalog_status(Map.get(config, :llm_catalog_status), llm_catalog)
@@ -324,6 +327,8 @@ defmodule Prehen.Client.Surface do
        %SessionConfig{
          base_session_config
          | workspace_policy: profile.workspace_policy,
+           implementation: runtime_implementation_payload(implementation),
+           runtime_id: implementation.name,
            mount_table: mount_table,
            cwd: mount_table.cwd,
            home: mount_table.home,
@@ -365,11 +370,6 @@ defmodule Prehen.Client.Surface do
         default_model: override.default_model || live_profile.default_model,
         prompt_profile: override.prompt_profile || live_profile.prompt_profile,
         workspace_policy: override.workspace_policy || live_profile.workspace_policy,
-        command: normalize_override_command(override.command, live_profile.command),
-        args: normalize_override_args(override.command, override.args, live_profile.args),
-        env: normalize_override_env(override.command, override.env, live_profile.env),
-        transport: normalize_override_transport(override, live_profile.transport),
-        wrapper: override.wrapper || live_profile.wrapper,
         metadata: Map.merge(live_profile.metadata || %{}, override.metadata || %{})
     }
   end
@@ -381,69 +381,56 @@ defmodule Prehen.Client.Surface do
     end
   end
 
-  defp implementation_from_profile(%Profile{} = profile) do
-    with {:ok, wrapper} <- normalize_wrapper(profile.wrapper),
-         {:ok, command, args} <- normalize_implementation_command(profile) do
+  defp implementation_ref(%Profile{implementation: implementation}) when is_map(implementation) do
+    ImplementationRef.new(implementation)
+  end
+
+  defp implementation_ref(_profile), do: {:error, :invalid_agent_profile}
+
+  defp implementation_from_ref(%ImplementationRef{name: name, opts: override_opts}) do
+    with {:ok, %Implementation{} = implementation} <- resolve_implementation_module(name) do
       {:ok,
        %Implementation{
-         name: profile.implementation || profile.name,
-         transport: profile.transport || :stdio,
-         command: command,
-         args: args,
-         env: normalize_env(profile.env),
-         opts: %{},
-         wrapper: wrapper
+         implementation
+         | opts: Map.merge(implementation.opts || %{}, override_opts || %{})
        }}
     end
   end
 
-  defp normalize_implementation_command(%Profile{transport: :nif}), do: {:ok, nil, []}
+  defp resolve_implementation_module(name) when is_binary(name) do
+    case AgentsRegistry.fetch_implementation(name) do
+      {:ok, %Implementation{} = implementation} ->
+        {:ok, implementation}
 
-  defp normalize_implementation_command(profile), do: normalize_command(profile)
-
-  defp normalize_command(%Profile{command: [command | args]})
-       when is_binary(command) and command != "" do
-    {:ok, command, Enum.map(args, &to_string/1)}
+      :error ->
+        Implementations.fetch(name)
+    end
   end
 
-  defp normalize_command(%Profile{command: command, args: args})
-       when is_binary(command) and command != "" do
-    {:ok, command, Enum.map(args || [], &to_string/1)}
+  defp resolve_implementation_module(_name), do: {:error, :invalid_agent_profile}
+
+  defp runtime_implementation_payload(%Implementation{} = implementation) do
+    opts = implementation.opts || %{}
+
+    %{
+      name: implementation.name,
+      module: implementation.module,
+      command: Map.get(opts, :command, Map.get(opts, "command")),
+      args: List.wrap(Map.get(opts, :args, Map.get(opts, "args", []))),
+      env: normalize_env(Map.get(opts, :env, Map.get(opts, "env", %{}))),
+      opts: opts
+    }
   end
 
-  defp normalize_command(_profile), do: {:error, :missing_command}
+  defp profile_for_config_resolution(profile, %ImplementationRef{name: name}) do
+    case Implementations.fetch(name) do
+      {:ok, _implementation} ->
+        profile
 
-  defp normalize_wrapper(wrapper) when is_atom(wrapper), do: {:ok, wrapper}
-  defp normalize_wrapper(_wrapper), do: {:error, :missing_wrapper}
-
-  defp normalize_env(env) when is_map(env), do: env
-  defp normalize_env(_env), do: %{}
-
-  defp normalize_override_command(command, _fallback) when is_binary(command), do: command
-
-  defp normalize_override_command([command | _rest] = argv, _fallback) when is_binary(command),
-    do: argv
-
-  defp normalize_override_command(_command, fallback), do: fallback
-
-  defp normalize_override_args(command, args, _fallback)
-       when (is_binary(command) or is_list(command)) and is_list(args),
-       do: args
-
-  defp normalize_override_args(_command, _args, fallback), do: fallback
-
-  defp normalize_override_env(command, env, _fallback)
-       when (is_binary(command) or is_list(command)) and is_map(env),
-       do: env
-
-  defp normalize_override_env(_command, _env, fallback), do: fallback
-
-  defp normalize_override_transport(%Profile{transport: nil}, fallback), do: fallback
-
-  defp normalize_override_transport(%Profile{transport: :stdio, command: nil}, fallback),
-    do: fallback
-
-  defp normalize_override_transport(%Profile{transport: transport}, _fallback), do: transport
+      {:error, :not_found} ->
+        %{profile | implementation: %{name: "pi_coding_agent", opts: %{}}}
+    end
+  end
 
   defp normalize_optional_string(value) when is_binary(value) do
     case String.trim(value) do
@@ -453,6 +440,9 @@ defmodule Prehen.Client.Surface do
   end
 
   defp normalize_optional_string(_value), do: nil
+
+  defp normalize_env(env) when is_map(env), do: env
+  defp normalize_env(_env), do: %{}
 
   defp build_mount_table(%Profile{} = profile, profile_environment, config) when is_map(config) do
     profile_mounts = Profile.mounts(profile)

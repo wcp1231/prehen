@@ -29,9 +29,28 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
              ImplementationRef.new(%{name: "builtin_nif", opts: :bad})
   end
 
-  test "implementation struct keeps canonical fields for catalog resolution" do
-    assert %Implementation{name: "builtin_nif", module: Prehen.Agents.Transports.Nif, opts: %{}} =
-             %Implementation{name: "builtin_nif", module: Prehen.Agents.Transports.Nif, opts: %{}}
+  test "implementation struct exposes only name/module/opts" do
+    keys =
+      %Implementation{name: "builtin_nif"}
+      |> Map.keys()
+      |> Enum.reject(&(&1 == :__struct__))
+      |> Enum.sort()
+
+    assert keys == [:module, :name, :opts]
+  end
+
+  test "profile struct does not include legacy implementation binding fields" do
+    keys =
+      %Profile{name: "coder"}
+      |> Map.keys()
+      |> Enum.reject(&(&1 == :__struct__))
+      |> Enum.sort()
+
+    refute :command in keys
+    refute :wrapper in keys
+    refute :args in keys
+    refute :env in keys
+    refute :transport in keys
   end
 
   test "bind_implementation/2 only writes nested implementation ref" do
@@ -101,6 +120,13 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
     profile = %Profile{name: "coder", implementation: nil}
 
     assert profile == Profile.bind_implementation(profile, %{name: "builtin_nif", opts: :bad})
+  end
+
+  test "bind_implementation/2 keeps profile unchanged for implementation structs with missing name" do
+    profile = %Profile{name: "coder", implementation: nil}
+    invalid_implementation = %Implementation{name: nil, module: Prehen.Agents.Transports.Nif}
+
+    assert profile == Profile.bind_implementation(profile, invalid_implementation)
   end
 
   test "built-in implementation catalog exposes builtin_nif" do

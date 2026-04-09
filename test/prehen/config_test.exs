@@ -1,7 +1,6 @@
 defmodule Prehen.ConfigTest do
   use ExUnit.Case, async: false
 
-  alias Prehen.Agents.Implementation
   alias Prehen.Agents.Profile
   alias Prehen.Agents.Profile.ImplementationRef
   alias Prehen.Agents.SessionConfig
@@ -75,9 +74,12 @@ defmodule Prehen.ConfigTest do
              provider: "openai",
              model: "gpt-5",
              runtime_id: "pi_coding_agent",
-             implementation: %Implementation{
+             implementation: %{
                name: "pi_coding_agent",
                module: Prehen.Agents.Wrappers.PiCodingAgent,
+               command: "/usr/local/bin/pi",
+               args: [],
+               env: %{"PI_TRACE" => "1"},
                opts: %{
                  command: "/usr/local/bin/pi",
                  args: [],

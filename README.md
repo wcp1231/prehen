@@ -5,10 +5,11 @@ Prehen is a local-first Agent Gateway built with Elixir and OTP.
 Current direction:
 
 - users select profiles, not raw runtimes
+- profile runtime selection is a nested implementation ref: `implementation: {name, opts}`
 - each profile lives under `~/.prehen/profiles/<profile_id>`
 - the profile directory is the fixed runtime workspace
 - Prehen owns the runtime launch contract and session routing
-- user runtime config is limited to `command` and `env`
+- user runtime config maps into implementation override opts (for example `command`, `args`, `env`)
 - the Gateway launches agents through `run --stdio-json` with `--model`, `--session-dir`, `--session-id`, `--workspace`, `--system-prompt`, and PREHEN envs
 - higher-level Prehen capabilities are exposed through local HTTP MCP
 
@@ -107,7 +108,7 @@ channels: {}
 mounts: {}
 ```
 
-The current runtime implementation still goes through the Gateway-owned V1 contract, but users work with profiles. Users still choose provider/model defaults through profile config or overrides. User-editable runtime config in `~/.prehen/config.yaml` only covers the runtime `command` and static `env`. Prehen now treats runtime identity as transport-aware: the built-in agent path resolves to the `nif` transport by default, while user-configured `pi` runtimes still resolve through `stdio`. Prehen owns how those choices are translated into the launch contract, including `run --stdio-json`, `--model`, `--session-dir`, `--session-id`, `--workspace`, `--system-prompt`, and the `PREHEN_*` environment variables.
+Prehen resolves runtime modules from the built-in implementation catalog by `implementation.name`, then merges `implementation.opts` overrides from the selected profile. Users still choose provider/model defaults through profile config or overrides. Prehen owns how runtime choices are translated into the launch contract, including `run --stdio-json`, `--model`, `--session-dir`, `--session-id`, `--workspace`, `--system-prompt`, and the `PREHEN_*` environment variables.
 
 Provider credentials are stored locally under `~/.prehen/providers/<auth_ref>/credentials.json`.
 

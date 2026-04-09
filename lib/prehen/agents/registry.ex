@@ -209,7 +209,7 @@ defmodule Prehen.Agents.Registry do
                llm_catalog_status: llm_catalog_status,
                prehen_home: prehen_home
              },
-             implementation: implementation
+             []
            ),
          system_prompt <-
            PromptBuilder.build(
@@ -227,7 +227,6 @@ defmodule Prehen.Agents.Registry do
          | workspace: profile_environment.workspace_dir,
            profile_dir: profile_environment.profile_dir,
            runtime_id: implementation.name,
-           implementation: implementation,
            system_prompt: system_prompt
        }}
     end

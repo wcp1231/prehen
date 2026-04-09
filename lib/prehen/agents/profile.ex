@@ -15,11 +15,6 @@ defmodule Prehen.Agents.Profile do
     :default_model,
     :prompt_profile,
     :workspace_policy,
-    :command,
-    :wrapper,
-    :transport,
-    args: [],
-    env: %{},
     metadata: %{}
   ]
 
@@ -33,16 +28,11 @@ defmodule Prehen.Agents.Profile do
           default_model: String.t() | nil,
           prompt_profile: String.t() | nil,
           workspace_policy: map() | nil,
-          command: String.t() | nil,
-          wrapper: module() | atom() | nil,
-          transport: atom() | nil,
-          args: [String.t()],
-          env: map(),
           metadata: map()
         }
 
   def bind_implementation(%__MODULE__{} = profile, %Implementation{} = implementation) do
-    implementation_name = implementation.name || implementation_name(profile)
+    implementation_name = implementation.name
     implementation_opts = implementation.opts || %{}
     with_implementation_ref(profile, implementation_name, implementation_opts)
   end
@@ -100,9 +90,6 @@ defmodule Prehen.Agents.Profile do
   end
 
   defp normalize_optional_string(_value), do: nil
-
-  defp implementation_name(%__MODULE__{implementation: %ImplementationRef{name: name}}), do: name
-  defp implementation_name(%__MODULE__{name: name}), do: name
 
   defp with_implementation_ref(%__MODULE__{} = profile, name, opts) do
     case ImplementationRef.new(%{name: name, opts: opts}) do

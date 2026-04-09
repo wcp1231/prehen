@@ -57,11 +57,7 @@ defmodule Prehen.Config do
       Map.get(config, :llm_catalog_status, if(llm_catalog, do: :valid, else: :absent))
 
     with {:ok, profile} <- resolve_profile(Map.get(config, :agent_profiles, []), opts),
-         {:ok, implementation} <-
-           resolve_implementation_override(
-             Keyword.get(opts, :implementation),
-             profile.implementation
-           ),
+         {:ok, implementation} <- resolve_implementation(profile.implementation),
          {:ok, llm_defaults} <-
            resolve_llm_defaults(
              profile,
@@ -84,7 +80,7 @@ defmodule Prehen.Config do
          runtime_id: implementation.name,
          prompt_profile: prompt_profile,
          workspace_policy: profile.workspace_policy,
-         implementation: implementation,
+         implementation: runtime_implementation_payload(implementation),
          mount_table: nil,
          cwd: nil,
          home: nil,
@@ -560,17 +556,18 @@ defmodule Prehen.Config do
 
   defp resolve_implementation(_implementation), do: {:error, {:not_found, :implementation}}
 
-  defp resolve_implementation_override(
-         %Implementation{} = implementation,
-         _profile_implementation
-       ),
-       do: {:ok, implementation}
+  defp runtime_implementation_payload(%Implementation{} = implementation) do
+    opts = implementation.opts || %{}
 
-  defp resolve_implementation_override(nil, profile_implementation),
-    do: resolve_implementation(profile_implementation)
-
-  defp resolve_implementation_override(_implementation, _profile_implementation),
-    do: {:error, {:not_found, :implementation}}
+    %{
+      name: implementation.name,
+      module: implementation.module,
+      command: Map.get(opts, :command, Map.get(opts, "command")),
+      args: List.wrap(Map.get(opts, :args, Map.get(opts, "args", []))),
+      env: normalize_env(Map.get(opts, :env, Map.get(opts, "env", %{}))),
+      opts: opts
+    }
+  end
 
   defp resolve_prompt_profile(profile, opts) do
     {:ok, normalize_optional_string(Keyword.get(opts, :prompt_profile)) || profile.prompt_profile}
