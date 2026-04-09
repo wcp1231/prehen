@@ -74,12 +74,38 @@ defmodule Prehen.ConfigTest do
              provider: "openai",
              model: "gpt-5",
              runtime_id: "builtin_agent",
+             session_id: session_id,
              implementation: %{
                name: "builtin_agent",
                module: Prehen.Agents.Transports.Nif,
                opts: %{poll_interval_ms: 250}
              }
            } = Config.resolve_session_config!(config, agent: "coder")
+
+    assert session_id =~ ~r/^sess_[0-9a-f]+$/
+  end
+
+  test "resolve_session_config generates distinct session ids across calls" do
+    config =
+      Config.load(
+        prehen_home: "/tmp/prehen_home",
+        agent_profiles: [
+          %{
+            name: "coder",
+            label: "Coder",
+            implementation: %{name: "builtin_agent", opts: %{}},
+            default_provider: "openai",
+            default_model: "gpt-5",
+            prompt_profile: "coder_default",
+            workspace_policy: %{mode: "scoped"}
+          }
+        ]
+      )
+
+    first = Config.resolve_session_config!(config, agent: "coder")
+    second = Config.resolve_session_config!(config, agent: "coder")
+
+    refute first.session_id == second.session_id
   end
 
   test "resolve_session_config rejects unknown implementation names" do

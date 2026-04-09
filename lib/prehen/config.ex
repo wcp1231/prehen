@@ -62,7 +62,7 @@ defmodule Prehen.Config do
              llm_catalog_status
            ),
          {:ok, prompt_profile} <- resolve_prompt_profile(profile, opts) do
-      session_id = "sess_" <> Integer.to_string(System.unique_integer([:positive]))
+      session_id = gen_session_id()
 
       {:ok, session_dir} =
         RuntimeContract.session_dir(profile.name, prehen_home_root(config, opts))
@@ -138,6 +138,10 @@ defmodule Prehen.Config do
   defp parse_bool(value, _default) when value in ["1", "true", "TRUE", "yes", "YES"], do: true
   defp parse_bool(value, _default) when value in ["0", "false", "FALSE", "no", "NO"], do: false
   defp parse_bool(_value, default), do: default
+
+  defp gen_session_id do
+    "sess_" <> Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
+  end
 
   defp load_user_config(overrides) do
     if Keyword.has_key?(overrides, :user_config) do
