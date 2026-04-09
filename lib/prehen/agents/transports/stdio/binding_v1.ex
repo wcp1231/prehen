@@ -16,7 +16,8 @@ defmodule Prehen.Agents.Transports.Stdio.BindingV1 do
          {:ok, runtime_model} <- RuntimeContract.runtime_model(session_config),
          {:ok, prompt_profile} <-
            fetch_required_string(session_config, :prompt_profile, :capability_failed),
-         {:ok, session_dir} <- fetch_required_string(session_config, :session_dir, :capability_failed),
+         {:ok, session_dir} <-
+           fetch_required_string(session_config, :session_dir, :capability_failed),
          {:ok, session_id} <- RuntimeContract.session_id(session_config),
          {:ok, workspace} <- workspace_root(session_config),
          :ok <- ensure_workspace(workspace),
@@ -24,6 +25,7 @@ defmodule Prehen.Agents.Transports.Stdio.BindingV1 do
          {:ok, command, args, env} <- implementation_command_spec(session_config) do
       {launcher_prefix, _option_args} = split_pi_launcher_prefix(args)
       mcp_launch = mcp_launch(command, launcher_prefix, env, session_config)
+
       runtime_launch_args =
         launcher_prefix ++
           [
@@ -160,12 +162,14 @@ defmodule Prehen.Agents.Transports.Stdio.BindingV1 do
   end
 
   defp implementation_command_spec(%{implementation: %Implementation{} = implementation}) do
-    command = normalize_optional_string(implementation.command)
-    args = normalize_args(implementation.args)
+    opts = implementation.opts || %{}
+    command = normalize_optional_string(Map.get(opts, :command) || Map.get(opts, "command"))
+    args = normalize_args(Map.get(opts, :args) || Map.get(opts, "args"))
+    env = normalize_env(Map.get(opts, :env) || Map.get(opts, "env"))
 
     case command do
-      nil -> {:error, :launch_failed}
-      resolved_command -> {:ok, resolved_command, args, normalize_env(implementation.env)}
+      nil -> {:ok, Config.pi_coding_agent_command(), [], env}
+      resolved_command -> {:ok, resolved_command, args, env}
     end
   end
 

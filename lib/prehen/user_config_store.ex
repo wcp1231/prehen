@@ -5,7 +5,7 @@ defmodule Prehen.UserConfigStore do
   alias Prehen.Providers.CredentialStore
   alias Prehen.UserConfig
 
-  @top_level_order ~w(profiles providers llm_routes channels mounts runtimes)
+  @top_level_order ~w(profiles providers llm_routes channels mounts)
 
   @spec upsert_openai_compatible_provider(String.t(), map()) :: {:ok, map()} | {:error, term()}
   def upsert_openai_compatible_provider(root, attrs) when is_binary(root) and is_map(attrs) do
