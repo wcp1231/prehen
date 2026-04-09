@@ -4,6 +4,7 @@ defmodule Prehen.Agents.RegistryTest do
   import ExUnit.CaptureLog
 
   alias Prehen.Agents.Registry
+  alias Prehen.Agents.Implementations
   alias Prehen.TestSupport.PiAgentFixture
 
   defmodule CapturingWrapper do
@@ -484,6 +485,16 @@ defmodule Prehen.Agents.RegistryTest do
       end)
 
     assert log =~ "invalid_llm_catalog"
+  end
+
+  test "built-in implementation catalog exposes builtin_nif" do
+    assert {:ok, implementation} = Implementations.fetch("builtin_nif")
+
+    assert implementation.name == "builtin_nif"
+    assert implementation.module == Prehen.Agents.Transports.Nif
+    assert implementation.opts == %{poll_interval_ms: 100}
+
+    assert {:error, :not_found} = Implementations.fetch("missing")
   end
 
   defp write_executable_script(contents) do
