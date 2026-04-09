@@ -3,33 +3,28 @@ defmodule Prehen.RuntimeConfigTest do
 
   alias Prehen.RuntimeConfig
 
-  test "accepts command and env for pi runtimes" do
+  test "normalizes nested implementation refs with opts" do
     assert {:ok,
             %{
               name: "pi_coding_agent",
-              command: "/usr/local/bin/pi",
-              env: %{"PI_LOG" => "debug"},
-              transport: :stdio,
-              wrapper: Prehen.Agents.Wrappers.PiCodingAgent
+              opts: %{"command" => "/usr/local/bin/pi", "env" => %{"PI_LOG" => "debug"}}
             }} =
-             RuntimeConfig.build_implementation("pi", %{
-               "command" => "/usr/local/bin/pi",
-               "env" => %{"PI_LOG" => "debug"}
+             RuntimeConfig.normalize_implementation_ref(%{
+               "name" => "pi_coding_agent",
+               "opts" => %{"command" => "/usr/local/bin/pi", "env" => %{"PI_LOG" => "debug"}}
              })
   end
 
-  test "rejects args for pi runtimes" do
-    assert {:error, {:launch_config_invalid, :unsupported_args}} =
-             RuntimeConfig.build_implementation("pi", %{
-               "command" => "/usr/local/bin/pi",
-               "args" => ["--mode", "json"]
-             })
+  test "rejects implementation refs without names" do
+    assert {:error, {:implementation_config_invalid, :missing_name}} =
+             RuntimeConfig.normalize_implementation_ref(%{"opts" => %{}})
   end
 
-  test "rejects missing command for pi runtimes" do
-    assert {:error, {:launch_config_invalid, :missing_command}} =
-             RuntimeConfig.build_implementation("pi", %{
-               "env" => %{"PI_LOG" => "debug"}
+  test "rejects implementation refs with non-map opts" do
+    assert {:error, {:implementation_config_invalid, :invalid_opts}} =
+             RuntimeConfig.normalize_implementation_ref(%{
+               "name" => "pi_coding_agent",
+               "opts" => :bad
              })
   end
 end

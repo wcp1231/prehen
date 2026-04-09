@@ -77,9 +77,6 @@ defmodule Prehen.ConfigTest do
              implementation: %{
                name: "pi_coding_agent",
                module: Prehen.Agents.Wrappers.PiCodingAgent,
-               command: "/usr/local/bin/pi",
-               args: [],
-               env: %{"PI_TRACE" => "1"},
                opts: %{
                  command: "/usr/local/bin/pi",
                  args: [],
@@ -110,7 +107,41 @@ defmodule Prehen.ConfigTest do
     end
   end
 
-  test "bridges user runtime profile into nested implementation ref" do
+  test "bridges user profile implementation ref into agent profiles" do
+    config =
+      Config.load(
+        user_config: %{
+          profiles: [
+            %{
+              id: "coder",
+              label: "Coder",
+              implementation: %{
+                name: "pi_coding_agent",
+                opts: %{command: "/custom/pi", env: %{"PI_TRACE" => "1"}}
+              },
+              default_provider: "github-copilot",
+              default_model: "gpt-5.4-mini",
+              enabled: true
+            }
+          ],
+          providers: %{},
+          channels: %{},
+          mounts: %{}
+        }
+      )
+
+    assert [
+             %Profile{
+               name: "coder",
+               implementation: %ImplementationRef{
+                 name: "pi_coding_agent",
+                 opts: %{command: "/custom/pi", env: %{"PI_TRACE" => "1"}}
+               }
+             }
+           ] = config.agent_profiles
+  end
+
+  test "does not bridge legacy runtime profiles without implementation refs" do
     config =
       Config.load(
         user_config: %{
@@ -126,25 +157,11 @@ defmodule Prehen.ConfigTest do
           ],
           providers: %{},
           channels: %{},
-          mounts: %{},
-          runtimes: %{
-            "pi" => %{
-              "command" => "/custom/pi",
-              "env" => %{"PI_TRACE" => "1"}
-            }
-          }
+          mounts: %{}
         }
       )
 
-    assert [
-             %Profile{
-               name: "coder",
-               implementation: %ImplementationRef{
-                 name: "pi_coding_agent",
-                 opts: %{command: "/custom/pi", args: [], env: %{"PI_TRACE" => "1"}}
-               }
-             }
-           ] = config.agent_profiles
+    assert config.agent_profiles == []
   end
 
   test "drops profiles that do not provide implementation refs" do

@@ -410,15 +410,10 @@ defmodule Prehen.Client.Surface do
   defp resolve_implementation_module(_name), do: {:error, :invalid_agent_profile}
 
   defp runtime_implementation_payload(%Implementation{} = implementation) do
-    opts = implementation.opts || %{}
-
     %{
       name: implementation.name,
       module: implementation.module,
-      command: Map.get(opts, :command, Map.get(opts, "command")),
-      args: List.wrap(Map.get(opts, :args, Map.get(opts, "args", []))),
-      env: normalize_env(Map.get(opts, :env, Map.get(opts, "env", %{}))),
-      opts: opts
+      opts: implementation.opts || %{}
     }
   end
 
@@ -440,9 +435,6 @@ defmodule Prehen.Client.Surface do
   end
 
   defp normalize_optional_string(_value), do: nil
-
-  defp normalize_env(env) when is_map(env), do: env
-  defp normalize_env(_env), do: %{}
 
   defp build_mount_table(%Profile{} = profile, profile_environment, config) when is_map(config) do
     profile_mounts = Profile.mounts(profile)

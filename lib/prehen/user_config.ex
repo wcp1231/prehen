@@ -11,9 +11,7 @@ defmodule Prehen.UserConfig do
       providers: %{},
       llm_routes: %{},
       channels: %{},
-      mounts: %{},
-      runtimes: %{},
-      runtime_errors: %{}
+      mounts: %{}
     }
   end
 
@@ -37,16 +35,12 @@ defmodule Prehen.UserConfig do
 
   @spec normalize(term()) :: map()
   def normalize(data) when is_map(data) do
-    {runtimes, runtime_errors} = normalize_runtimes(fetch_attr(data, :runtimes))
-
     %{
       profiles: normalize_profiles(fetch_attr(data, :profiles)),
       providers: normalize_named_map(fetch_attr(data, :providers)),
       llm_routes: normalize_named_map(fetch_attr(data, :llm_routes)),
       channels: normalize_named_map(fetch_attr(data, :channels)),
-      mounts: normalize_mounts(fetch_attr(data, :mounts)),
-      runtimes: runtimes,
-      runtime_errors: runtime_errors
+      mounts: normalize_mounts(fetch_attr(data, :mounts))
     }
   end
 
@@ -65,7 +59,7 @@ defmodule Prehen.UserConfig do
       id: normalize_optional_string(fetch_attr(profile, :id)),
       label: normalize_optional_string(fetch_attr(profile, :label)),
       description: normalize_optional_string(fetch_attr(profile, :description)),
-      runtime: normalize_optional_string(fetch_attr(profile, :runtime)),
+      implementation: normalize_implementation(fetch_attr(profile, :implementation)),
       default_llm: default_llm || legacy_default_llm(profile),
       default_provider: normalize_optional_string(fetch_attr(profile, :default_provider)),
       default_model: normalize_optional_string(fetch_attr(profile, :default_model)),
@@ -79,7 +73,7 @@ defmodule Prehen.UserConfig do
       id: nil,
       label: nil,
       description: nil,
-      runtime: nil,
+      implementation: nil,
       default_llm: nil,
       default_provider: nil,
       default_model: nil,
@@ -104,22 +98,6 @@ defmodule Prehen.UserConfig do
 
   defp normalize_mounts(_values), do: %{}
 
-  defp normalize_runtimes(values) when is_map(values) do
-    Enum.reduce(values, {%{}, %{}}, fn {key, value}, {runtimes, runtime_errors} ->
-      runtime_name = to_string(key)
-
-      case normalize_runtime_entry(value) do
-        {:ok, entry} ->
-          {Map.put(runtimes, runtime_name, entry), runtime_errors}
-
-        {:error, reason} ->
-          {runtimes, Map.put(runtime_errors, runtime_name, reason)}
-      end
-    end)
-  end
-
-  defp normalize_runtimes(_values), do: {%{}, %{}}
-
   defp normalize_mount_list(values) when is_list(values) do
     Enum.map(values, &normalize_mount_entry/1)
   end
@@ -143,14 +121,14 @@ defmodule Prehen.UserConfig do
 
   defp normalize_mount_entry(_value), do: %{}
 
-  defp normalize_runtime_entry(value) when is_map(value) do
-    case RuntimeConfig.normalize_user_runtime("pi", value) do
-      {:ok, command, env} -> {:ok, %{"command" => command, "env" => env}}
-      {:error, reason} -> {:error, reason}
+  defp normalize_implementation(value) when is_map(value) do
+    case RuntimeConfig.normalize_implementation_ref(value) do
+      {:ok, implementation} -> implementation
+      {:error, _reason} -> nil
     end
   end
 
-  defp normalize_runtime_entry(_value), do: {:error, {:launch_config_invalid, :invalid_runtime}}
+  defp normalize_implementation(_value), do: nil
 
   defp stringify_keys(value) when is_map(value) do
     Map.new(value, fn {key, nested_value} ->

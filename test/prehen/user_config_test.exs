@@ -17,7 +17,7 @@ defmodule Prehen.UserConfigTest do
     :ok
   end
 
-  test "loads profiles providers llm_routes and channels from config.yaml" do
+  test "loads profiles with nested implementation refs from config.yaml" do
     root =
       Path.join(System.tmp_dir!(), "prehen_user_config_#{System.unique_integer([:positive])}")
 
@@ -28,7 +28,12 @@ defmodule Prehen.UserConfigTest do
       - id: coder
         label: Coder
         description: Writes and reviews code
-        runtime: pi
+        implementation:
+          name: pi_coding_agent
+          opts:
+            command: pi
+            env:
+              PI_LOG: debug
         default_llm:
           provider: prehen
           model: coder_default
@@ -51,12 +56,6 @@ defmodule Prehen.UserConfigTest do
     channels:
       web:
         enabled: true
-    runtimes:
-      pi:
-        command: pi
-        args:
-          - --mode
-          - json
     """)
 
     assert {:ok, config} = UserConfig.load(root: root)
@@ -67,7 +66,10 @@ defmodule Prehen.UserConfigTest do
                  id: "coder",
                  label: "Coder",
                  description: "Writes and reviews code",
-                 runtime: "pi",
+                 implementation: %{
+                   name: "pi_coding_agent",
+                   opts: %{"command" => "pi", "env" => %{"PI_LOG" => "debug"}}
+                 },
                  default_llm: %{"provider" => "prehen", "model" => "coder_default"},
                  default_provider: "github-copilot",
                  default_model: "gpt-5.4-mini",
@@ -91,11 +93,7 @@ defmodule Prehen.UserConfigTest do
                }
              },
              channels: %{"web" => %{"enabled" => true}},
-             mounts: %{},
-             runtimes: %{},
-             runtime_errors: %{
-               "pi" => {:launch_config_invalid, :unsupported_args}
-             }
+             mounts: %{}
            }
   end
 
@@ -113,7 +111,9 @@ defmodule Prehen.UserConfigTest do
     profiles:
       - id: reviewer
         label: Reviewer
-        runtime: pi
+        implementation:
+          name: builtin_nif
+          opts: {}
         default_provider: github-copilot
         default_model: gpt-5.4-mini
         enabled: false
@@ -127,7 +127,7 @@ defmodule Prehen.UserConfigTest do
                  id: "reviewer",
                  label: "Reviewer",
                  description: nil,
-                 runtime: "pi",
+                 implementation: %{name: "builtin_nif", opts: %{}},
                  default_llm: %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"},
                  default_provider: "github-copilot",
                  default_model: "gpt-5.4-mini",
@@ -138,9 +138,7 @@ defmodule Prehen.UserConfigTest do
              mounts: %{},
              providers: %{},
              llm_routes: %{},
-             channels: %{},
-             runtimes: %{},
-             runtime_errors: %{}
+             channels: %{}
            }
   end
 
@@ -156,7 +154,7 @@ defmodule Prehen.UserConfigTest do
     assert {:error, _reason} = UserConfig.load(root: root)
   end
 
-  test "rejects runtime args from config.yaml without normalizing them away" do
+  test "does not accept legacy runtime and runtimes fields as implementation bridges" do
     root =
       Path.join(
         System.tmp_dir!(),
@@ -166,6 +164,13 @@ defmodule Prehen.UserConfigTest do
     File.mkdir_p!(root)
 
     File.write!(Path.join(root, "config.yaml"), """
+    profiles:
+      - id: coder
+        label: Coder
+        runtime: pi
+        default_provider: openai
+        default_model: gpt-5
+        enabled: true
     runtimes:
       pi:
         command: pi
@@ -176,10 +181,8 @@ defmodule Prehen.UserConfigTest do
 
     assert {:ok, config} = UserConfig.load(root: root)
 
-    assert config.runtimes == %{}
-
-    assert config.runtime_errors == %{
-             "pi" => {:launch_config_invalid, :unsupported_args}
-           }
+    assert [%{id: "coder", implementation: nil}] = config.profiles
+    refute Map.has_key?(config, :runtimes)
+    refute Map.has_key?(config, :runtime_errors)
   end
 end
