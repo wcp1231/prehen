@@ -15,11 +15,6 @@ defmodule Prehen.Agents.Profile do
     :default_model,
     :prompt_profile,
     :workspace_policy,
-    :command,
-    :wrapper,
-    args: [],
-    env: %{},
-    transport: :stdio,
     metadata: %{}
   ]
 
@@ -33,48 +28,27 @@ defmodule Prehen.Agents.Profile do
           default_model: String.t() | nil,
           prompt_profile: String.t() | nil,
           workspace_policy: map() | nil,
-          command: String.t() | [String.t()] | nil,
-          wrapper: atom() | nil,
-          args: [String.t()],
-          env: map(),
-          transport: atom(),
           metadata: map()
         }
 
   def bind_implementation(%__MODULE__{} = profile, %Implementation{} = implementation) do
-    implementation_name = implementation.name || profile.implementation || profile.name
-
-    profile
-    |> with_implementation_ref(implementation_name, implementation.opts || %{})
-    |> then(fn profile_with_ref ->
-      profile
-      |> Map.merge(profile_with_ref)
-      |> Map.put(:command, implementation.command)
-      |> Map.put(:args, implementation.args)
-      |> Map.put(:env, implementation.env)
-      |> Map.put(:transport, implementation.transport || profile.transport)
-      |> Map.put(:wrapper, implementation.wrapper)
-    end)
+    implementation_name = implementation.name || implementation_name(profile)
+    implementation_opts = implementation.opts || %{}
+    with_implementation_ref(profile, implementation_name, implementation_opts)
   end
 
   def bind_implementation(%__MODULE__{} = profile, implementation) when is_map(implementation) do
     implementation_name =
-      Map.get(implementation, :name, Map.get(implementation, "name", profile.implementation))
+      Map.get(
+        implementation,
+        :name,
+        Map.get(implementation, "name", implementation_name(profile))
+      )
 
     implementation_opts =
       Map.get(implementation, :opts, Map.get(implementation, "opts", %{}))
 
-    profile
-    |> with_implementation_ref(implementation_name, implementation_opts)
-    |> then(fn profile_with_ref ->
-      profile
-      |> Map.merge(profile_with_ref)
-      |> Map.put(:command, Map.get(implementation, :command))
-      |> Map.put(:args, Map.get(implementation, :args, []))
-      |> Map.put(:env, Map.get(implementation, :env, %{}))
-      |> Map.put(:transport, Map.get(implementation, :transport, profile.transport))
-      |> Map.put(:wrapper, Map.get(implementation, :wrapper))
-    end)
+    with_implementation_ref(profile, implementation_name, implementation_opts)
   end
 
   def display_name(%__MODULE__{label: label}) when is_binary(label) and label != "",
@@ -121,6 +95,10 @@ defmodule Prehen.Agents.Profile do
   end
 
   defp normalize_optional_string(_value), do: nil
+
+  defp implementation_name(%__MODULE__{implementation: %ImplementationRef{name: name}}), do: name
+  defp implementation_name(%__MODULE__{implementation: name}) when is_binary(name), do: name
+  defp implementation_name(%__MODULE__{name: name}), do: name
 
   defp with_implementation_ref(%__MODULE__{} = profile, name, opts) do
     case ImplementationRef.new(%{name: name, opts: opts}) do
