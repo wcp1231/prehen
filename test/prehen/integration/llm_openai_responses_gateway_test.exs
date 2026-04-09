@@ -170,6 +170,41 @@ defmodule Prehen.Integration.LLMOpenAIResponsesGatewayTest do
     assert body =~ "data: [DONE]"
   end
 
+  test "POST /llm/openai/v1/responses skips malformed empty tool call chunks", %{
+    conn: conn,
+    bypass: bypass
+  } do
+    upstream_body = """
+    event: response.output_item.added
+    data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"","call_id":"","name":"","arguments":""}}
+
+    event: response.completed
+    data: {"type":"response.completed","response":{"status":"completed"}}
+
+    data: [DONE]
+
+    """
+
+    Bypass.expect_once(bypass, "POST", "/responses", fn conn ->
+      conn
+      |> Plug.Conn.put_resp_header("content-type", "text/event-stream")
+      |> Plug.Conn.resp(200, upstream_body)
+    end)
+
+    conn =
+      post(conn, "/llm/openai/v1/responses", %{
+        "model" => "openai/gpt-5",
+        "stream" => true,
+        "input" => "hello"
+      })
+
+    body = response(conn, 200)
+
+    refute body =~ ~s("name":"")
+    refute body =~ ~s("call_id":"")
+    assert body =~ "event: response.completed"
+  end
+
   test "POST /llm/openai/v1/responses accepts responses-native tools and tool_choice", %{
     conn: conn,
     bypass: bypass

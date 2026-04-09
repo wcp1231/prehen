@@ -59,7 +59,14 @@ defmodule Prehen.MCP.Tools.FSTest do
     assert Enum.any?(entries, &(&1["name"] == "README.md" and &1["kind"] == "file"))
     assert Enum.any?(entries, &(&1["name"] == "lib" and &1["kind"] == "dir"))
 
-    assert {:ok, %{"path" => "/workspace/README.md", "content" => content}} =
+    assert {:ok,
+            %{
+              "content" => [%{"type" => "text", "text" => content}],
+              "structuredContent" => %{
+                "path" => "/workspace/README.md",
+                "content" => raw_content
+              }
+            }} =
              ToolDispatch.call(context, %{
                "method" => "tools/call",
                "params" => %{
@@ -69,6 +76,7 @@ defmodule Prehen.MCP.Tools.FSTest do
              })
 
     assert content =~ "# Hello"
+    assert raw_content == content
 
     assert {:ok, %{"paths" => paths}} =
              ToolDispatch.call(context, %{
@@ -91,6 +99,21 @@ defmodule Prehen.MCP.Tools.FSTest do
              })
 
     assert matches == [%{"path" => "/workspace/lib/app.ex", "line" => 1}]
+  end
+
+  test "tools/call normalizes nil arguments to an empty object", %{table: table} do
+    context = %{mount_table: table, capabilities: [Names.fs_ls()]}
+
+    assert {:ok, %{"entries" => entries}} =
+             ToolDispatch.call(context, %{
+               "method" => "tools/call",
+               "params" => %{
+                 "name" => Names.fs_ls(),
+                 "arguments" => nil
+               }
+             })
+
+    assert Enum.any?(entries, &(&1["name"] == "README.md"))
   end
 
   test "fs write and edit calls reach the vfs layer", %{table: table} do

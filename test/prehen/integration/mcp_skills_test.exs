@@ -142,6 +142,32 @@ defmodule Prehen.Integration.MCPSkillsTest do
     assert %{"jsonrpc" => "2.0", "id" => nil, "result" => %{}} = json_response(conn, 200)
   end
 
+  test "POST /mcp/v1 returns non-empty text content when skills_search finds nothing" do
+    assert {:ok, token} = SessionAuth.issue("gw_empty", "coder")
+
+    conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/mcp/v1", %{
+        "jsonrpc" => "2.0",
+        "id" => "search-empty-1",
+        "method" => "tools/call",
+        "params" => %{
+          "name" => Names.skills_search(),
+          "arguments" => %{"query" => "definitely-no-match"}
+        }
+      })
+
+    assert %{
+             "jsonrpc" => "2.0",
+             "id" => "search-empty-1",
+             "result" => %{
+               "skills" => [],
+               "content" => [%{"type" => "text", "text" => "No skills found."}]
+             }
+           } = json_response(conn, 200)
+  end
+
   test "POST /mcp/v1 returns a JSON-RPC unauthorized error without a valid bearer token" do
     conn =
       post(build_conn(), "/mcp/v1", %{
@@ -159,7 +185,8 @@ defmodule Prehen.Integration.MCPSkillsTest do
   end
 
   test "POST /mcp/v1 keeps tools scoped to the session capability set" do
-    assert {:ok, token} = SessionAuth.issue("gw_2", "coder", capabilities: [Names.skills_search()])
+    assert {:ok, token} =
+             SessionAuth.issue("gw_2", "coder", capabilities: [Names.skills_search()])
 
     conn =
       build_conn()
@@ -176,6 +203,7 @@ defmodule Prehen.Integration.MCPSkillsTest do
              "id" => "restricted-list-1",
              "result" => %{"tools" => [%{"name" => name}]}
            } = json_response(conn, 200)
+
     assert name == Names.skills_search()
 
     conn =

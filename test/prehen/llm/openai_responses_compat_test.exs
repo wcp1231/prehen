@@ -45,4 +45,30 @@ defmodule Prehen.LLM.OpenAIResponsesCompatTest do
              ]
            } = Jason.decode!(encoded.body)
   end
+
+  test "normalize_request drops malformed empty function call items" do
+    assert {:ok, normalized} =
+             OpenAIResponsesCompat.normalize_request(%{
+               "model" => "yunwu/gpt-5.4-mini",
+               "input" => [
+                 %{
+                   "type" => "function_call",
+                   "call_id" => "",
+                   "name" => "",
+                   "arguments" => "null"
+                 },
+                 %{
+                   "type" => "function_call_output",
+                   "call_id" => "",
+                   "output" => "ignored"
+                 },
+                 %{
+                   "role" => "user",
+                   "content" => [%{"type" => "input_text", "text" => "hello"}]
+                 }
+               ]
+             })
+
+    assert normalized["messages"] == [%{"role" => "user", "content" => [%{"type" => "text", "text" => "hello"}]}]
+  end
 end
