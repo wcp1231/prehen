@@ -1,11 +1,12 @@
 defmodule Prehen.TestSupport.PiAgentFixture do
+  use GenServer
+
   alias Prehen.Agents.Implementation
   alias Prehen.Agents.Profile
   alias Prehen.Agents.Registry
-  alias Prehen.Agents.Wrappers.PiCodingAgent
+  alias Prehen.Agents.Wrapper
 
-  @python System.find_executable("python3") || "python3"
-  @fake_pi_path Path.expand("fake_pi_json_agent.py", __DIR__)
+  @behaviour Wrapper
 
   def profile(name \\ "coder", opts \\ []) do
     label = Keyword.get(opts, :label, humanize(name))
@@ -29,13 +30,8 @@ defmodule Prehen.TestSupport.PiAgentFixture do
   def implementation(_name \\ "coder", env \\ %{}, opts \\ []) do
     %Implementation{
       name: Keyword.get(opts, :name, "builtin_agent"),
-      module: Keyword.get(opts, :module, Keyword.get(opts, :wrapper, PiCodingAgent)),
-      opts:
-        Keyword.get(opts, :opts, %{
-          command: Keyword.get(opts, :command, @python),
-          args: Keyword.get(opts, :args, [@fake_pi_path]),
-          env: normalize_env(env)
-        })
+      module: Keyword.get(opts, :module, Keyword.get(opts, :wrapper, __MODULE__)),
+      opts: Keyword.get(opts, :opts, %{env: normalize_env(env)})
     }
   end
 
@@ -95,7 +91,7 @@ defmodule Prehen.TestSupport.PiAgentFixture do
     path =
       Path.join(
         System.tmp_dir!(),
-        "prehen_pi_fixture_#{sanitize(label)}_#{System.unique_integer([:positive])}"
+        "prehen_agent_fixture_#{sanitize(label)}_#{System.unique_integer([:positive])}"
       )
 
     File.mkdir_p!(path)
@@ -119,4 +115,93 @@ defmodule Prehen.TestSupport.PiAgentFixture do
     |> to_string()
     |> String.replace(~r/[^a-zA-Z0-9_-]+/, "_")
   end
+
+  @impl Wrapper
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+  @impl Wrapper
+  def open_session(wrapper, attrs), do: GenServer.call(wrapper, {:open_session, attrs})
+
+  @impl Wrapper
+  def send_message(wrapper, attrs), do: GenServer.call(wrapper, {:send_message, attrs})
+
+  @impl Wrapper
+  def send_control(_wrapper, _attrs), do: :ok
+
+  @impl Wrapper
+  def recv_event(wrapper, timeout), do: GenServer.call(wrapper, {:recv_event, timeout}, timeout + 50)
+
+  @impl Wrapper
+  def support_check(_session_config), do: :ok
+
+  @impl Wrapper
+  def stop(wrapper), do: GenServer.stop(wrapper)
+
+  @impl true
+  def init(_opts) do
+    {:ok,
+     %{
+       open?: false,
+       agent_session_id: nil,
+       pending_events: :queue.new()
+     }}
+  end
+
+  @impl true
+  def handle_call({:open_session, _attrs}, _from, %{open?: true} = state) do
+    {:reply, {:error, :session_already_open}, state}
+  end
+
+  def handle_call({:open_session, _attrs}, _from, state) do
+    agent_session_id = "agent_#{System.unique_integer([:positive])}"
+    {:reply, {:ok, %{agent_session_id: agent_session_id}}, %{state | open?: true, agent_session_id: agent_session_id}}
+  end
+
+  def handle_call({:send_message, _attrs}, _from, %{open?: false} = state) do
+    {:reply, {:error, :session_not_open}, state}
+  end
+
+  def handle_call({:send_message, attrs}, _from, state) do
+    message_id = Map.get(attrs, :message_id) || Map.get(attrs, "message_id") || "msg"
+    text = extract_text(Map.get(attrs, :parts) || Map.get(attrs, "parts") || [])
+
+    queue =
+      :queue.in(
+        %{
+          "type" => "session.output.completed",
+          "payload" => %{"message_id" => message_id}
+        },
+        :queue.in(
+          %{
+            "type" => "session.output.delta",
+            "payload" => %{"message_id" => message_id, "text" => "echo:#{text}"}
+          },
+          state.pending_events
+        )
+      )
+
+    {:reply, :ok, %{state | pending_events: queue}}
+  end
+
+  def handle_call({:recv_event, timeout}, _from, state) do
+    case :queue.out(state.pending_events) do
+      {{:value, event}, rest} ->
+        {:reply, {:ok, event}, %{state | pending_events: rest}}
+
+      {:empty, _queue} ->
+        Process.sleep(min(timeout, 10))
+        {:reply, {:error, :timeout}, state}
+    end
+  end
+
+  defp extract_text(parts) when is_list(parts) do
+    parts
+    |> Enum.find_value("", fn part ->
+      part_map = if is_map(part), do: part, else: %{}
+      text = Map.get(part_map, :text) || Map.get(part_map, "text")
+      if is_binary(text), do: text, else: nil
+    end)
+  end
+
+  defp extract_text(_parts), do: ""
 end

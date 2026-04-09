@@ -461,12 +461,8 @@ defmodule Prehen.Gateway.SessionWorkerTest do
   defp implementation(overrides \\ []) do
     base = %{
       name: "builtin_agent",
-      module: Prehen.Agents.Wrappers.PiCodingAgent,
-      opts: %{
-        command: System.find_executable("python3") || "python3",
-        args: [Path.expand("../../support/fake_pi_json_agent.py", __DIR__)],
-        env: %{}
-      }
+      module: Prehen.TestSupport.PiAgentFixture,
+      opts: %{}
     }
 
     Map.merge(base, Enum.into(overrides, %{}))

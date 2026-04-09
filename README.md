@@ -199,28 +199,18 @@ MCP access is session-scoped:
 
 ## Runtime Notes
 
-The Gateway-owned V1 runtime contract keeps the startup surface explicit:
+The supported runtime path resolves `builtin_agent` from the implementation catalog to
+`Prehen.Agents.Transports.Nif`.
 
-```bash
-run --stdio-json \
-  --model <provider/model> \
-  --session-dir <session-dir> \
-  --session-id <session-id> \
-  --workspace <workspace> \
-  --system-prompt <system-prompt>
-```
+Profile `implementation.opts` are merged onto built-in defaults before startup.
 
-The runtime also receives the Prehen environment it needs to talk back to the Gateway, including `PREHEN_API_KEY` and, when available, `PREHEN_BASE_URL`.
-
-Prehen also probes whether the installed `pi` exposes a recognized MCP ingestion contract. Deterministic wrapper tests use a fake `pi` fixture; a real `pi` contract smoke remains opt-in:
+Session startup and runtime events are handled through the Gateway session worker flow and the resolved implementation module.
 
 ## Runtime Protocol
 
 The stable long-term target for this launch surface is the V1 runtime contract spec. Start with:
 
 - `docs/superpowers/specs/2026-04-08-prehen-agent-runtime-contract-v1-design.md`
-- `docs/protocols/pi-json-v1.md`
-- `docs/protocols/pi-json-v1-compatibility.md`
 - `docs/protocols/testing-strategy.md`
 
 This published slice is output-only, so `steer` and `followUp` are not covered by the current docs and tests for the wire contract.
