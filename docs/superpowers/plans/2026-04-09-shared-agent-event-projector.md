@@ -17,7 +17,7 @@ I'm using the writing-plans skill to create the implementation plan.
 **Files:**
 - Create: `test/prehen/agents/runtime/event_projector_test.exs`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```elixir
 defmodule Prehen.Agents.Runtime.EventProjectorTest do
@@ -51,7 +51,7 @@ defmodule Prehen.Agents.Runtime.EventProjectorTest do
 end
 ```
 
-- [ ] **Step 2: Run the tests and witness the failure**
+- [x] **Step 2: Run the tests and witness the failure**
 
 Command: `mix test test/prehen/agents/runtime/event_projector_test.exs`
 
@@ -62,7 +62,7 @@ Expected: FAIL because `Prehen.Agents.Runtime.EventProjector` is not defined yet
 **Files:**
 - Create: `lib/prehen/agents/runtime/event_projector.ex`
 
-- [ ] **Step 1: Implement the projector**
+- [x] **Step 1: Implement the projector**
 
 ```elixir
 defmodule Prehen.Agents.Runtime.EventProjector do
@@ -116,7 +116,7 @@ defmodule Prehen.Agents.Runtime.EventProjector do
 end
 ```
 
-- [ ] **Step 2: Verify the projector tests pass**
+- [x] **Step 2: Verify the projector tests pass**
 
 Command: `mix test test/prehen/agents/runtime/event_projector_test.exs`
 
@@ -128,7 +128,7 @@ Expected: PASS once the module exists.
 - Modify: `lib/prehen/agents/transports/stdio.ex`
 - Modify: `test/prehen/agents/transports/stdio_test.exs`
 
-- [ ] **Step 1: Replace the inline host event handling with the shared projector helper**
+- [x] **Step 1: Replace the inline host event handling with the shared projector helper**
 
 The stdio transport already receives raw agent events from the JSON parser (`PiJsonV1`). Introduce an alias for the new projector and a helper that projects every raw event before enqueuing its session semantics.
 
@@ -142,7 +142,7 @@ end
 
 Call `project_host_event/2` from the host/stdout event handling pipeline so that `enqueue_events/2` always receives canonical `session.output.*` payloads. Update `test/prehen/agents/transports/stdio_test.exs` only as needed to keep asserting the same session trace (the behavior should not regress).
 
-- [ ] **Step 2: Re-run the projector and stdio tests**
+- [x] **Step 2: Re-run the projector and stdio tests**
 
 Command: `mix test test/prehen/agents/runtime/event_projector_test.exs test/prehen/agents/transports/stdio_test.exs`
 
@@ -150,7 +150,7 @@ Expected: PASS with stdio behavior unchanged.
 
 ### Task 4: Commit
 
-- [ ] **Step 1: Stage and commit the changes**
+- [x] **Step 1: Stage and commit the changes**
 
 Command:
 ```bash

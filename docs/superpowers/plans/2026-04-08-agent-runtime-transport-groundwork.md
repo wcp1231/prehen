@@ -129,7 +129,7 @@ It does not include:
 - Modify: `lib/prehen/agents/session_config.ex`
 - Modify: `lib/prehen/agents/runtime_contract.ex`
 
-- [ ] **Step 1: Write the failing shared-runtime tests**
+- [x] **Step 1: Write the failing shared-runtime tests**
 
 ```elixir
 # test/prehen/agents/runtime/session_context_test.exs
@@ -205,7 +205,7 @@ defmodule Prehen.Agents.Runtime.ControlMessageTest do
 end
 ```
 
-- [ ] **Step 2: Run the new unit tests and verify they fail**
+- [x] **Step 2: Run the new unit tests and verify they fail**
 
 Run:
 
@@ -223,7 +223,7 @@ Expected:
 - `Prehen.Agents.Runtime.TurnEnvelope` is undefined
 - `Prehen.Agents.Runtime.ControlMessage` is undefined
 
-- [ ] **Step 3: Add the shared runtime behaviour and structs**
+- [x] **Step 3: Add the shared runtime behaviour and structs**
 
 ```elixir
 # lib/prehen/agents/runtime.ex
@@ -337,7 +337,7 @@ defmodule Prehen.Agents.Runtime.TurnEnvelope do
 end
 ```
 
-- [ ] **Step 4: Re-run the shared-runtime unit tests**
+- [x] **Step 4: Re-run the shared-runtime unit tests**
 
 Run:
 
@@ -352,7 +352,7 @@ Expected:
 
 - `PASS`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add \
@@ -382,7 +382,7 @@ git commit -m "refactor: introduce transport-neutral agent runtime contract"
 - Modify: `test/prehen/agents/wrappers/pi_launch_contract_test.exs`
 - Modify: `test/prehen/agents/wrappers/pi_support_probe_test.exs`
 
-- [ ] **Step 1: Write failing `stdio` transport tests**
+- [x] **Step 1: Write failing `stdio` transport tests**
 
 ```elixir
 # test/prehen/agents/transports/stdio_test.exs
@@ -416,7 +416,7 @@ defmodule Prehen.Agents.Transports.StdioTest do
 end
 ```
 
-- [ ] **Step 2: Run the `stdio` transport tests and verify they fail**
+- [x] **Step 2: Run the `stdio` transport tests and verify they fail**
 
 Run:
 
@@ -434,7 +434,7 @@ Expected:
 - `Prehen.Agents.Transports.Stdio` is undefined
 - launch-contract tests still point at wrapper-owned orchestration
 
-- [ ] **Step 3: Extract the `stdio` adapter and binding**
+- [x] **Step 3: Extract the `stdio` adapter and binding**
 
 ```elixir
 # lib/prehen/agents/transports/stdio.ex
@@ -508,7 +508,7 @@ defmodule Prehen.Agents.Wrappers.PiCodingAgent do
 end
 ```
 
-- [ ] **Step 4: Re-run the `stdio` transport and wrapper tests**
+- [x] **Step 4: Re-run the `stdio` transport and wrapper tests**
 
 Run:
 
@@ -528,7 +528,7 @@ Expected:
 - no behavior change in `pi-json-v1` parsing
 - transport-specific assertions now pass through `Stdio`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add \
@@ -556,7 +556,7 @@ git commit -m "refactor: move pi runtime behind stdio transport"
 - Modify: `mix.exs`
 - Modify: `native/agent/Cargo.toml`
 
-- [ ] **Step 1: Write failing NIF adapter tests**
+- [x] **Step 1: Write failing NIF adapter tests**
 
 ```elixir
 # test/prehen/agents/transports/nif_test.exs
@@ -610,7 +610,7 @@ defmodule Prehen.Agents.Transports.NifTest do
 end
 ```
 
-- [ ] **Step 2: Run the NIF tests and verify they fail**
+- [x] **Step 2: Run the NIF tests and verify they fail**
 
 Run:
 
@@ -624,7 +624,7 @@ Expected:
 - `Prehen.Agents.Transports.Nif` is undefined
 - no Rustler dependency is present yet
 
-- [ ] **Step 3: Add Rustler and the native adapter scaffold**
+- [x] **Step 3: Add Rustler and the native adapter scaffold**
 
 ```elixir
 # mix.exs
@@ -696,7 +696,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
 
-- [ ] **Step 4: Re-run the NIF tests**
+- [x] **Step 4: Re-run the NIF tests**
 
 Run:
 
@@ -709,7 +709,7 @@ Expected:
 - `PASS`
 - tests either use the stub adapter path or receive structured `:transport_unavailable` diagnostics when the native library is not yet built
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add \
@@ -735,7 +735,7 @@ git commit -m "feat: scaffold nif-backed agent transport"
 - Create: `test/prehen/agents/runtime_contract_shared_test.exs`
 - Modify: `test/prehen/agents/registry_test.exs`
 
-- [ ] **Step 1: Write failing transport-selection tests**
+- [x] **Step 1: Write failing transport-selection tests**
 
 ```elixir
 # test/prehen/agents/registry_test.exs
@@ -780,7 +780,7 @@ defmodule Prehen.Agents.RuntimeContractSharedTest do
 end
 ```
 
-- [ ] **Step 2: Run the registry and shared-contract tests and verify they fail**
+- [x] **Step 2: Run the registry and shared-contract tests and verify they fail**
 
 Run:
 
@@ -794,7 +794,7 @@ Expected:
 - `Implementation` does not carry `transport`
 - registry still assumes process-style launch metadata
 
-- [ ] **Step 3: Extend implementation metadata and adapter resolution**
+- [x] **Step 3: Extend implementation metadata and adapter resolution**
 
 ```elixir
 # lib/prehen/agents/implementation.ex
@@ -857,7 +857,7 @@ runtimes:
 ```
 ```
 
-- [ ] **Step 4: Re-run runtime selection and registry tests**
+- [x] **Step 4: Re-run runtime selection and registry tests**
 
 Run:
 
@@ -874,7 +874,7 @@ Expected:
 - built-in profiles can target `:nif`
 - external `pi` still resolves through `:stdio`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add \
@@ -897,7 +897,7 @@ git commit -m "refactor: select agent runtimes by transport"
 - Modify: `test/prehen/agents/wrappers/pi_coding_agent_test.exs`
 - Modify: `test/prehen_web/channels/session_channel_test.exs`
 
-- [ ] **Step 1: Write the failing end-to-end transport parity assertions**
+- [x] **Step 1: Write the failing end-to-end transport parity assertions**
 
 ```elixir
 # test/prehen_web/channels/session_channel_test.exs
@@ -910,7 +910,7 @@ test "live session events remain transport-neutral for stdio and nif runtimes" d
 end
 ```
 
-- [ ] **Step 2: Run the focused integration and channel tests and verify they fail**
+- [x] **Step 2: Run the focused integration and channel tests and verify they fail**
 
 Run:
 
@@ -926,7 +926,7 @@ Expected:
 - `FAIL`
 - shared transport-neutral helpers are not wired through all runtime paths yet
 
-- [ ] **Step 3: Align docs and transport-neutral event verification**
+- [x] **Step 3: Align docs and transport-neutral event verification**
 
 ```markdown
 # docs/superpowers/specs/2026-04-08-prehen-agent-runtime-contract-v1-design.md
@@ -946,7 +946,7 @@ This document is scoped to process-backed `stdio` runtimes.
 It does not define the `nif` transport boundary.
 ```
 
-- [ ] **Step 4: Run the final targeted regression suite**
+- [x] **Step 4: Run the final targeted regression suite**
 
 Run:
 
@@ -975,7 +975,7 @@ Expected:
 - no regression in `pi-json-v1` compatibility
 - identical canonical event surface across `stdio` and `nif`
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add \
@@ -1010,4 +1010,3 @@ No major spec gaps remain for the groundwork slice.
 - shared runtime structs use `SessionContext`, `TurnEnvelope`, and `ControlMessage` consistently across tasks
 - transport names remain `:stdio` and `:nif`
 - the built-in runtime id example remains `builtin_nif`
-

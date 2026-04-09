@@ -47,7 +47,7 @@
 - Modify: `test/prehen/agents/transports/nif_test.exs`
 - Modify: `test/prehen/agents/runtime_contract_shared_test.exs`
 
-- [ ] **Step 1: Write the failing Elixir tests for `abort_turn/1`**
+- [x] **Step 1: Write the failing Elixir tests for `abort_turn/1`**
 
 ```elixir
 # test/prehen/agents/transports/nif_test.exs
@@ -67,13 +67,13 @@ test "runtime modules expose abort_turn as a transport-neutral interrupt operati
 end
 ```
 
-- [ ] **Step 2: Run the focused tests and verify they fail**
+- [x] **Step 2: Run the focused tests and verify they fail**
 
 Run: `mix test test/prehen/agents/transports/nif_test.exs test/prehen/agents/runtime_contract_shared_test.exs`
 
 Expected: FAIL because `abort_turn/1` is not defined on the runtime behavior or NIF transport yet.
 
-- [ ] **Step 3: Add the runtime callback and NIF transport stub implementation**
+- [x] **Step 3: Add the runtime callback and NIF transport stub implementation**
 
 ```elixir
 # lib/prehen/agents/runtime.ex
@@ -92,20 +92,20 @@ def handle_call(:abort_turn, _from, state) do
 end
 ```
 
-- [ ] **Step 4: Make the stub path explicitly return transport_unavailable while unloaded**
+- [x] **Step 4: Make the stub path explicitly return transport_unavailable while unloaded**
 
 ```elixir
 # lib/prehen/agents/transports/nif/native.ex
 def abort(_host_session), do: @transport_unavailable
 ```
 
-- [ ] **Step 5: Re-run the focused tests**
+- [x] **Step 5: Re-run the focused tests**
 
 Run: `mix test test/prehen/agents/transports/nif_test.exs test/prehen/agents/runtime_contract_shared_test.exs`
 
 Expected: PASS for the new abort contract coverage.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add lib/prehen/agents/runtime.ex \
@@ -124,7 +124,7 @@ git commit -m "refactor: add runtime abort contract"
 - Modify: `lib/prehen/agents/transports/stdio.ex`
 - Modify: `test/prehen/agents/transports/stdio_test.exs`
 
-- [ ] **Step 1: Write failing projector tests for reused raw agent semantics**
+- [x] **Step 1: Write failing projector tests for reused raw agent semantics**
 
 ```elixir
 # test/prehen/agents/runtime/event_projector_test.exs
@@ -159,13 +159,13 @@ defmodule Prehen.Agents.Runtime.EventProjectorTest do
 end
 ```
 
-- [ ] **Step 2: Run the projector and stdio transport tests**
+- [x] **Step 2: Run the projector and stdio transport tests**
 
 Run: `mix test test/prehen/agents/runtime/event_projector_test.exs test/prehen/agents/transports/stdio_test.exs`
 
 Expected: FAIL because `EventProjector` does not exist yet.
 
-- [ ] **Step 3: Implement the shared projector with the current stdio semantics**
+- [x] **Step 3: Implement the shared projector with the current stdio semantics**
 
 ```elixir
 # lib/prehen/agents/runtime/event_projector.ex
@@ -220,7 +220,7 @@ defmodule Prehen.Agents.Runtime.EventProjector do
 end
 ```
 
-- [ ] **Step 4: Replace inline stdio event mapping with projector calls**
+- [x] **Step 4: Replace inline stdio event mapping with projector calls**
 
 ```elixir
 # lib/prehen/agents/transports/stdio.ex
@@ -233,13 +233,13 @@ end
 
 Use the new helper from the existing host/stdout event handling path instead of duplicating the mapping logic inline.
 
-- [ ] **Step 5: Re-run the projector and stdio transport tests**
+- [x] **Step 5: Re-run the projector and stdio transport tests**
 
 Run: `mix test test/prehen/agents/runtime/event_projector_test.exs test/prehen/agents/transports/stdio_test.exs`
 
 Expected: PASS with stdio behavior preserved.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add lib/prehen/agents/runtime/event_projector.ex \
@@ -258,7 +258,7 @@ git commit -m "refactor: share agent event projection"
 - Create: `native/agent/src/nif_host.rs`
 - Modify: `test/prehen/agents/transports/nif_test.exs`
 
-- [ ] **Step 1: Write failing Elixir transport tests for the native function surface**
+- [x] **Step 1: Write failing Elixir transport tests for the native function surface**
 
 ```elixir
 # test/prehen/agents/transports/nif_test.exs
@@ -272,13 +272,13 @@ test "native module exports host-backed entrypoints" do
 end
 ```
 
-- [ ] **Step 2: Run the NIF transport tests and verify the surface is incomplete**
+- [x] **Step 2: Run the NIF transport tests and verify the surface is incomplete**
 
 Run: `mix test test/prehen/agents/transports/nif_test.exs`
 
 Expected: FAIL because the native module still exposes the old stub names and arities.
 
-- [ ] **Step 3: Update the Elixir Rustler wrapper to the new host-backed API**
+- [x] **Step 3: Update the Elixir Rustler wrapper to the new host-backed API**
 
 ```elixir
 # lib/prehen/agents/transports/nif/native.ex
@@ -290,7 +290,7 @@ def drain_events(_host_session), do: @transport_unavailable
 def close_session(_host_session), do: @transport_unavailable
 ```
 
-- [ ] **Step 4: Add the Rust host wrapper module and Rustler exports**
+- [x] **Step 4: Add the Rust host wrapper module and Rustler exports**
 
 ```rust
 // native/agent/src/nif_host.rs
@@ -329,13 +329,13 @@ rustler::init!(
 
 Adjust the final resource shape as needed, but keep the API thin and host-backed.
 
-- [ ] **Step 5: Re-run the NIF transport tests**
+- [x] **Step 5: Re-run the NIF transport tests**
 
 Run: `mix test test/prehen/agents/transports/nif_test.exs`
 
 Expected: PASS for export coverage, with runtime behavior still stubbed or partially implemented where transport logic has not landed yet.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add lib/prehen/agents/transports/nif/native.ex \
@@ -353,7 +353,7 @@ git commit -m "feat: expose host-backed nif surface"
 - Modify: `test/prehen/agents/transports/nif_test.exs`
 - Modify: `test/prehen/agents/runtime_contract_shared_test.exs`
 
-- [ ] **Step 1: Write failing tests for notifier draining, control routing, and polling fallback**
+- [x] **Step 1: Write failing tests for notifier draining, control routing, and polling fallback**
 
 ```elixir
 # test/prehen/agents/transports/nif_test.exs
@@ -387,13 +387,13 @@ test "polling fallback drains events when notifier is missed" do
 end
 ```
 
-- [ ] **Step 2: Run the NIF transport tests and confirm the current stub cannot satisfy them**
+- [x] **Step 2: Run the NIF transport tests and confirm the current stub cannot satisfy them**
 
 Run: `mix test test/prehen/agents/transports/nif_test.exs`
 
 Expected: FAIL because the current GenServer does not keep host session state, queue events, or implement notifier/poll logic.
 
-- [ ] **Step 3: Implement the queue-owning GenServer state machine**
+- [x] **Step 3: Implement the queue-owning GenServer state machine**
 
 ```elixir
 # lib/prehen/agents/transports/nif.ex
@@ -457,7 +457,7 @@ end
 
 Fill in the rest of the state machine for waiter registration, timeout handling, poll scheduling, `abort_turn/1`, and `close_session`.
 
-- [ ] **Step 4: Add a fake native module for deterministic tests**
+- [x] **Step 4: Add a fake native module for deterministic tests**
 
 ```elixir
 # test/prehen/agents/transports/nif_test.exs
@@ -478,13 +478,13 @@ end
 
 Keep the fake module simple and deterministic. The transport tests need to validate Elixir state transitions, not Rust internals.
 
-- [ ] **Step 5: Run the NIF, shared runtime, and stdio regression tests**
+- [x] **Step 5: Run the NIF, shared runtime, and stdio regression tests**
 
 Run: `mix test test/prehen/agents/transports/nif_test.exs test/prehen/agents/runtime_contract_shared_test.exs test/prehen/agents/transports/stdio_test.exs test/prehen/agents/runtime/event_projector_test.exs`
 
 Expected: PASS with shared event semantics still green and the new NIF behavior covered.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add lib/prehen/agents/transports/nif.ex \
