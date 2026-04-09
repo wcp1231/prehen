@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Simplify agent implementation selection so profiles choose a built-in implementation by name with optional `opts`, while removing legacy stdio-era implementation fields and config paths.
+**Goal:** Simplify agent implementation selection so profiles choose the built-in `builtin_agent` implementation by name with optional `opts`, while removing legacy stdio-era implementation fields and eliminating the `pi` stdio implementation path from config, registry, and startup.
 
-**Architecture:** Narrow `Prehen.Agents.Implementation` to an internal built-in registry record containing only `name`, `module`, and default `opts`. Parse profile-level `implementation` as a nested reference, resolve it through an internal `Prehen.Agents.Implementations` catalog, merge built-in defaults with profile overrides, and propagate the resolved implementation through `SessionConfig` and runtime startup. Remove legacy user-configurable `agent_implementations` and profile-level `command`/`args`/`env`/`wrapper`/`transport` compatibility.
+**Architecture:** Narrow `Prehen.Agents.Implementation` to an internal built-in registry record containing only `name`, `module`, and default `opts`. Parse profile-level `implementation` as a nested reference, resolve it through an internal `Prehen.Agents.Implementations` catalog, merge built-in defaults with profile overrides, and propagate the resolved implementation through `SessionConfig` and runtime startup. Keep the implementation mechanism extensible for future built-ins, but make `builtin_agent` the only registered implementation and remove the `pi` stdio implementation path from config, registry, and startup wiring.
 
 **Tech Stack:** Elixir 1.19, OTP, ExUnit, YAML-backed user config loading, existing NIF runtime transport
 
@@ -21,14 +21,14 @@ It includes:
 - changing profile config to nested `implementation.name` and `implementation.opts`
 - removing legacy stdio-era implementation config paths
 - updating session config, registry resolution, and consumers to use resolved implementation modules
-- updating docs and config examples to show only `builtin_nif`
+- updating docs and config examples to show only `builtin_agent`
 
 It does not include:
 
 - redesigning the NIF runtime behavior
-- adding new built-in implementations beyond `builtin_nif`
+- adding new built-in implementations beyond `builtin_agent`
 - preserving backward compatibility with legacy profile/runtime config
-- removing low-level stdio runtime modules that are no longer referenced
+- deleting every stdio-related source file in this slice
 
 ## File Structure
 
@@ -37,7 +37,7 @@ It does not include:
 - `docs/superpowers/plans/2026-04-09-agent-implementation-simplification.md`
   This implementation plan.
 - `lib/prehen/agents/implementations.ex`
-  Internal built-in implementation catalog and lookup helpers.
+  Internal built-in implementation catalog and lookup helpers for `builtin_agent`.
 - `lib/prehen/agents/profile/implementation_ref.ex`
   Nested profile implementation reference struct and normalization helper.
 
@@ -64,9 +64,9 @@ It does not include:
 - `README.md`
   Update config examples to nested `implementation.name` and `implementation.opts`.
 - `test/prehen/config_test.exs`
-  Rewrite config coverage around built-in implementation resolution and nested implementation refs.
+  Rewrite config coverage around `builtin_agent` resolution and nested implementation refs.
 - `test/prehen/agents/registry_test.exs`
-  Rewrite registry coverage around built-in implementations and merged opts.
+  Rewrite registry coverage around `builtin_agent` and merged opts.
 - `test/prehen/boot_wiring_test.exs`
   Update startup expectations to no longer include `agent_implementations`.
 - `test/prehen/client/surface_test.exs`
@@ -81,6 +81,7 @@ It does not include:
 - Introduce `Profile.ImplementationRef` before rewriting config parsing so the nested shape has one clear normalization boundary.
 - Add the built-in implementation catalog before removing legacy `agent_implementations` so registry/config code has a concrete replacement path.
 - Rewrite config and registry tests first, then implement the minimum production changes to satisfy them.
+- Remove `pi` stdio implementation wiring rather than adapting it, so the new implementation boundary only has to support `builtin_agent`.
 - Update client-facing preview and boot wiring after core resolution changes are green, so the boundary changes do not get mixed into the initial refactor.
 
 ## Task 1: Add Nested Profile Implementation References And The Built-In Catalog
@@ -103,9 +104,9 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
   alias Prehen.Agents.Profile.ImplementationRef
 
   test "normalizes nested implementation config" do
-    assert {:ok, %ImplementationRef{name: "builtin_nif", opts: %{"poll_interval_ms" => 250}}} =
+    assert {:ok, %ImplementationRef{name: "builtin_agent", opts: %{"poll_interval_ms" => 250}}} =
              ImplementationRef.new(%{
-               "name" => "builtin_nif",
+               "name" => "builtin_agent",
                "opts" => %{"poll_interval_ms" => 250}
              })
   end
@@ -116,16 +117,16 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
 
   test "rejects non-map opts" do
     assert {:error, :invalid_implementation_opts} =
-             ImplementationRef.new(%{"name" => "builtin_nif", "opts" => ["bad"]})
+             ImplementationRef.new(%{"name" => "builtin_agent", "opts" => ["bad"]})
   end
 end
 ```
 
 ```elixir
 # test/prehen/agents/registry_test.exs
-test "fetches the built-in nif implementation by name" do
-  assert {:ok, implementation} = Prehen.Agents.Implementations.fetch("builtin_nif")
-  assert implementation.name == "builtin_nif"
+test "fetches the built-in agent implementation by name" do
+  assert {:ok, implementation} = Prehen.Agents.Implementations.fetch("builtin_agent")
+  assert implementation.name == "builtin_agent"
   assert implementation.module == Prehen.Agents.Transports.Nif
   assert implementation.opts == %{poll_interval_ms: 100}
 end
@@ -210,7 +211,7 @@ defmodule Prehen.Agents.Implementations do
   def all do
     [
       %Implementation{
-        name: "builtin_nif",
+        name: "builtin_agent",
         module: Nif,
         opts: %{poll_interval_ms: 100}
       }
@@ -287,7 +288,7 @@ git commit -m "refactor: add built-in agent implementation catalog"
 
 ```elixir
 # test/prehen/config_test.exs
-test "loads nested profile implementation config and resolves builtin_nif" do
+test "loads nested profile implementation config and resolves builtin_agent" do
   config =
     Config.load(
       user_config: %{
@@ -296,7 +297,7 @@ test "loads nested profile implementation config and resolves builtin_nif" do
             id: "coder",
             label: "Coder",
             implementation: %{
-              name: "builtin_nif",
+              name: "builtin_agent",
               opts: %{"poll_interval_ms" => 250}
             },
             default_llm: %{provider: "yunwu", model: "gpt-5.4-mini"}
@@ -306,7 +307,7 @@ test "loads nested profile implementation config and resolves builtin_nif" do
     )
 
   assert [%Profile{} = profile] = config.agent_profiles
-  assert profile.implementation.name == "builtin_nif"
+  assert profile.implementation.name == "builtin_agent"
   assert profile.implementation.opts == %{"poll_interval_ms" => 250}
   refute Map.has_key?(config, :agent_implementations)
 end
@@ -320,7 +321,7 @@ test "resolve_session_config merges built-in implementation opts with profile ov
       %Profile{
         name: "coder",
         implementation: %Prehen.Agents.Profile.ImplementationRef{
-          name: "builtin_nif",
+          name: "builtin_agent",
           opts: %{"poll_interval_ms" => 250}
         },
         default_provider: "yunwu",
@@ -332,7 +333,7 @@ test "resolve_session_config merges built-in implementation opts with profile ov
   }
 
   assert {:ok, session_config} = Config.resolve_session_config(config)
-  assert session_config.runtime_id == "builtin_nif"
+  assert session_config.runtime_id == "builtin_agent"
   assert session_config.implementation.module == Prehen.Agents.Transports.Nif
   assert session_config.implementation.opts == %{poll_interval_ms: 250}
   refute Map.has_key?(session_config, :transport_id)
@@ -485,7 +486,7 @@ Expected:
 
 - `PASS`
 - config no longer emits `agent_implementations`
-- runtime/session resolution goes through built-in `builtin_nif`
+- runtime/session resolution goes through built-in `builtin_agent`
 
 - [ ] **Step 5: Commit**
 
@@ -517,7 +518,7 @@ git commit -m "refactor: resolve agent implementations from built-in catalog"
 test "support checks through the resolved implementation module" do
   profile = %Profile{
     name: "coder",
-    implementation: %Prehen.Agents.Profile.ImplementationRef{name: "builtin_nif", opts: %{}},
+    implementation: %Prehen.Agents.Profile.ImplementationRef{name: "builtin_agent", opts: %{}},
     default_provider: "yunwu",
     default_model: "gpt-5.4-mini",
     prompt_profile: "coder_default",
@@ -665,7 +666,7 @@ git add \
 git commit -m "refactor: route agent startup through built-in implementations"
 ```
 
-## Task 4: Remove Legacy Client Surface Overrides And Update Documentation
+## Task 4: Remove Legacy Client Surface Overrides, Stdio Implementation Wiring, And Update Documentation
 
 **Files:**
 - Modify: `lib/prehen/client/surface.ex`
@@ -680,7 +681,7 @@ test "live profile overrides preserve nested implementation refs" do
   profile = %Profile{
     name: "coder",
     implementation: %Prehen.Agents.Profile.ImplementationRef{
-      name: "builtin_nif",
+      name: "builtin_agent",
       opts: %{"poll_interval_ms" => 100}
     },
     default_provider: "yunwu",
@@ -690,14 +691,14 @@ test "live profile overrides preserve nested implementation refs" do
 
   override = %Profile{
     implementation: %Prehen.Agents.Profile.ImplementationRef{
-      name: "builtin_nif",
+      name: "builtin_agent",
       opts: %{"poll_interval_ms" => 250}
     }
   }
 
   merged = apply_live_profile_override(profile, override)
 
-  assert merged.implementation.name == "builtin_nif"
+  assert merged.implementation.name == "builtin_agent"
   assert merged.implementation.opts == %{"poll_interval_ms" => 250}
 end
 ```
@@ -708,7 +709,7 @@ Add a README assertion by updating the documented config block to:
 agent_profiles:
   - name: coder
     implementation:
-      name: builtin_nif
+      name: builtin_agent
       opts: {}
 ```
 
@@ -750,7 +751,7 @@ defp merge_live_profile(%Profile{} = live_profile, %Profile{} = override) do
 end
 ```
 
-Update README examples to remove `agent_implementations` and any `pi` command-based implementation examples.
+Update README examples to remove `agent_implementations`, `runtimes`, and any `pi` command-based implementation examples. Remove `pi` stdio implementation wiring from config/startup paths instead of adapting it to the new implementation model.
 
 - [ ] **Step 4: Re-run the focused client surface tests**
 
@@ -791,12 +792,12 @@ Delete or rewrite any remaining assertions that depend on:
 
 - `config.agent_implementations`
 - profile-level `command`, `args`, `env`, `wrapper`, or `transport`
-- runtime-config bridging into stdio implementations
+- runtime-config bridging into `pi` stdio implementations
 
 Concrete examples to replace:
 
 ```elixir
-assert [%Implementation{name: "pi_coding_agent"}] = config.agent_implementations
+refute Map.has_key?(config, :agent_implementations)
 assert profile.command == "pi"
 assert profile.wrapper == Prehen.Agents.Wrappers.PiCodingAgent
 ```
@@ -804,7 +805,7 @@ assert profile.wrapper == Prehen.Agents.Wrappers.PiCodingAgent
 with:
 
 ```elixir
-assert profile.implementation.name == "builtin_nif"
+assert profile.implementation.name == "builtin_agent"
 assert profile.implementation.opts == %{}
 ```
 

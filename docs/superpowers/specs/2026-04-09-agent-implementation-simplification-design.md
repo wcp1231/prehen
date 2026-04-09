@@ -15,7 +15,7 @@ The current `Implementation` model still carries transport-specific fields such 
 
 The new design removes those transport-specific concerns from user-facing configuration and narrows `Implementation` to an internal registry record. Profiles select an implementation by name and may provide implementation-specific `opts` overrides. The system owns the built-in implementation catalog and resolves each profile onto a concrete runtime module internally.
 
-For the current MVP, the only built-in implementation is `builtin_nif`.
+For the current MVP, the only built-in implementation is `builtin_agent`.
 
 ## 2. Goals
 
@@ -24,14 +24,14 @@ For the current MVP, the only built-in implementation is `builtin_nif`.
 - make `agent_profiles` the only user-facing place where implementation choice is configured
 - let profiles select an implementation by name and optionally pass implementation-specific `opts`
 - keep the implementation catalog internal to Prehen
-- remove stdio-specific launch fields from the shared `Implementation` struct
+- remove stdio-specific launch fields and stdio implementation wiring from the shared `Implementation` path
 - keep room for multiple built-in implementations in the future without redesigning the profile shape again
 
 ### 2.2 Non-Goals
 
 - preserving backward compatibility with legacy profile fields such as `command`, `args`, `env`, `wrapper`, or `transport`
 - preserving user-configurable `agent_implementations`
-- supporting external stdio agent implementations in this slice
+- preserving `pi` stdio as a supported implementation path in this slice
 - redesigning the NIF runtime contract itself
 
 ## 3. Design Principles
@@ -52,7 +52,7 @@ agent_profiles:
     provider: yunwu
     model: gpt-5.4-mini
     implementation:
-      name: builtin_nif
+      name: builtin_agent
       opts:
         poll_interval_ms: 100
 ```
@@ -111,7 +111,7 @@ defmodule Prehen.Agents.Implementations do
   def all do
     [
       %Implementation{
-        name: "builtin_nif",
+        name: "builtin_agent",
         module: Prehen.Agents.Transports.Nif,
         opts: %{
           poll_interval_ms: 100
@@ -131,7 +131,7 @@ end
 
 For the current slice, the catalog contains exactly one entry:
 
-- `builtin_nif` -> `Prehen.Agents.Transports.Nif`
+- `builtin_agent` -> `Prehen.Agents.Transports.Nif`
 
 This keeps implementation registration internal and ensures users cannot point profiles at arbitrary modules.
 
@@ -160,7 +160,7 @@ The profile-provided value wins on key conflict.
 - `implementation`
   The resolved `%Prehen.Agents.Implementation{}` with merged `opts`.
 - `runtime_id`
-  The stable implementation name, for example `"builtin_nif"`.
+  The stable implementation name, for example `"builtin_agent"`.
 
 `transport_id` should be removed unless another subsystem still has a concrete, non-derived use for it.
 
@@ -215,6 +215,8 @@ After this change, implementation resolution has exactly one supported path:
 - profile selects built-in implementation name
 - system resolves it from the internal catalog
 
+There is no supported `pi` stdio implementation path in config, registry, or startup wiring after this migration.
+
 ## 11. Validation Rules
 
 Configuration loading should fail fast when:
@@ -233,9 +235,9 @@ This slice is a non-compatible cleanup.
 Migration rules:
 
 - require profiles to move to the nested `implementation.name` and `implementation.opts` shape
-- remove all stdio-oriented compatibility branches from registry/config resolution
+- remove all `pi` stdio-oriented compatibility branches from config, registry, startup, and session resolution
 - remove user-configurable implementation catalogs
-- update examples and docs to show only `builtin_nif`
+- update examples and docs to show only `builtin_agent`
 
 No dual-path compatibility layer is required for the MVP.
 
@@ -244,12 +246,12 @@ No dual-path compatibility layer is required for the MVP.
 The updated test surface should focus on:
 
 - parsing the nested profile implementation reference
-- resolving `builtin_nif` from the built-in registry
+- resolving `builtin_agent` from the built-in registry
 - merging built-in default `opts` with profile overrides
 - rejecting unknown implementation names
 - rejecting malformed implementation config
 
-Legacy tests for stdio launch assembly and profile-driven `command` construction should be deleted or rewritten around the new implementation model.
+Legacy tests for stdio launch assembly, profile-driven `command` construction, and `pi` stdio implementation wiring should be deleted rather than adapted to the new implementation model.
 
 ## 14. Open Questions
 
@@ -260,4 +262,4 @@ The chosen direction is:
 - internal built-in implementation registry
 - profile-level implementation selection by name
 - profile-level implementation option overrides
-- current MVP scope limited to `builtin_nif`
+- current MVP scope limited to `builtin_agent`
