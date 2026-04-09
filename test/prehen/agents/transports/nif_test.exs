@@ -486,7 +486,7 @@ defmodule Prehen.Agents.Transports.NifTest do
       model: "nif_stub",
       runtime_id: "prehen-agent",
       implementation: %{
-        name: "builtin_nif",
+        name: "builtin_agent",
         module: Nif,
         opts: %{poll_interval_ms: 100}
       },

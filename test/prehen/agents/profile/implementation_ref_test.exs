@@ -7,16 +7,16 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
   alias Prehen.Agents.Profile.ImplementationRef
 
   test "new/1 builds a struct from atom-keyed maps" do
-    assert {:ok, %ImplementationRef{name: "builtin_nif", opts: %{poll_interval_ms: 200}}} =
+    assert {:ok, %ImplementationRef{name: "builtin_agent", opts: %{poll_interval_ms: 200}}} =
              ImplementationRef.new(%{
-               name: "builtin_nif",
+               name: "builtin_agent",
                opts: %{poll_interval_ms: 200}
              })
   end
 
   test "new/1 builds a struct from string-keyed maps with default opts" do
-    assert {:ok, %ImplementationRef{name: "builtin_nif", opts: %{}}} =
-             ImplementationRef.new(%{"name" => "builtin_nif"})
+    assert {:ok, %ImplementationRef{name: "builtin_agent", opts: %{}}} =
+             ImplementationRef.new(%{"name" => "builtin_agent"})
   end
 
   test "new/1 rejects missing or blank name" do
@@ -26,12 +26,12 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
 
   test "new/1 rejects non-map opts" do
     assert {:error, :invalid_opts} =
-             ImplementationRef.new(%{name: "builtin_nif", opts: :bad})
+             ImplementationRef.new(%{name: "builtin_agent", opts: :bad})
   end
 
   test "implementation struct exposes only name/module/opts" do
     keys =
-      %Implementation{name: "builtin_nif"}
+      %Implementation{name: "builtin_agent"}
       |> Map.keys()
       |> Enum.reject(&(&1 == :__struct__))
       |> Enum.sort()
@@ -57,14 +57,14 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
     profile = %Profile{name: "coder", implementation: nil}
 
     implementation = %Implementation{
-      name: "builtin_nif",
+      name: "builtin_agent",
       module: Prehen.Agents.Transports.Nif,
       opts: %{poll_interval_ms: 250}
     }
 
     assert %Profile{
              implementation: %ImplementationRef{
-               name: "builtin_nif",
+               name: "builtin_agent",
                opts: %{poll_interval_ms: 250}
              }
            } = Profile.bind_implementation(profile, implementation)
@@ -75,13 +75,13 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
 
     bound =
       Profile.bind_implementation(profile, %{
-        name: "builtin_nif",
+        name: "builtin_agent",
         opts: %{poll_interval_ms: 321}
       })
 
     assert %Profile{
              implementation: %ImplementationRef{
-               name: "builtin_nif",
+               name: "builtin_agent",
                opts: %{poll_interval_ms: 321}
              }
            } = bound
@@ -92,13 +92,13 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
 
     bound =
       Profile.bind_implementation(profile, %{
-        "name" => "builtin_nif",
+        "name" => "builtin_agent",
         "opts" => %{"poll_interval_ms" => 456}
       })
 
     assert %Profile{
              implementation: %ImplementationRef{
-               name: "builtin_nif",
+               name: "builtin_agent",
                opts: %{"poll_interval_ms" => 456}
              }
            } = bound
@@ -119,7 +119,7 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
   test "bind_implementation/2 keeps profile unchanged for map input with invalid opts" do
     profile = %Profile{name: "coder", implementation: nil}
 
-    assert profile == Profile.bind_implementation(profile, %{name: "builtin_nif", opts: :bad})
+    assert profile == Profile.bind_implementation(profile, %{name: "builtin_agent", opts: :bad})
   end
 
   test "bind_implementation/2 keeps profile unchanged for implementation structs with missing name" do
@@ -129,9 +129,9 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
     assert profile == Profile.bind_implementation(profile, invalid_implementation)
   end
 
-  test "built-in implementation catalog exposes builtin_nif" do
-    assert {:ok, implementation} = Implementations.fetch("builtin_nif")
-    assert implementation.name == "builtin_nif"
+  test "built-in implementation catalog exposes builtin_agent" do
+    assert {:ok, implementation} = Implementations.fetch("builtin_agent")
+    assert implementation.name == "builtin_agent"
     assert implementation.module == Prehen.Agents.Transports.Nif
     assert implementation.opts == %{poll_interval_ms: 100}
 

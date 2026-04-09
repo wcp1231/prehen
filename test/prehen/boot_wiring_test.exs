@@ -9,7 +9,7 @@ defmodule Prehen.BootWiringTest do
         %Profile{
           name: "coder",
           label: "Coder",
-          implementation: %{name: "pi_coding_agent", opts: %{}},
+          implementation: %{name: "builtin_agent", opts: %{}},
           default_provider: "openai",
           default_model: "gpt-5",
           prompt_profile: "coder_default",
@@ -32,7 +32,7 @@ defmodule Prehen.BootWiringTest do
     profile = %Profile{
       name: "coder",
       label: "Coder",
-      implementation: %{name: "pi_coding_agent", opts: %{}},
+      implementation: %{name: "builtin_agent", opts: %{}},
       default_provider: "openai",
       default_model: "gpt-5",
       prompt_profile: "coder_default",

@@ -445,7 +445,7 @@ defmodule Prehen.Gateway.SessionWorkerTest do
       profile_name: "coder",
       provider: "openai",
       model: "gpt-5",
-      runtime_id: "coder_impl",
+      runtime_id: "builtin_agent",
       prompt_profile: "coder_default",
       workspace_policy: %{mode: "scoped"},
       implementation: implementation(),
@@ -460,12 +460,13 @@ defmodule Prehen.Gateway.SessionWorkerTest do
 
   defp implementation(overrides \\ []) do
     base = %{
-      name: "coder_impl",
+      name: "builtin_agent",
       module: Prehen.Agents.Wrappers.PiCodingAgent,
-      command: System.find_executable("python3") || "python3",
-      args: [Path.expand("../../support/fake_pi_json_agent.py", __DIR__)],
-      env: %{},
-      opts: %{}
+      opts: %{
+        command: System.find_executable("python3") || "python3",
+        args: [Path.expand("../../support/fake_pi_json_agent.py", __DIR__)],
+        env: %{}
+      }
     }
 
     Map.merge(base, Enum.into(overrides, %{}))

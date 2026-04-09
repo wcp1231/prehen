@@ -15,7 +15,10 @@ defmodule Prehen.TestSupport.PiAgentFixture do
       name: name,
       label: label,
       description: Keyword.get(opts, :description, default_description(name)),
-      implementation: Keyword.get(opts, :implementation, "#{name}_impl"),
+      implementation: %{
+        name: Keyword.get(opts, :implementation, "builtin_agent"),
+        opts: Keyword.get(opts, :implementation_opts, %{})
+      },
       default_provider: Keyword.get(opts, :default_provider, "openai"),
       default_model: Keyword.get(opts, :default_model, "gpt-5"),
       prompt_profile: prompt_profile,
@@ -23,15 +26,16 @@ defmodule Prehen.TestSupport.PiAgentFixture do
     }
   end
 
-  def implementation(name \\ "coder", env \\ %{}, opts \\ []) do
+  def implementation(_name \\ "coder", env \\ %{}, opts \\ []) do
     %Implementation{
-      name: Keyword.get(opts, :name, "#{name}_impl"),
-      transport: Keyword.get(opts, :transport, :stdio),
-      command: Keyword.get(opts, :command, @python),
-      args: Keyword.get(opts, :args, [@fake_pi_path]),
-      env: normalize_env(env),
-      opts: Keyword.get(opts, :opts, %{}),
-      wrapper: Keyword.get(opts, :wrapper, PiCodingAgent)
+      name: Keyword.get(opts, :name, "builtin_agent"),
+      module: Keyword.get(opts, :module, Keyword.get(opts, :wrapper, PiCodingAgent)),
+      opts:
+        Keyword.get(opts, :opts, %{
+          command: Keyword.get(opts, :command, @python),
+          args: Keyword.get(opts, :args, [@fake_pi_path]),
+          env: normalize_env(env)
+        })
     }
   end
 
@@ -51,6 +55,7 @@ defmodule Prehen.TestSupport.PiAgentFixture do
       when is_list(profiles) and is_list(implementations) do
     supported_names = supported_names || Enum.map(profiles, & &1.name)
     supported_profiles = Enum.filter(profiles, &(&1.name in supported_names))
+    implementations = ensure_builtin_agent_implementation(implementations)
 
     %{
       ordered: profiles,
@@ -76,6 +81,14 @@ defmodule Prehen.TestSupport.PiAgentFixture do
   def restore_registry!(original_state) do
     registry_pid = Process.whereis(Registry)
     :sys.replace_state(registry_pid, fn _ -> original_state end)
+  end
+
+  defp ensure_builtin_agent_implementation(implementations) do
+    if Enum.any?(implementations, &(&1.name == "builtin_agent")) do
+      implementations
+    else
+      [implementation("coder", %{}, name: "builtin_agent") | implementations]
+    end
   end
 
   def workspace!(label \\ "workspace") do

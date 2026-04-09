@@ -6,12 +6,12 @@ defmodule Prehen.RuntimeConfigTest do
   test "normalizes nested implementation refs with opts" do
     assert {:ok,
             %{
-              name: "pi_coding_agent",
-              opts: %{"command" => "/usr/local/bin/pi", "env" => %{"PI_LOG" => "debug"}}
+              name: "builtin_agent",
+              opts: %{"poll_interval_ms" => 250}
             }} =
              RuntimeConfig.normalize_implementation_ref(%{
-               "name" => "pi_coding_agent",
-               "opts" => %{"command" => "/usr/local/bin/pi", "env" => %{"PI_LOG" => "debug"}}
+               "name" => "builtin_agent",
+               "opts" => %{"poll_interval_ms" => 250}
              })
   end
 
@@ -23,7 +23,7 @@ defmodule Prehen.RuntimeConfigTest do
   test "rejects implementation refs with non-map opts" do
     assert {:error, {:implementation_config_invalid, :invalid_opts}} =
              RuntimeConfig.normalize_implementation_ref(%{
-               "name" => "pi_coding_agent",
+               "name" => "builtin_agent",
                "opts" => :bad
              })
   end

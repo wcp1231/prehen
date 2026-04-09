@@ -100,7 +100,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
   end
 
   test "POST /api/sessions returns a classified error for a misconfigured implementation" do
-    set_registry([coder_profile()], [])
+    set_registry([PiAgentFixture.profile("coder", implementation: "missing_impl")], [])
 
     conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
 
@@ -108,7 +108,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
              json_response(conn, 422)
 
     assert message =~ ":agent_implementation_not_found"
-    assert message =~ "coder_impl"
+    assert message =~ "missing_impl"
   end
 
   test "route-backed profile defaults stay visible in /api/agents and allow explicit provider/model override",
@@ -138,7 +138,6 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     profiles: []
     channels: {}
     mounts: {}
-    runtimes: {}
     """)
 
     on_exit(fn -> PiAgentFixture.restore_registry!(original) end)

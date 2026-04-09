@@ -4,7 +4,6 @@ defmodule Prehen.Agents.Transports.Stdio.BindingV1 do
   alias Prehen.Agents.Implementation
   alias Prehen.Agents.RuntimeContract
   alias Prehen.Agents.SessionConfig
-  alias Prehen.Config
 
   @help_timeout_ms 2_000
   @local_gateway_api_key "prehen-local-gateway"
@@ -168,29 +167,29 @@ defmodule Prehen.Agents.Transports.Stdio.BindingV1 do
     env = normalize_env(Map.get(opts, :env) || Map.get(opts, "env"))
 
     case command do
-      nil -> {:ok, Config.pi_coding_agent_command(), [], env}
+      nil -> {:error, :unsupported_implementation}
       resolved_command -> {:ok, resolved_command, args, env}
     end
   end
 
   defp implementation_command_spec(%{implementation: implementation})
        when is_map(implementation) do
-    command =
-      normalize_optional_string(
-        Map.get(implementation, :command) || Map.get(implementation, "command")
-      )
+    opts = Map.get(implementation, :opts) || Map.get(implementation, "opts") || %{}
 
-    args = normalize_args(Map.get(implementation, :args) || Map.get(implementation, "args"))
-    env = normalize_env(Map.get(implementation, :env) || Map.get(implementation, "env"))
+    command =
+      normalize_optional_string(Map.get(opts, :command) || Map.get(opts, "command"))
+
+    args = normalize_args(Map.get(opts, :args) || Map.get(opts, "args"))
+    env = normalize_env(Map.get(opts, :env) || Map.get(opts, "env"))
 
     case command do
-      nil -> {:ok, Config.pi_coding_agent_command(), [], env}
+      nil -> {:error, :unsupported_implementation}
       resolved_command -> {:ok, resolved_command, args, env}
     end
   end
 
   defp implementation_command_spec(_session_config) do
-    {:ok, Config.pi_coding_agent_command(), [], %{}}
+    {:error, :unsupported_implementation}
   end
 
   defp mcp_launch(command, launcher_prefix, env, session_config) do

@@ -62,7 +62,9 @@ defmodule Prehen.UserConfigStoreTest do
     profiles:
       - id: coder
         label: Coder
-        runtime: pi
+        implementation:
+          name: builtin_agent
+          opts: {}
         default_provider: acme-openai
         default_model: gpt-4.1-mini
     providers:
@@ -73,7 +75,6 @@ defmodule Prehen.UserConfigStoreTest do
     llm_routes: {}
     channels: {}
     mounts: {}
-    runtimes: {}
     """)
 
     assert :ok =

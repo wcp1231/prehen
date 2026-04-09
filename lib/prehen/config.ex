@@ -14,7 +14,6 @@ defmodule Prehen.Config do
   alias Prehen.UserConfig
 
   @default_timeout_ms 15_000
-  @default_pi_coding_agent_command "pi"
   @default_workspace_policy %{mode: "scoped"}
 
   @spec load(keyword()) :: map()
@@ -99,11 +98,6 @@ defmodule Prehen.Config do
       {:error, reason} ->
         raise resolve_session_config_error(reason)
     end
-  end
-
-  def pi_coding_agent_command do
-    normalize_optional_string(System.get_env("PI_CODING_AGENT_BIN")) ||
-      @default_pi_coding_agent_command
   end
 
   defp int_config(overrides, key, env_var, default) do

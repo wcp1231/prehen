@@ -27,7 +27,7 @@ defmodule Prehen.ConfigTest do
           %{
             name: "coder",
             label: "Coder",
-            implementation: %{name: "pi_coding_agent", opts: %{command: "pi"}},
+            implementation: %{name: "builtin_agent", opts: %{poll_interval_ms: 250}},
             default_provider: "openai",
             default_model: "gpt-5",
             prompt_profile: "coder_default",
@@ -40,8 +40,8 @@ defmodule Prehen.ConfigTest do
              %Profile{
                name: "coder",
                implementation: %ImplementationRef{
-                 name: "pi_coding_agent",
-                 opts: %{command: "pi"}
+                 name: "builtin_agent",
+                 opts: %{poll_interval_ms: 250}
                }
              }
            ] = config.agent_profiles
@@ -58,8 +58,8 @@ defmodule Prehen.ConfigTest do
             name: "coder",
             label: "Coder",
             implementation: %{
-              name: "pi_coding_agent",
-              opts: %{command: "/usr/local/bin/pi", env: %{"PI_TRACE" => "1"}}
+              name: "builtin_agent",
+              opts: %{poll_interval_ms: 250}
             },
             default_provider: "openai",
             default_model: "gpt-5",
@@ -73,15 +73,11 @@ defmodule Prehen.ConfigTest do
              profile_name: "coder",
              provider: "openai",
              model: "gpt-5",
-             runtime_id: "pi_coding_agent",
+             runtime_id: "builtin_agent",
              implementation: %{
-               name: "pi_coding_agent",
-               module: Prehen.Agents.Wrappers.PiCodingAgent,
-               opts: %{
-                 command: "/usr/local/bin/pi",
-                 args: [],
-                 env: %{"PI_TRACE" => "1"}
-               }
+               name: "builtin_agent",
+               module: Prehen.Agents.Transports.Nif,
+               opts: %{poll_interval_ms: 250}
              }
            } = Config.resolve_session_config!(config, agent: "coder")
   end
@@ -116,8 +112,8 @@ defmodule Prehen.ConfigTest do
               id: "coder",
               label: "Coder",
               implementation: %{
-                name: "pi_coding_agent",
-                opts: %{command: "/custom/pi", env: %{"PI_TRACE" => "1"}}
+                name: "builtin_agent",
+                opts: %{poll_interval_ms: 250}
               },
               default_provider: "github-copilot",
               default_model: "gpt-5.4-mini",
@@ -134,8 +130,8 @@ defmodule Prehen.ConfigTest do
              %Profile{
                name: "coder",
                implementation: %ImplementationRef{
-                 name: "pi_coding_agent",
-                 opts: %{command: "/custom/pi", env: %{"PI_TRACE" => "1"}}
+                 name: "builtin_agent",
+                 opts: %{poll_interval_ms: 250}
                }
              }
            ] = config.agent_profiles
@@ -171,7 +167,7 @@ defmodule Prehen.ConfigTest do
           %{
             name: "broken",
             label: "Broken",
-            implementation: "pi_coding_agent",
+            implementation: "builtin_agent",
             default_provider: "openai",
             default_model: "gpt-5",
             prompt_profile: "broken_default",

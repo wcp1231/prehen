@@ -5,12 +5,11 @@ Prehen is a local-first Agent Gateway built with Elixir and OTP.
 Current direction:
 
 - users select profiles, not raw runtimes
-- profile runtime selection is a nested implementation ref: `implementation: {name, opts}`
+- profile runtime selection is a nested implementation ref: `implementation: %{name, opts}`
 - each profile lives under `~/.prehen/profiles/<profile_id>`
 - the profile directory is the fixed runtime workspace
 - Prehen owns the runtime launch contract and session routing
-- user runtime config maps into implementation override opts (for example `command`, `args`, `env`)
-- the Gateway launches agents through `run --stdio-json` with `--model`, `--session-dir`, `--session-id`, `--workspace`, `--system-prompt`, and PREHEN envs
+- `builtin_agent` is the only built-in implementation in the current catalog
 - higher-level Prehen capabilities are exposed through local HTTP MCP
 
 ## MVP
@@ -82,11 +81,9 @@ profiles:
   - id: coder
     label: Coder
     implementation:
-      name: pi_coding_agent
+      name: builtin_agent
       opts:
-        command: pi
-        args: []
-        env: {}
+        poll_interval_ms: 100
     default_llm:
       provider: prehen
       model: coder_default
@@ -108,7 +105,7 @@ channels: {}
 mounts: {}
 ```
 
-Prehen resolves runtime modules from the built-in implementation catalog by `implementation.name`, then merges `implementation.opts` overrides from the selected profile. Users still choose provider/model defaults through profile config or overrides. Prehen owns how runtime choices are translated into the launch contract, including `run --stdio-json`, `--model`, `--session-dir`, `--session-id`, `--workspace`, `--system-prompt`, and the `PREHEN_*` environment variables.
+Prehen resolves runtime modules from the built-in implementation catalog by `implementation.name`, then merges `implementation.opts` overrides from the selected profile. Users still choose provider/model defaults through profile config or overrides.
 
 Provider credentials are stored locally under `~/.prehen/providers/<auth_ref>/credentials.json`.
 
@@ -255,7 +252,6 @@ Focused commands used for the current runtime environment work:
 ```bash
 mix test --no-start test/prehen/mcp/session_auth_test.exs test/prehen/mcp/tools/skills_test.exs
 mix test --no-start test/prehen/vfs/path_test.exs test/prehen/vfs/mount_table_test.exs test/prehen/vfs/adapters/local_test.exs test/prehen/mcp/tools/fs_test.exs
-mix test --no-start test/prehen/agents/wrappers/pi_launch_contract_test.exs test/prehen/agents/wrappers/pi_coding_agent_test.exs
 PORT=4044 mix test test/prehen/integration/mcp_fs_test.exs test/prehen/client/surface_test.exs test/prehen/gateway/session_worker_test.exs test/prehen/integration/platform_runtime_test.exs
 PORT=4033 mix test test/prehen/integration/platform_runtime_test.exs test/prehen/integration/web_inbox_test.exs
 ```

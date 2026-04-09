@@ -96,8 +96,7 @@ defmodule Prehen.Agents.RegistryTest do
   end
 
   test "logs unsupported profiles during init and filters them out" do
-    profile =
-      profile("coder", "pi_coding_agent", implementation_opts: %{command: "missing_pi_bin"})
+    profile = profile("coder", "missing_impl")
 
     log =
       capture_log(fn ->
@@ -110,14 +109,12 @@ defmodule Prehen.Agents.RegistryTest do
       end)
 
     assert log =~ ~s(agent profile "coder" filtered out)
-    assert log =~ "launch_failed" or log =~ "protocol_header_invalid"
+    assert log =~ "implementation_not_found"
+    assert log =~ "missing_impl"
   end
 
-  test "logs launch failures when support checks cannot start the implementation command" do
-    profile =
-      profile("coder", "pi_coding_agent",
-        implementation_opts: %{env: %{"FAKE_PI_MODE" => "invalid_header"}}
-      )
+  test "logs invalid profiles when implementation ref opts are malformed" do
+    profile = profile("coder", "builtin_agent", implementation_opts: :bad)
 
     log =
       capture_log(fn ->
@@ -127,10 +124,10 @@ defmodule Prehen.Agents.RegistryTest do
         assert state.supported_ordered == []
       end)
 
-    assert log =~ "launch_failed" or log =~ "protocol_header_invalid"
+    assert log =~ "invalid_profile"
   end
 
-  test "keeps supported pi profiles when support_check gets profile environment and prompt context" do
+  test "keeps supported custom implementation profiles when support_check runs" do
     prehen_home =
       Path.join(
         System.tmp_dir!(),
@@ -140,14 +137,14 @@ defmodule Prehen.Agents.RegistryTest do
     System.put_env("PREHEN_HOME", prehen_home)
     on_exit(fn -> File.rm_rf(prehen_home) end)
 
-    profile = profile("coder", "pi_coding_agent")
+    profile = profile("coder", "builtin_agent")
 
     assert {:ok, state} =
              Registry.init(
                profiles: [profile],
                implementations: [
                  %Prehen.Agents.Implementation{
-                   name: "pi_coding_agent",
+                   name: "builtin_agent",
                    module: CapturingWrapper,
                    opts: %{}
                  }
@@ -202,7 +199,7 @@ defmodule Prehen.Agents.RegistryTest do
     profile = %Prehen.Agents.Profile{
       name: "coder",
       label: "Coder",
-      implementation: %{name: "pi_coding_agent", opts: %{}},
+      implementation: %{name: "builtin_agent", opts: %{}},
       default_llm: %{provider: "prehen", model: "coder_default"},
       default_provider: "prehen",
       default_model: "coder_default",
@@ -233,7 +230,7 @@ defmodule Prehen.Agents.RegistryTest do
                profiles: [profile],
                implementations: [
                  %Prehen.Agents.Implementation{
-                   name: "pi_coding_agent",
+                   name: "builtin_agent",
                    module: CapturingWrapper,
                    opts: %{}
                  }
@@ -272,7 +269,7 @@ defmodule Prehen.Agents.RegistryTest do
     profile = %Prehen.Agents.Profile{
       name: "coder",
       label: "Coder",
-      implementation: %{name: "builtin_nif", opts: %{}},
+      implementation: %{name: "builtin_agent", opts: %{}},
       default_llm: %{provider: "openai", model: "gpt-5"},
       default_provider: "openai",
       default_model: "gpt-5",
@@ -290,7 +287,7 @@ defmodule Prehen.Agents.RegistryTest do
     profile = %Prehen.Agents.Profile{
       name: "coder",
       label: "Coder",
-      implementation: %{name: "builtin_nif", opts: %{}},
+      implementation: %{name: "builtin_agent", opts: %{}},
       default_llm: %{provider: "openai", model: "gpt-5"},
       default_provider: "openai",
       default_model: "gpt-5",
@@ -328,14 +325,14 @@ defmodule Prehen.Agents.RegistryTest do
     end)
 
     profile =
-      profile("coder", "pi_coding_agent")
+      profile("coder", "builtin_agent")
 
     assert {:ok, state} =
              Registry.init(
                profiles: [profile],
                implementations: [
                  %Prehen.Agents.Implementation{
-                   name: "pi_coding_agent",
+                   name: "builtin_agent",
                    module: CapturingWrapper,
                    opts: %{}
                  }
@@ -371,7 +368,7 @@ defmodule Prehen.Agents.RegistryTest do
     profile = %Prehen.Agents.Profile{
       name: "coder",
       label: "Coder",
-      implementation: %{name: "pi_coding_agent", opts: %{command: "pi"}},
+      implementation: %{name: "builtin_agent", opts: %{}},
       default_llm: %{provider: "prehen", model: "coder_default"},
       default_provider: "prehen",
       default_model: "coder_default",
@@ -411,7 +408,7 @@ defmodule Prehen.Agents.RegistryTest do
     profile = %Prehen.Agents.Profile{
       name: "coder",
       label: "Coder",
-      implementation: %{name: "pi_coding_agent", opts: %{command: "pi"}},
+      implementation: %{name: "builtin_agent", opts: %{}},
       default_llm: %{provider: "prehen", model: "coder_default"},
       default_provider: "prehen",
       default_model: "coder_default",
@@ -434,10 +431,10 @@ defmodule Prehen.Agents.RegistryTest do
     assert log =~ "invalid_llm_catalog"
   end
 
-  test "built-in implementation catalog exposes builtin_nif" do
-    assert {:ok, implementation} = Implementations.fetch("builtin_nif")
+  test "built-in implementation catalog exposes builtin_agent" do
+    assert {:ok, implementation} = Implementations.fetch("builtin_agent")
 
-    assert implementation.name == "builtin_nif"
+    assert implementation.name == "builtin_agent"
     assert implementation.module == Prehen.Agents.Transports.Nif
     assert implementation.opts == %{poll_interval_ms: 100}
 

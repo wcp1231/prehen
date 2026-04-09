@@ -106,7 +106,7 @@ defmodule Prehen.Integration.WebInboxTest do
   end
 
   test "supports create detail history and stop through inbox JSON endpoints", %{
-    prehen_home: prehen_home
+    prehen_home: _prehen_home
   } do
     conn =
       post(build_conn(), "/api/sessions", %{
@@ -253,7 +253,7 @@ defmodule Prehen.Integration.WebInboxTest do
   end
 
   test "returns a classified create failure when the profile implementation is misconfigured" do
-    set_registry([fake_profile()], [])
+    set_registry([PiAgentFixture.profile("coder", implementation: "missing_impl")], [])
 
     conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
 
@@ -261,7 +261,7 @@ defmodule Prehen.Integration.WebInboxTest do
              json_response(conn, 422)
 
     assert message =~ ":agent_implementation_not_found"
-    assert message =~ "coder_impl"
+    assert message =~ "missing_impl"
   end
 
   test "stopping a retained inbox session is idempotent" do

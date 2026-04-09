@@ -30,7 +30,6 @@ defmodule PrehenWeb.ProviderControllerTest do
     llm_routes: {}
     channels: {}
     mounts: {}
-    runtimes: {}
     """)
 
     on_exit(fn ->
@@ -153,7 +152,6 @@ defmodule PrehenWeb.ProviderControllerTest do
     llm_routes: {}
     channels: {}
     mounts: {}
-    runtimes: {}
     """)
 
     File.mkdir_p!(Path.join([prehen_home, "providers", "legacy-moonshot"]))

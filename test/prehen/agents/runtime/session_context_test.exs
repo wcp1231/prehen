@@ -91,10 +91,9 @@ defmodule Prehen.Agents.Runtime.SessionContextTest do
       model: "gpt-5",
       prompt_profile: "coder_default",
       implementation: %Implementation{
-        name: "pi_coding_agent",
-        command: "pi",
-        args: [],
-        wrapper: Prehen.Agents.Wrappers.PiCodingAgent
+        name: "builtin_agent",
+        module: Prehen.Agents.Transports.Nif,
+        opts: %{poll_interval_ms: 100}
       },
       workspace: "/tmp/project",
       system_prompt: "You are Prehen coder.",
@@ -104,7 +103,7 @@ defmodule Prehen.Agents.Runtime.SessionContextTest do
 
     assert {:ok, context} = Runtime.session_context(session_config)
     assert context.agent_id == "coder"
-    assert context.runtime_id == "pi_coding_agent"
+    assert context.runtime_id == "builtin_agent"
     assert context.workspace == "/tmp/project"
   end
 
@@ -115,10 +114,9 @@ defmodule Prehen.Agents.Runtime.SessionContextTest do
       model: "gpt-5",
       prompt_profile: "coder_default",
       implementation: %Implementation{
-        name: "pi_coding_agent",
-        command: "pi",
-        args: [],
-        wrapper: Prehen.Agents.Wrappers.PiCodingAgent
+        name: "builtin_agent",
+        module: Prehen.Agents.Transports.Nif,
+        opts: %{poll_interval_ms: 100}
       },
       session_id: "sess_123",
       session_dir: "/tmp/prehen_home/agents/coder/sessions"

@@ -31,7 +31,6 @@ defmodule Prehen.Integration.LLMOpenAIResponsesGatewayTest do
     profiles: []
     channels: {}
     mounts: {}
-    runtimes: {}
     """)
 
     File.mkdir_p!(Path.join([prehen_home, "providers", "openai"]))

@@ -29,11 +29,9 @@ defmodule Prehen.UserConfigTest do
         label: Coder
         description: Writes and reviews code
         implementation:
-          name: pi_coding_agent
+          name: builtin_agent
           opts:
-            command: pi
-            env:
-              PI_LOG: debug
+            poll_interval_ms: 250
         default_llm:
           provider: prehen
           model: coder_default
@@ -67,8 +65,8 @@ defmodule Prehen.UserConfigTest do
                  label: "Coder",
                  description: "Writes and reviews code",
                  implementation: %{
-                   name: "pi_coding_agent",
-                   opts: %{"command" => "pi", "env" => %{"PI_LOG" => "debug"}}
+                   name: "builtin_agent",
+                   opts: %{"poll_interval_ms" => 250}
                  },
                  default_llm: %{"provider" => "prehen", "model" => "coder_default"},
                  default_provider: "github-copilot",
@@ -112,7 +110,7 @@ defmodule Prehen.UserConfigTest do
       - id: reviewer
         label: Reviewer
         implementation:
-          name: builtin_nif
+          name: builtin_agent
           opts: {}
         default_provider: github-copilot
         default_model: gpt-5.4-mini
@@ -127,7 +125,7 @@ defmodule Prehen.UserConfigTest do
                  id: "reviewer",
                  label: "Reviewer",
                  description: nil,
-                 implementation: %{name: "builtin_nif", opts: %{}},
+                 implementation: %{name: "builtin_agent", opts: %{}},
                  default_llm: %{"provider" => "github-copilot", "model" => "gpt-5.4-mini"},
                  default_provider: "github-copilot",
                  default_model: "gpt-5.4-mini",
@@ -154,7 +152,7 @@ defmodule Prehen.UserConfigTest do
     assert {:error, _reason} = UserConfig.load(root: root)
   end
 
-  test "does not accept legacy runtime and runtimes fields as implementation bridges" do
+  test "does not accept legacy runtime field as implementation bridge" do
     root =
       Path.join(
         System.tmp_dir!(),
@@ -171,18 +169,10 @@ defmodule Prehen.UserConfigTest do
         default_provider: openai
         default_model: gpt-5
         enabled: true
-    runtimes:
-      pi:
-        command: pi
-        args:
-          - --mode
-          - json
     """)
 
     assert {:ok, config} = UserConfig.load(root: root)
 
     assert [%{id: "coder", implementation: nil}] = config.profiles
-    refute Map.has_key?(config, :runtimes)
-    refute Map.has_key?(config, :runtime_errors)
   end
 end

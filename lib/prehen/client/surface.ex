@@ -423,7 +423,7 @@ defmodule Prehen.Client.Surface do
         profile
 
       {:error, :not_found} ->
-        %{profile | implementation: %{name: "pi_coding_agent", opts: %{}}}
+        profile
     end
   end
 

@@ -39,7 +39,7 @@ defmodule Prehen.Client.SurfaceTest do
     profile = %Profile{
       name: "broken",
       label: "Broken",
-      implementation: "pi_coding_agent",
+      implementation: "builtin_agent",
       default_provider: "openai",
       default_model: "gpt-5",
       prompt_profile: "broken_default",
