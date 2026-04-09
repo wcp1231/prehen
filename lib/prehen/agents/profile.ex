@@ -38,12 +38,7 @@ defmodule Prehen.Agents.Profile do
   end
 
   def bind_implementation(%__MODULE__{} = profile, implementation) when is_map(implementation) do
-    implementation_name =
-      Map.get(
-        implementation,
-        :name,
-        Map.get(implementation, "name", implementation_name(profile))
-      )
+    implementation_name = Map.get(implementation, :name, Map.get(implementation, "name"))
 
     implementation_opts =
       Map.get(implementation, :opts, Map.get(implementation, "opts", %{}))

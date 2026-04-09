@@ -99,15 +99,11 @@ defmodule Prehen.Agents.RegistryTest do
   test "logs unsupported profiles during init and filters them out" do
     profile = PiAgentFixture.profile("coder")
 
-    script_path =
-      write_executable_script("""
-      #!/bin/sh
-      echo "error: unexpected argument '--mode' found" >&2
-      exit 2
-      """)
-
-    implementation =
-      PiAgentFixture.implementation("coder", %{}, command: script_path, args: [])
+    implementation = %Prehen.Agents.Implementation{
+      name: "coder_impl",
+      module: Prehen.Agents.Transports.Nif,
+      opts: %{}
+    }
 
     log =
       capture_log(fn ->
@@ -130,8 +126,11 @@ defmodule Prehen.Agents.RegistryTest do
   test "logs stdout excerpts for stdout-based protocol failures" do
     profile = PiAgentFixture.profile("coder")
 
-    implementation =
-      PiAgentFixture.implementation("coder", %{"FAKE_PI_MODE" => "invalid_header"})
+    implementation = %Prehen.Agents.Implementation{
+      name: "coder_impl",
+      module: Prehen.Agents.Transports.Nif,
+      opts: %{"FAKE_PI_MODE" => "invalid_header"}
+    }
 
     log =
       capture_log(fn ->
@@ -160,7 +159,12 @@ defmodule Prehen.Agents.RegistryTest do
     on_exit(fn -> File.rm_rf(prehen_home) end)
 
     profile = PiAgentFixture.profile("coder")
-    implementation = PiAgentFixture.implementation("coder")
+
+    implementation = %Prehen.Agents.Implementation{
+      name: "coder_impl",
+      module: Prehen.Agents.Transports.Nif,
+      opts: %{}
+    }
 
     assert {:ok, state} =
              Registry.init(
@@ -182,8 +186,7 @@ defmodule Prehen.Agents.RegistryTest do
       default_provider: "github-copilot",
       default_model: "gpt-5.4-mini",
       prompt_profile: "coder_default",
-      workspace_policy: %{mode: "scoped"},
-      wrapper: CapturingWrapper
+      workspace_policy: %{mode: "scoped"}
     }
 
     log =
@@ -225,11 +228,14 @@ defmodule Prehen.Agents.RegistryTest do
       default_provider: "prehen",
       default_model: "coder_default",
       prompt_profile: "coder_default",
-      workspace_policy: %{mode: "scoped"},
-      wrapper: CapturingWrapper
+      workspace_policy: %{mode: "scoped"}
     }
 
-    implementation = PiAgentFixture.implementation("coder", %{}, wrapper: CapturingWrapper)
+    implementation = %Prehen.Agents.Implementation{
+      name: "coder_impl",
+      module: Prehen.Agents.Transports.Nif,
+      opts: %{}
+    }
 
     llm_catalog = %Prehen.LLM.Catalog{
       providers: %{
@@ -294,18 +300,13 @@ defmodule Prehen.Agents.RegistryTest do
       default_provider: "openai",
       default_model: "gpt-5",
       prompt_profile: "coder_default",
-      workspace_policy: %{mode: "scoped"},
-      wrapper: CapturingWrapper
+      workspace_policy: %{mode: "scoped"}
     }
 
     implementation = %Prehen.Agents.Implementation{
       name: "builtin_nif",
-      transport: :nif,
-      command: "builtin_nif",
-      args: [],
-      env: %{},
-      opts: %{},
-      wrapper: CapturingWrapper
+      module: Prehen.Agents.Transports.Nif,
+      opts: %{}
     }
 
     assert {:ok, state} =
@@ -332,18 +333,13 @@ defmodule Prehen.Agents.RegistryTest do
       default_provider: "openai",
       default_model: "gpt-5",
       prompt_profile: "coder_default",
-      workspace_policy: %{mode: "scoped"},
-      wrapper: TransportUnavailableWrapper
+      workspace_policy: %{mode: "scoped"}
     }
 
     implementation = %Prehen.Agents.Implementation{
       name: "builtin_nif",
-      transport: :nif,
-      command: "builtin_nif",
-      args: [],
-      env: %{},
-      opts: %{},
-      wrapper: TransportUnavailableWrapper
+      module: Prehen.Agents.Transports.Nif,
+      opts: %{}
     }
 
     assert {:ok, state} =
@@ -379,7 +375,12 @@ defmodule Prehen.Agents.RegistryTest do
     end)
 
     profile = PiAgentFixture.profile("coder")
-    implementation = PiAgentFixture.implementation("coder", %{}, wrapper: CapturingWrapper)
+
+    implementation = %Prehen.Agents.Implementation{
+      name: "coder_impl",
+      module: Prehen.Agents.Transports.Nif,
+      opts: %{}
+    }
 
     assert {:ok, state} =
              Registry.init(
@@ -421,11 +422,14 @@ defmodule Prehen.Agents.RegistryTest do
       default_provider: "prehen",
       default_model: "coder_default",
       prompt_profile: "coder_default",
-      workspace_policy: %{mode: "scoped"},
-      wrapper: CapturingWrapper
+      workspace_policy: %{mode: "scoped"}
     }
 
-    implementation = PiAgentFixture.implementation("coder", %{}, wrapper: CapturingWrapper)
+    implementation = %Prehen.Agents.Implementation{
+      name: "coder_impl",
+      module: Prehen.Agents.Transports.Nif,
+      opts: %{}
+    }
 
     llm_catalog = %Prehen.LLM.Catalog{
       providers: %{},
@@ -465,11 +469,14 @@ defmodule Prehen.Agents.RegistryTest do
       default_provider: "prehen",
       default_model: "coder_default",
       prompt_profile: "coder_default",
-      workspace_policy: %{mode: "scoped"},
-      wrapper: CapturingWrapper
+      workspace_policy: %{mode: "scoped"}
     }
 
-    implementation = PiAgentFixture.implementation("coder", %{}, wrapper: CapturingWrapper)
+    implementation = %Prehen.Agents.Implementation{
+      name: "coder_impl",
+      module: Prehen.Agents.Transports.Nif,
+      opts: %{}
+    }
 
     log =
       capture_log(fn ->
@@ -495,17 +502,5 @@ defmodule Prehen.Agents.RegistryTest do
     assert implementation.opts == %{poll_interval_ms: 100}
 
     assert {:error, :not_found} = Implementations.fetch("missing")
-  end
-
-  defp write_executable_script(contents) do
-    path =
-      Path.join(
-        System.tmp_dir!(),
-        "prehen_registry_script_#{System.unique_integer([:positive])}.sh"
-      )
-
-    File.write!(path, contents)
-    File.chmod!(path, 0o755)
-    path
   end
 end

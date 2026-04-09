@@ -70,6 +70,58 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
            } = Profile.bind_implementation(profile, implementation)
   end
 
+  test "bind_implementation/2 accepts atom-keyed implementation map" do
+    profile = %Profile{name: "coder", implementation: nil}
+
+    bound =
+      Profile.bind_implementation(profile, %{
+        name: "builtin_nif",
+        opts: %{poll_interval_ms: 321}
+      })
+
+    assert %Profile{
+             implementation: %ImplementationRef{
+               name: "builtin_nif",
+               opts: %{poll_interval_ms: 321}
+             }
+           } = bound
+  end
+
+  test "bind_implementation/2 accepts string-keyed implementation map" do
+    profile = %Profile{name: "coder", implementation: nil}
+
+    bound =
+      Profile.bind_implementation(profile, %{
+        "name" => "builtin_nif",
+        "opts" => %{"poll_interval_ms" => 456}
+      })
+
+    assert %Profile{
+             implementation: %ImplementationRef{
+               name: "builtin_nif",
+               opts: %{"poll_interval_ms" => 456}
+             }
+           } = bound
+  end
+
+  test "bind_implementation/2 keeps profile unchanged for map input missing name" do
+    profile = %Profile{name: "coder", implementation: nil}
+
+    assert profile == Profile.bind_implementation(profile, %{opts: %{poll_interval_ms: 200}})
+  end
+
+  test "bind_implementation/2 keeps profile unchanged for map input with blank name" do
+    profile = %Profile{name: "coder", implementation: nil}
+
+    assert profile == Profile.bind_implementation(profile, %{name: "  ", opts: %{}})
+  end
+
+  test "bind_implementation/2 keeps profile unchanged for map input with invalid opts" do
+    profile = %Profile{name: "coder", implementation: nil}
+
+    assert profile == Profile.bind_implementation(profile, %{name: "builtin_nif", opts: :bad})
+  end
+
   test "built-in implementation catalog exposes builtin_nif" do
     assert {:ok, implementation} = Implementations.fetch("builtin_nif")
     assert implementation.name == "builtin_nif"
