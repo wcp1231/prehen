@@ -15,6 +15,11 @@ defmodule Prehen.Agents.Profile do
     :default_model,
     :prompt_profile,
     :workspace_policy,
+    :command,
+    :wrapper,
+    :transport,
+    args: [],
+    env: %{},
     metadata: %{}
   ]
 
@@ -22,12 +27,17 @@ defmodule Prehen.Agents.Profile do
           name: String.t(),
           label: String.t() | nil,
           description: String.t() | nil,
-          implementation: String.t() | ImplementationRef.t() | nil,
+          implementation: ImplementationRef.t() | nil,
           default_llm: map() | nil,
           default_provider: String.t() | nil,
           default_model: String.t() | nil,
           prompt_profile: String.t() | nil,
           workspace_policy: map() | nil,
+          command: String.t() | nil,
+          wrapper: module() | atom() | nil,
+          transport: atom() | nil,
+          args: [String.t()],
+          env: map(),
           metadata: map()
         }
 
@@ -92,7 +102,6 @@ defmodule Prehen.Agents.Profile do
   defp normalize_optional_string(_value), do: nil
 
   defp implementation_name(%__MODULE__{implementation: %ImplementationRef{name: name}}), do: name
-  defp implementation_name(%__MODULE__{implementation: name}) when is_binary(name), do: name
   defp implementation_name(%__MODULE__{name: name}), do: name
 
   defp with_implementation_ref(%__MODULE__{} = profile, name, opts) do

@@ -45,7 +45,6 @@ defmodule Prehen.Application do
 
     [
       agent_profiles: Map.get(config, :agent_profiles, []),
-      agent_implementations: Map.get(config, :agent_implementations, []),
       llm_catalog: llm_catalog,
       llm_catalog_status:
         normalize_llm_catalog_status(Map.get(config, :llm_catalog_status), llm_catalog),

@@ -5,7 +5,9 @@ defmodule Prehen.Agents.Registry do
   require Logger
 
   alias Prehen.Agents.Implementation
+  alias Prehen.Agents.Implementations
   alias Prehen.Agents.Profile
+  alias Prehen.Agents.Profile.ImplementationRef
   alias Prehen.Agents.SessionConfig
   alias Prehen.Config
   alias Prehen.ProfileEnvironment
@@ -38,7 +40,7 @@ defmodule Prehen.Agents.Registry do
   @impl true
   def init(opts) do
     profiles = Keyword.get(opts, :profiles, [])
-    implementations = Keyword.get(opts, :implementations, [])
+    custom_implementations = Keyword.get(opts, :implementations, [])
     llm_catalog = Keyword.get(opts, :llm_catalog)
 
     llm_catalog_status =
@@ -46,7 +48,14 @@ defmodule Prehen.Agents.Registry do
 
     prehen_home = Keyword.get(opts, :prehen_home)
 
-    {:ok, build_state(profiles, implementations, llm_catalog, llm_catalog_status, prehen_home)}
+    {:ok,
+     build_state(
+       profiles,
+       custom_implementations,
+       llm_catalog,
+       llm_catalog_status,
+       prehen_home
+     )}
   end
 
   @impl true
@@ -62,7 +71,17 @@ defmodule Prehen.Agents.Registry do
     {:reply, Map.fetch(state.implementations_by_name, to_string(name)), state}
   end
 
-  defp build_state(profiles, implementations, llm_catalog, llm_catalog_status, prehen_home) do
+  defp build_state(
+         profiles,
+         custom_implementations,
+         llm_catalog,
+         llm_catalog_status,
+         prehen_home
+       ) do
+    implementations =
+      Implementations.all()
+      |> Enum.concat(custom_implementations)
+
     implementations_by_name =
       Map.new(implementations, fn
         %Implementation{name: name} = implementation -> {name, implementation}
@@ -95,7 +114,6 @@ defmodule Prehen.Agents.Registry do
       supported_ordered: supported_profiles,
       supported_by_name:
         Map.new(supported_profiles, fn %Profile{name: name} = profile -> {name, profile} end),
-      implementations_ordered: implementations,
       implementations_by_name: implementations_by_name
     }
   end
@@ -108,8 +126,7 @@ defmodule Prehen.Agents.Registry do
          prehen_home
        ) do
     with {:ok, implementation} <- implementation_for_profile(profile, implementations_by_name),
-         {:ok, wrapper} <- wrapper_module(implementation),
-         :ok <- export_support_check(wrapper),
+         :ok <- export_support_check(implementation.module),
          {:ok, session_config} <-
            support_check_session_config(
              profile,
@@ -118,7 +135,7 @@ defmodule Prehen.Agents.Registry do
              llm_catalog_status,
              prehen_home
            ),
-         :ok <- support_check_wrapper(wrapper, implementation, session_config) do
+         :ok <- support_check_wrapper(implementation, session_config) do
       {:ok, profile}
     end
   end
@@ -132,10 +149,10 @@ defmodule Prehen.Agents.Registry do
        ),
        do: {:error, :invalid_profile}
 
-  defp export_support_check(wrapper) do
-    case Code.ensure_loaded(wrapper) do
-      {:module, ^wrapper} ->
-        if function_exported?(wrapper, :support_check, 1) do
+  defp export_support_check(module) when is_atom(module) do
+    case Code.ensure_loaded(module) do
+      {:module, ^module} ->
+        if function_exported?(module, :support_check, 1) do
           :ok
         else
           {:error, :missing_support_check}
@@ -146,34 +163,30 @@ defmodule Prehen.Agents.Registry do
     end
   end
 
-  defp implementation_for_profile(
-         %Profile{implementation: implementation_name},
-         implementations_by_name
-       )
-       when is_binary(implementation_name) and implementation_name != "" do
-    case Map.fetch(implementations_by_name, implementation_name) do
-      {:ok, implementation} -> {:ok, implementation}
-      :error -> {:error, {:implementation_not_found, implementation_name}}
-    end
-  end
+  defp export_support_check(_module), do: {:error, :invalid_implementation_module}
 
   defp implementation_for_profile(
-         %Profile{command: command, args: args, env: env, wrapper: wrapper} = profile,
-         _implementations_by_name
+         %Profile{implementation: implementation_ref},
+         implementations_by_name
        )
-       when (is_binary(command) and command != "") or is_list(command) do
-    with {:ok, normalized_command, normalized_args} <- normalize_command(command, args),
-         {:ok, normalized_wrapper} <- wrapper_module(%{wrapper: wrapper}) do
+       when is_map(implementation_ref) do
+    with {:ok, %ImplementationRef{} = normalized_ref} <- ImplementationRef.new(implementation_ref),
+         {:ok, %Implementation{} = implementation} <-
+           Map.fetch(implementations_by_name, normalized_ref.name) do
       {:ok,
        %Implementation{
-         name: profile.implementation || profile.name,
-         transport: profile.transport || :stdio,
-         command: normalized_command,
-         args: normalized_args,
-         env: normalize_env(env),
-         opts: %{},
-         wrapper: normalized_wrapper
+         implementation
+         | opts: Map.merge(implementation.opts || %{}, normalized_ref.opts || %{})
        }}
+    else
+      {:error, :missing_name} ->
+        {:error, :invalid_profile}
+
+      {:error, :invalid_opts} ->
+        {:error, :invalid_profile}
+
+      :error ->
+        {:error, {:implementation_not_found, implementation_ref_name(implementation_ref)}}
     end
   end
 
@@ -192,12 +205,11 @@ defmodule Prehen.Agents.Registry do
            Config.resolve_session_config(
              %{
                agent_profiles: [profile],
-               agent_implementations: [implementation],
                llm_catalog: llm_catalog,
                llm_catalog_status: llm_catalog_status,
                prehen_home: prehen_home
              },
-             []
+             implementation: implementation
            ),
          system_prompt <-
            PromptBuilder.build(
@@ -215,43 +227,24 @@ defmodule Prehen.Agents.Registry do
          | workspace: profile_environment.workspace_dir,
            profile_dir: profile_environment.profile_dir,
            runtime_id: implementation.name,
-           transport_id: implementation.transport || profile.transport,
+           implementation: implementation,
            system_prompt: system_prompt
        }}
     end
   end
 
-  defp support_check_wrapper(wrapper, %Implementation{transport: :nif}, session_config) do
-    case wrapper.support_check(session_config) do
-      :ok -> :ok
+  defp support_check_wrapper(
+         %Implementation{module: Prehen.Agents.Transports.Nif} = implementation,
+         session_config
+       ) do
+    case implementation.module.support_check(session_config) do
       {:error, :transport_unavailable} -> :ok
       other -> other
     end
   end
 
-  defp support_check_wrapper(wrapper, _implementation, session_config),
-    do: wrapper.support_check(session_config)
-
-  defp wrapper_module(%Implementation{wrapper: wrapper}), do: wrapper_module(%{wrapper: wrapper})
-
-  defp wrapper_module(%{wrapper: wrapper}) when is_atom(wrapper), do: {:ok, wrapper}
-  defp wrapper_module(_implementation), do: {:error, :missing_wrapper}
-
-  defp normalize_command([command | extra_args], args)
-       when is_binary(command) and command != "" do
-    {:ok, command, Enum.map(extra_args ++ List.wrap(args), &to_string/1)}
-  end
-
-  defp normalize_command(command, args) when is_binary(command) and command != "" do
-    {:ok, command, Enum.map(List.wrap(args), &to_string/1)}
-  end
-
-  defp normalize_command(_command, _args), do: {:error, :missing_command}
-
-  defp normalize_env(env) when is_map(env),
-    do: Map.new(env, fn {key, value} -> {to_string(key), to_string(value)} end)
-
-  defp normalize_env(_env), do: %{}
+  defp support_check_wrapper(%Implementation{module: module}, session_config),
+    do: module.support_check(session_config)
 
   defp log_unsupported_profile(%Profile{name: name}, reason) do
     Logger.warning(fn ->
@@ -294,6 +287,13 @@ defmodule Prehen.Agents.Registry do
 
   defp normalize_llm_catalog_status(_status, llm_catalog) when not is_nil(llm_catalog), do: :valid
   defp normalize_llm_catalog_status(_status, _llm_catalog), do: :absent
+
+  defp implementation_ref_name(%ImplementationRef{name: name}), do: name
+
+  defp implementation_ref_name(ref) when is_map(ref),
+    do: Map.get(ref, :name, Map.get(ref, "name"))
+
+  defp implementation_ref_name(_ref), do: nil
 
   defp supported_ordered(state), do: Map.get(state, :supported_ordered, state.ordered)
   defp supported_by_name(state), do: Map.get(state, :supported_by_name, state.by_name)

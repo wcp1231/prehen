@@ -254,7 +254,9 @@ defmodule Prehen.Gateway.SessionWorkerTest do
     refute Map.has_key?(session, :agent_session_id)
   end
 
-  test "unwraps child startup shutdown reasons so string diagnostics survive", %{workspace: workspace} do
+  test "unwraps child startup shutdown reasons so string diagnostics survive", %{
+    workspace: workspace
+  } do
     assert {:error, "Workspace directory does not exist"} =
              SessionWorker.start_session(
                session_config(
@@ -445,7 +447,6 @@ defmodule Prehen.Gateway.SessionWorkerTest do
       provider: "openai",
       model: "gpt-5",
       runtime_id: "coder_impl",
-      transport_id: :stdio,
       prompt_profile: "coder_default",
       workspace_policy: %{mode: "scoped"},
       implementation: implementation(),

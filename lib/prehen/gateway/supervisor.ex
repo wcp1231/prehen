@@ -26,7 +26,6 @@ defmodule Prehen.Gateway.Supervisor do
 
     [
       profiles: Keyword.get(opts, :agent_profiles, []),
-      implementations: Keyword.get(opts, :agent_implementations, []),
       llm_catalog: llm_catalog,
       llm_catalog_status:
         normalize_llm_catalog_status(Keyword.get(opts, :llm_catalog_status), llm_catalog),

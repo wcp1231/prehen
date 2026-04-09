@@ -30,17 +30,18 @@ defmodule Prehen.Gateway.Router do
   end
 
   defp bind_implementation(%Profile{implementation: implementation} = profile)
-       when is_binary(implementation) and implementation != "" do
-    with {:ok, bound_implementation} <- Registry.fetch_implementation(implementation) do
-      {:ok, Profile.bind_implementation(profile, bound_implementation)}
-    else
-      :error -> {:error, {:agent_implementation_not_found, implementation}}
-    end
-  end
+       when is_map(implementation) do
+    implementation_name = Map.get(implementation, :name, Map.get(implementation, "name"))
 
-  defp bind_implementation(%Profile{command: command} = profile)
-       when is_binary(command) or is_list(command) do
-    {:ok, profile}
+    with implementation_name when is_binary(implementation_name) and implementation_name != "" <-
+           implementation_name,
+         {:ok, _bound_implementation} <- Registry.fetch_implementation(implementation_name) do
+      {:ok, profile}
+    else
+      nil -> {:error, :invalid_agent_profile}
+      "" -> {:error, :invalid_agent_profile}
+      :error -> {:error, {:agent_implementation_not_found, implementation_name}}
+    end
   end
 
   defp bind_implementation(_profile), do: {:error, :invalid_agent_profile}

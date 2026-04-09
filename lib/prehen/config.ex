@@ -4,7 +4,9 @@ defmodule Prehen.Config do
   require Logger
 
   alias Prehen.Agents.Implementation
+  alias Prehen.Agents.Implementations
   alias Prehen.Agents.Profile
+  alias Prehen.Agents.Profile.ImplementationRef
   alias Prehen.Agents.RuntimeContract
   alias Prehen.Agents.SessionConfig
   alias Prehen.Home
@@ -34,7 +36,6 @@ defmodule Prehen.Config do
 
     log_dropped_user_runtimes(user_config)
 
-    agent_implementations = agent_implementations_config(overrides, user_config)
     agent_profiles = agent_profiles_config(overrides, user_config)
 
     %{
@@ -44,8 +45,7 @@ defmodule Prehen.Config do
       mounts: Map.get(user_config, :mounts, %{}),
       llm_catalog: llm_catalog,
       llm_catalog_status: llm_catalog_status,
-      agent_profiles: agent_profiles,
-      agent_implementations: agent_implementations
+      agent_profiles: agent_profiles
     }
   end
 
@@ -58,8 +58,8 @@ defmodule Prehen.Config do
 
     with {:ok, profile} <- resolve_profile(Map.get(config, :agent_profiles, []), opts),
          {:ok, implementation} <-
-           resolve_implementation(
-             Map.get(config, :agent_implementations, []),
+           resolve_implementation_override(
+             Keyword.get(opts, :implementation),
              profile.implementation
            ),
          {:ok, llm_defaults} <-
@@ -82,7 +82,6 @@ defmodule Prehen.Config do
          model: llm_defaults.model,
          llm_route: llm_defaults.llm_route,
          runtime_id: implementation.name,
-         transport_id: implementation.transport || profile.transport,
          prompt_profile: prompt_profile,
          workspace_policy: profile.workspace_policy,
          implementation: implementation,
@@ -187,14 +186,16 @@ defmodule Prehen.Config do
     else
       user_config
       |> Map.get(:profiles, [])
-      |> bridge_user_profiles()
+      |> bridge_user_profiles(user_config)
       |> normalize_agent_profiles()
     end
   end
 
-  defp bridge_user_profiles(profiles) when is_list(profiles) do
+  defp bridge_user_profiles(profiles, user_config) when is_list(profiles) do
+    runtimes = Map.get(user_config, :runtimes, %{})
+
     Enum.reduce(profiles, [], fn profile, acc ->
-      case bridge_user_profile(profile) do
+      case bridge_user_profile(profile, runtimes) do
         {:ok, bridged_profile} ->
           [bridged_profile | acc]
 
@@ -206,26 +207,7 @@ defmodule Prehen.Config do
     |> Enum.reverse()
   end
 
-  defp bridge_user_profiles(_profiles), do: []
-
-  defp agent_implementations_config(overrides, user_config) do
-    cond do
-      Keyword.has_key?(overrides, :agent_implementations) ->
-        overrides
-        |> Keyword.fetch!(:agent_implementations)
-        |> normalize_agent_implementations()
-
-      user_runtimes_present?(user_config) ->
-        user_config
-        |> Map.get(:runtimes, %{})
-        |> bridge_user_runtimes()
-        |> normalize_agent_implementations()
-
-      true ->
-        default_agent_implementations()
-        |> normalize_agent_implementations()
-    end
-  end
+  defp bridge_user_profiles(_profiles, _user_config), do: []
 
   defp normalize_agent_profiles(%{} = profiles) do
     profiles
@@ -260,30 +242,11 @@ defmodule Prehen.Config do
 
   defp normalize_agent_profiles(_profiles), do: []
 
-  defp bridge_user_runtimes(runtimes) when is_map(runtimes) do
-    Enum.reduce(runtimes, [], fn {name, attrs}, acc ->
-      case RuntimeConfig.build_implementation(name, attrs) do
-        {:ok, implementation} ->
-          [implementation | acc]
-
-        {:error, reason} ->
-          Logger.warning(
-            "Dropped user runtime #{inspect(name)}: #{format_runtime_drop_reason(reason)}"
-          )
-
-          acc
-      end
-    end)
-    |> Enum.reverse()
-  end
-
-  defp bridge_user_runtimes(_runtimes), do: []
-
-  defp bridge_user_profile(profile) when is_map(profile) do
+  defp bridge_user_profile(profile, runtimes) when is_map(profile) do
     with :ok <- enabled_profile(profile),
          {:ok, name} <- required_user_string(profile, :id),
          {:ok, label} <- required_user_string(profile, :label),
-         {:ok, implementation} <- user_runtime_implementation(profile),
+         {:ok, implementation} <- user_runtime_implementation(profile, runtimes),
          {:ok, default_llm} <- required_profile_default_llm(profile) do
       default_provider = default_llm_provider(default_llm)
       default_model = default_llm_model(default_llm)
@@ -306,7 +269,7 @@ defmodule Prehen.Config do
     end
   end
 
-  defp bridge_user_profile(_profile), do: {:drop, :invalid_profile}
+  defp bridge_user_profile(_profile, _runtimes), do: {:drop, :invalid_profile}
 
   defp required_profile_default_llm(attrs) when is_map(attrs) do
     case normalize_profile_default_llm(attrs) do
@@ -375,43 +338,10 @@ defmodule Prehen.Config do
   defp default_llm_model(%{"model" => model}) when is_binary(model), do: model
   defp default_llm_model(_default_llm), do: nil
 
-  defp normalize_agent_implementations(%{} = implementations) do
-    implementations
-    |> Enum.map(fn {name, attrs} ->
-      attrs
-      |> Map.new()
-      |> Map.put_new(:name, name)
-    end)
-    |> normalize_agent_implementations()
-  end
-
-  defp normalize_agent_implementations(implementations) when is_list(implementations) do
-    implementations
-    |> Enum.reduce([], fn
-      %Implementation{} = implementation, acc ->
-        case normalize_implementation(Map.from_struct(implementation)) do
-          {:ok, normalized_implementation} -> [normalized_implementation | acc]
-          :error -> acc
-        end
-
-      attrs, acc when is_map(attrs) ->
-        case normalize_implementation(attrs) do
-          {:ok, implementation} -> [implementation | acc]
-          :error -> acc
-        end
-
-      _other, acc ->
-        acc
-    end)
-    |> Enum.reverse()
-  end
-
-  defp normalize_agent_implementations(_implementations), do: []
-
   defp normalize_profile(attrs) do
     with {:ok, name} <- required_string(attrs, :name),
          {:ok, label} <- required_string(attrs, :label),
-         {:ok, implementation} <- required_string(attrs, :implementation),
+         {:ok, implementation} <- required_implementation_ref(attrs),
          {:ok, default_llm} <- required_profile_default_llm(attrs),
          {:ok, prompt_profile} <- required_string(attrs, :prompt_profile),
          {:ok, workspace_policy} <- required_map(attrs, :workspace_policy) do
@@ -429,32 +359,7 @@ defmodule Prehen.Config do
          default_model: default_model,
          prompt_profile: prompt_profile,
          workspace_policy: workspace_policy,
-         command: normalize_optional_command(fetch_attr(attrs, :command)),
-         args: normalize_args(fetch_attr(attrs, :args)),
-         env: normalize_env(fetch_attr(attrs, :env)),
-         transport: normalize_transport(fetch_attr(attrs, :transport)),
-         wrapper: normalize_wrapper(fetch_attr(attrs, :wrapper)),
          metadata: normalize_metadata(fetch_attr(attrs, :metadata))
-       }}
-    else
-      _ -> :error
-    end
-  end
-
-  defp normalize_implementation(attrs) do
-    with {:ok, name} <- required_string(attrs, :name),
-         {:ok, transport} <- required_implementation_transport(attrs),
-         {:ok, wrapper} <- required_wrapper(attrs, :wrapper),
-         {:ok, command, args, env, opts} <- normalize_implementation_launch(attrs, transport) do
-      {:ok,
-       %Implementation{
-         name: name,
-         transport: transport,
-         command: command,
-         args: args,
-         env: env,
-         opts: opts,
-         wrapper: wrapper
        }}
     else
       _ -> :error
@@ -483,33 +388,17 @@ defmodule Prehen.Config do
     end
   end
 
-  defp required_wrapper(attrs, key) do
-    case normalize_wrapper(fetch_attr(attrs, key)) do
-      nil -> :error
-      wrapper -> {:ok, wrapper}
-    end
+  defp required_implementation_ref(attrs) do
+    attrs
+    |> fetch_attr(:implementation)
+    |> normalize_implementation_ref()
   end
 
-  defp required_implementation_transport(attrs) do
-    case implementation_transport(attrs) do
-      nil -> :error
-      transport -> {:ok, transport}
-    end
-  end
+  defp normalize_implementation_ref(%ImplementationRef{} = implementation_ref),
+    do: {:ok, implementation_ref}
 
-  defp normalize_implementation_launch(attrs, :stdio) do
-    with {:ok, command} <- required_string(attrs, :command) do
-      {:ok, command, normalize_args(fetch_attr(attrs, :args)),
-       normalize_env(fetch_attr(attrs, :env)), normalize_opts(fetch_attr(attrs, :opts))}
-    end
-  end
-
-  defp normalize_implementation_launch(attrs, :nif) do
-    {:ok, normalize_optional_string(fetch_attr(attrs, :command)), [],
-     normalize_env(fetch_attr(attrs, :env)), normalize_opts(fetch_attr(attrs, :opts))}
-  end
-
-  defp normalize_implementation_launch(_attrs, _transport), do: :error
+  defp normalize_implementation_ref(value) when is_map(value), do: ImplementationRef.new(value)
+  defp normalize_implementation_ref(_value), do: :error
 
   defp required_user_string(attrs, key) do
     case normalize_optional_string(fetch_attr(attrs, key)) do
@@ -518,13 +407,45 @@ defmodule Prehen.Config do
     end
   end
 
-  defp user_runtime_implementation(profile) do
+  defp user_runtime_implementation(profile, runtimes) do
     case normalize_optional_string(fetch_attr(profile, :runtime)) do
-      "pi" -> {:ok, "pi_coding_agent"}
-      "builtin" -> {:ok, "builtin_nif"}
-      runtime -> {:error, {:unsupported_runtime, runtime}}
+      "pi" ->
+        with {:ok, opts} <- runtime_opts("pi", runtimes) do
+          {:ok, %ImplementationRef{name: "pi_coding_agent", opts: opts}}
+        end
+
+      "builtin" ->
+        {:ok, %ImplementationRef{name: "builtin_nif", opts: %{}}}
+
+      runtime ->
+        {:error, {:unsupported_runtime, runtime}}
     end
   end
+
+  defp runtime_opts(runtime_name, runtimes) when is_map(runtimes) do
+    case Map.fetch(runtimes, runtime_name) do
+      {:ok, attrs} ->
+        case RuntimeConfig.build_implementation(runtime_name, attrs) do
+          {:ok, implementation} -> {:ok, runtime_implementation_opts(implementation)}
+          {:error, reason} -> {:error, reason}
+        end
+
+      :error ->
+        {:ok, %{}}
+    end
+  end
+
+  defp runtime_opts(_runtime_name, _runtimes), do: {:ok, %{}}
+
+  defp runtime_implementation_opts(%{command: command, args: args, env: env}) do
+    %{
+      command: command,
+      args: List.wrap(args),
+      env: normalize_env(env)
+    }
+  end
+
+  defp runtime_implementation_opts(_implementation), do: %{}
 
   defp normalize_optional_string(nil), do: nil
 
@@ -539,33 +460,6 @@ defmodule Prehen.Config do
   defp normalize_optional_string(_value), do: nil
 
   defp default_prompt_profile(name), do: "#{name}_default"
-
-  defp default_agent_implementations do
-    [
-      %{
-        name: "builtin_nif",
-        transport: :nif,
-        env: %{},
-        opts: %{},
-        wrapper: Prehen.Agents.Transports.Nif
-      },
-      %{
-        name: "pi_coding_agent",
-        transport: :stdio,
-        command: pi_coding_agent_command(),
-        args: [],
-        env: %{},
-        opts: %{},
-        wrapper: Prehen.Agents.Wrappers.PiCodingAgent
-      }
-    ]
-  end
-
-  defp user_runtimes_present?(user_config) do
-    runtime_count = user_config |> Map.get(:runtimes, %{}) |> map_size()
-    error_count = user_config |> Map.get(:runtime_errors, %{}) |> map_size()
-    runtime_count + error_count > 0
-  end
 
   defp log_dropped_user_runtimes(user_config) do
     user_config
@@ -643,15 +537,40 @@ defmodule Prehen.Config do
     end
   end
 
-  defp resolve_implementation(implementations, implementation_name) do
-    case Enum.find(implementations, fn
-           %Implementation{name: ^implementation_name} -> true
-           _implementation -> false
-         end) do
-      nil -> {:error, {:not_found, implementation_name}}
-      implementation -> {:ok, implementation}
+  defp resolve_implementation(%ImplementationRef{} = implementation_ref) do
+    with {:ok, %Implementation{} = implementation} <-
+           Implementations.fetch(implementation_ref.name) do
+      {:ok,
+       %Implementation{
+         implementation
+         | opts: Map.merge(implementation.opts || %{}, implementation_ref.opts || %{})
+       }}
+    else
+      {:error, :not_found} -> {:error, {:not_found, implementation_ref.name}}
     end
   end
+
+  defp resolve_implementation(implementation_ref) when is_map(implementation_ref) do
+    with {:ok, normalized_ref} <- ImplementationRef.new(implementation_ref) do
+      resolve_implementation(normalized_ref)
+    else
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp resolve_implementation(_implementation), do: {:error, {:not_found, :implementation}}
+
+  defp resolve_implementation_override(
+         %Implementation{} = implementation,
+         _profile_implementation
+       ),
+       do: {:ok, implementation}
+
+  defp resolve_implementation_override(nil, profile_implementation),
+    do: resolve_implementation(profile_implementation)
+
+  defp resolve_implementation_override(_implementation, _profile_implementation),
+    do: {:error, {:not_found, :implementation}}
 
   defp resolve_prompt_profile(profile, opts) do
     {:ok, normalize_optional_string(Keyword.get(opts, :prompt_profile)) || profile.prompt_profile}
@@ -737,47 +656,10 @@ defmodule Prehen.Config do
     end
   end
 
-  defp normalize_optional_command([command | args]) when is_binary(command) do
-    [command | Enum.map(args, &to_string/1)]
-  end
-
-  defp normalize_optional_command(command) when is_binary(command), do: command
-  defp normalize_optional_command(_command), do: nil
-
-  defp normalize_args(args) when is_list(args), do: Enum.map(args, &to_string/1)
-  defp normalize_args(_args), do: []
-
   defp normalize_env(env) when is_map(env),
     do: Map.new(env, fn {key, value} -> {to_string(key), to_string(value)} end)
 
   defp normalize_env(_env), do: %{}
-
-  defp normalize_opts(opts) when is_map(opts), do: opts
-  defp normalize_opts(_opts), do: %{}
-
-  defp normalize_transport(nil), do: :stdio
-  defp normalize_transport(:nif), do: :nif
-  defp normalize_transport("nif"), do: :nif
-  defp normalize_transport(:stdio), do: :stdio
-  defp normalize_transport("stdio"), do: :stdio
-  defp normalize_transport(module) when is_atom(module), do: module
-  defp normalize_transport(_transport), do: :stdio
-
-  defp implementation_transport(attrs) do
-    case fetch_attr(attrs, :transport) do
-      nil ->
-        infer_implementation_transport(fetch_attr(attrs, :wrapper))
-
-      transport ->
-        normalize_transport(transport)
-    end
-  end
-
-  defp infer_implementation_transport(Prehen.Agents.Transports.Nif), do: :nif
-  defp infer_implementation_transport(_wrapper), do: :stdio
-
-  defp normalize_wrapper(wrapper) when is_atom(wrapper), do: wrapper
-  defp normalize_wrapper(_wrapper), do: nil
 
   defp normalize_metadata(metadata) when is_map(metadata), do: metadata
   defp normalize_metadata(_metadata), do: %{}

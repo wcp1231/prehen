@@ -3,12 +3,18 @@ defmodule Prehen.Agents.Implementations do
 
   alias Prehen.Agents.Implementation
   alias Prehen.Agents.Transports.Nif
+  alias Prehen.Agents.Wrappers.PiCodingAgent
 
   @builtin %{
     "builtin_nif" => %Implementation{
       name: "builtin_nif",
       module: Nif,
       opts: %{poll_interval_ms: 100}
+    },
+    "pi_coding_agent" => %Implementation{
+      name: "pi_coding_agent",
+      module: PiCodingAgent,
+      opts: %{command: "pi", args: [], env: %{}}
     }
   }
 
