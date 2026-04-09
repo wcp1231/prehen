@@ -78,15 +78,15 @@ User-facing config now lives in `~/.prehen/config.yaml`.
 Example:
 
 ```yaml
-runtimes:
-  pi:
-    command: pi
-    env: {}
-
 profiles:
   - id: coder
     label: Coder
-    runtime: pi
+    implementation:
+      name: pi_coding_agent
+      opts:
+        command: pi
+        args: []
+        env: {}
     default_llm:
       provider: prehen
       model: coder_default

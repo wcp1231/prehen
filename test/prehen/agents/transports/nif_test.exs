@@ -485,7 +485,11 @@ defmodule Prehen.Agents.Transports.NifTest do
       provider: "openai",
       model: "nif_stub",
       runtime_id: "prehen-agent",
-      transport_id: :nif,
+      implementation: %{
+        name: "builtin_nif",
+        module: Nif,
+        opts: %{poll_interval_ms: 100}
+      },
       prompt_profile: "coder_default",
       workspace: tmp_path("workspace"),
       system_prompt: "You are Prehen coder.",
@@ -543,6 +547,7 @@ defmodule Prehen.Agents.Transports.NifTest do
       ensure_table()
       runtime = self()
       :ets.insert(@table, {{runtime, :last_open_json}, config_json})
+
       session_dir_exists =
         case Jason.decode(config_json) do
           {:ok, %{"session_dir" => session_dir}} when is_binary(session_dir) ->
@@ -584,7 +589,8 @@ defmodule Prehen.Agents.Transports.NifTest do
       end
     end
 
-    def send_message(host_session, request_json) when is_integer(host_session) and is_binary(request_json) do
+    def send_message(host_session, request_json)
+        when is_integer(host_session) and is_binary(request_json) do
       ensure_table()
       runtime = runtime_for_send(host_session)
       current = sent_messages(runtime)

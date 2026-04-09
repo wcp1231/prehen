@@ -8,7 +8,6 @@ defmodule Prehen.Gateway.SessionWorkerTest do
   alias Prehen.Gateway.SessionRegistry
   alias Prehen.Gateway.SessionWorker
   alias Prehen.MCP.SessionAuth
-  alias Prehen.TestSupport.PiAgentFixture
   alias Prehen.VFS.MountTable
 
   defmodule BrokenOpenWrapper do
@@ -126,7 +125,7 @@ defmodule Prehen.Gateway.SessionWorkerTest do
   setup do
     previous_trap_exit = Process.flag(:trap_exit, true)
     InboxProjection.reset()
-    workspace = PiAgentFixture.workspace!("session_worker")
+    workspace = tmp_workspace!("session_worker")
 
     on_exit(fn ->
       Process.flag(:trap_exit, previous_trap_exit)
@@ -232,7 +231,7 @@ defmodule Prehen.Gateway.SessionWorkerTest do
                      name: "broken_impl",
                      command: "noop",
                      args: [],
-                     wrapper: BrokenOpenWrapper
+                     module: BrokenOpenWrapper
                    )
                ),
                gateway_session_id: "gw_broken",
@@ -267,7 +266,7 @@ defmodule Prehen.Gateway.SessionWorkerTest do
                      name: "broken_string_impl",
                      command: "noop",
                      args: [],
-                     wrapper: BrokenOpenStringWrapper
+                     module: BrokenOpenStringWrapper
                    )
                ),
                gateway_session_id: "gw_broken_string",
@@ -420,7 +419,7 @@ defmodule Prehen.Gateway.SessionWorkerTest do
                      name: "capture_impl",
                      command: "capture",
                      args: [],
-                     wrapper: OpenSessionCaptureWrapper
+                     module: OpenSessionCaptureWrapper
                    )
                ),
                gateway_session_id: "gw_capture",
@@ -460,9 +459,16 @@ defmodule Prehen.Gateway.SessionWorkerTest do
   end
 
   defp implementation(overrides \\ []) do
-    base = PiAgentFixture.implementation("coder", %{}, name: "coder_impl")
+    base = %{
+      name: "coder_impl",
+      module: Prehen.Agents.Wrappers.PiCodingAgent,
+      command: System.find_executable("python3") || "python3",
+      args: [Path.expand("../../support/fake_pi_json_agent.py", __DIR__)],
+      env: %{},
+      opts: %{}
+    }
 
-    struct!(base, Enum.into(overrides, %{}))
+    Map.merge(base, Enum.into(overrides, %{}))
   end
 
   defp wait_until(fun, attempts \\ 20)
@@ -504,5 +510,16 @@ defmodule Prehen.Gateway.SessionWorkerTest do
 
   defp expected_mcp_capabilities do
     Prehen.Tools.Names.all()
+  end
+
+  defp tmp_workspace!(label) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "prehen_session_worker_#{label}_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(path)
+    path
   end
 end

@@ -296,13 +296,13 @@ defmodule Prehen.Gateway.SessionWorker do
 
   defp wrapper_module(%SessionConfig{implementation: implementation})
        when is_map(implementation) do
-    case Map.get(implementation, :wrapper) || Map.get(implementation, "wrapper") do
+    case Map.get(implementation, :module) || Map.get(implementation, "module") do
       module when is_atom(module) -> {:ok, module}
-      _ -> {:error, :unsupported_wrapper}
+      _ -> {:error, :unsupported_implementation_module}
     end
   end
 
-  defp wrapper_module(_session_config), do: {:error, :unsupported_wrapper}
+  defp wrapper_module(_session_config), do: {:error, :unsupported_implementation_module}
 
   defp safe_stop_wrapper(wrapper_module, wrapper)
        when is_atom(wrapper_module) and is_pid(wrapper) do
@@ -480,7 +480,10 @@ defmodule Prehen.Gateway.SessionWorker do
   end
 
   defp normalize_start_error({:shutdown, reason}), do: normalize_start_error(reason)
-  defp normalize_start_error({{_kind, reason}, _child}) when is_tuple(reason), do: normalize_start_error(reason)
+
+  defp normalize_start_error({{_kind, reason}, _child}) when is_tuple(reason),
+    do: normalize_start_error(reason)
+
   defp normalize_start_error({{_kind, reason}, _child}), do: normalize_start_error(reason)
   defp normalize_start_error({reason, _child}) when is_binary(reason), do: reason
   defp normalize_start_error({reason, _child}) when is_atom(reason), do: reason
