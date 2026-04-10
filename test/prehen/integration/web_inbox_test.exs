@@ -6,7 +6,7 @@ defmodule Prehen.Integration.WebInboxTest do
   import Phoenix.ConnTest
 
   alias Prehen.Gateway.InboxProjection
-  alias Prehen.TestSupport.PiAgentFixture
+  alias Prehen.TestSupport.BuiltinAgentFixture
 
   @endpoint PrehenWeb.Endpoint
 
@@ -14,7 +14,7 @@ defmodule Prehen.Integration.WebInboxTest do
     InboxProjection.reset()
 
     original =
-      PiAgentFixture.replace_registry!(
+      BuiltinAgentFixture.replace_registry!(
         set_registry_state([fake_profile()], fake_implementations())
       )
 
@@ -28,7 +28,7 @@ defmodule Prehen.Integration.WebInboxTest do
     write_profile_home!(prehen_home, "unsupported")
 
     on_exit(fn ->
-      PiAgentFixture.restore_registry!(original)
+      BuiltinAgentFixture.restore_registry!(original)
       restore_prehen_home(previous_prehen_home)
       File.rm_rf(prehen_home)
     end)
@@ -253,7 +253,7 @@ defmodule Prehen.Integration.WebInboxTest do
   end
 
   test "returns a classified create failure when the profile implementation is misconfigured" do
-    set_registry([PiAgentFixture.profile("coder", implementation: "missing_impl")], [])
+    set_registry([BuiltinAgentFixture.profile("coder", implementation: "missing_impl")], [])
 
     conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
 
@@ -378,7 +378,7 @@ defmodule Prehen.Integration.WebInboxTest do
   end
 
   defp fake_profile(name \\ "coder", label \\ "Coder") do
-    PiAgentFixture.profile(name,
+    BuiltinAgentFixture.profile(name,
       label: label,
       description: description_for(name),
       prompt_profile: "#{name}_default"
@@ -395,17 +395,17 @@ defmodule Prehen.Integration.WebInboxTest do
 
   defp fake_implementation(name) do
     profile_name = String.replace_suffix(name, "_impl", "")
-    PiAgentFixture.implementation(profile_name, %{}, name: name)
+    BuiltinAgentFixture.implementation(profile_name, %{}, name: name)
   end
 
   defp set_registry(profiles, implementations, supported_names \\ nil) do
-    PiAgentFixture.replace_registry!(
+    BuiltinAgentFixture.replace_registry!(
       set_registry_state(profiles, implementations, supported_names)
     )
   end
 
   defp set_registry_state(profiles, implementations, supported_names \\ nil) do
-    PiAgentFixture.registry_state(profiles, implementations, supported_names)
+    BuiltinAgentFixture.registry_state(profiles, implementations, supported_names)
   end
 
   defp description_for("coder"), do: "General coding profile"

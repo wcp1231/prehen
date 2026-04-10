@@ -16,6 +16,7 @@ defmodule Prehen.Agents.Transports.NifTest do
 
   test "native module exports host-backed entrypoints" do
     assert {:module, _} = Code.ensure_loaded(Prehen.Agents.Transports.Nif.Native)
+    assert function_exported?(Prehen.Agents.Transports.Nif.Native, :availability, 0)
     assert function_exported?(Prehen.Agents.Transports.Nif.Native, :open_session, 1)
     assert function_exported?(Prehen.Agents.Transports.Nif.Native, :register_notifier, 3)
     assert function_exported?(Prehen.Agents.Transports.Nif.Native, :send_message, 2)
@@ -36,6 +37,20 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert {:ok, runtime} = Nif.start_link(session_context: session_context())
     assert {:error, :transport_unavailable} = Nif.open_session(runtime, session_context())
     assert :ok = Nif.stop(runtime)
+  end
+
+  test "support_check uses explicit native availability probe" do
+    session_config = put_in(session_config().implementation[:opts], %{native_module: NativeStub})
+
+    assert :ok = Nif.support_check(session_config)
+    assert 1 == NativeStub.availability_calls()
+  end
+
+  test "support_check returns transport_unavailable when native availability probe fails" do
+    session_config =
+      put_in(session_config().implementation[:opts], %{native_module: NativeUnavailableStub})
+
+    assert {:error, :transport_unavailable} = Nif.support_check(session_config)
   end
 
   test "unloaded runtime abort_turn maps to transport_unavailable" do
@@ -733,6 +748,13 @@ defmodule Prehen.Agents.Transports.NifTest do
       :ets.insert(@table, {{runtime, :open_reply}, reply})
     end
 
+    def availability do
+      ensure_table()
+      current = availability_calls()
+      :ets.insert(@table, {:availability_calls, current + 1})
+      :ok
+    end
+
     def open_session(config_json) when is_binary(config_json) do
       ensure_table()
       runtime = self()
@@ -933,6 +955,15 @@ defmodule Prehen.Agents.Transports.NifTest do
       end
     end
 
+    def availability_calls do
+      ensure_table()
+
+      case :ets.lookup(@table, :availability_calls) do
+        [{:availability_calls, calls}] -> calls
+        _ -> 0
+      end
+    end
+
     defp runtime_for_send(host_session) do
       ensure_table()
 
@@ -966,6 +997,10 @@ defmodule Prehen.Agents.Transports.NifTest do
           wait_for_continue(runtime)
       end
     end
+  end
+
+  defmodule NativeUnavailableStub do
+    def availability, do: {:error, :transport_unavailable}
   end
 
   defp wait_until(fun, attempts \\ 20)

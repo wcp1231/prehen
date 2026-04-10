@@ -33,7 +33,7 @@ defmodule Prehen.Agents.Profile do
 
   def bind_implementation(%__MODULE__{} = profile, %Implementation{} = implementation) do
     implementation_name = implementation.name
-    implementation_opts = implementation.opts || %{}
+    implementation_opts = implementation.opts
     with_implementation_ref(profile, implementation_name, implementation_opts)
   end
 

@@ -645,7 +645,7 @@ defmodule Prehen.Gateway.SessionWorkerTest do
   defp implementation(overrides \\ []) do
     base = %{
       name: "builtin_agent",
-      module: Prehen.TestSupport.PiAgentFixture,
+      module: Prehen.TestSupport.BuiltinAgentFixture,
       opts: %{}
     }
 

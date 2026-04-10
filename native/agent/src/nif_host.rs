@@ -47,6 +47,14 @@ pub fn open_session<'a>(env: Env<'a>, config_json: String) -> Term<'a> {
     }
 }
 
+#[rustler::nif]
+pub fn availability<'a>(env: Env<'a>) -> Term<'a> {
+    match host() {
+        Ok(_) => encode_ok0(env),
+        Err(err) => encode_error(env, err),
+    }
+}
+
 #[rustler::nif(schedule = "DirtyCpu")]
 pub fn drain_events<'a>(env: Env<'a>, host_session: HostSessionId) -> Term<'a> {
     match host().and_then(|h| h.drain_events(host_session).map_err(|err| err.to_string())) {
@@ -126,6 +134,7 @@ mod tests {
         use std::ffi::CStr;
 
         let expected: BTreeMap<String, u32> = [
+            ("availability".to_string(), 0_u32),
             ("open_session".to_string(), 1_u32),
             ("register_notifier".to_string(), 3_u32),
             ("send_message".to_string(), 2_u32),

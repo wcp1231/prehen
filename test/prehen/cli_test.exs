@@ -4,10 +4,11 @@ defmodule Prehen.CLITest do
   import ExUnit.CaptureIO
 
   alias Prehen.Client.Surface
-  alias Prehen.TestSupport.PiAgentFixture
+  alias Prehen.TestSupport.BuiltinAgentFixture
 
   setup do
-    original = PiAgentFixture.replace_registry!(PiAgentFixture.registry_state("coder"))
+    original =
+      BuiltinAgentFixture.replace_registry!(BuiltinAgentFixture.registry_state("coder"))
     prehen_home = tmp_prehen_home("cli")
     previous_prehen_home = System.get_env("PREHEN_HOME")
 
@@ -15,7 +16,7 @@ defmodule Prehen.CLITest do
     write_profile_home!(prehen_home, "coder")
 
     on_exit(fn ->
-      PiAgentFixture.restore_registry!(original)
+      BuiltinAgentFixture.restore_registry!(original)
       restore_prehen_home(previous_prehen_home)
       File.rm_rf(prehen_home)
     end)

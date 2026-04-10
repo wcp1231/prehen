@@ -40,7 +40,6 @@ defmodule Prehen.Agents.Registry do
   @impl true
   def init(opts) do
     profiles = Keyword.get(opts, :profiles, [])
-    custom_implementations = Keyword.get(opts, :implementations, [])
     llm_catalog = Keyword.get(opts, :llm_catalog)
 
     llm_catalog_status =
@@ -51,7 +50,6 @@ defmodule Prehen.Agents.Registry do
     {:ok,
      build_state(
        profiles,
-       custom_implementations,
        llm_catalog,
        llm_catalog_status,
        prehen_home
@@ -73,14 +71,11 @@ defmodule Prehen.Agents.Registry do
 
   defp build_state(
          profiles,
-         custom_implementations,
          llm_catalog,
          llm_catalog_status,
          prehen_home
        ) do
-    implementations =
-      Implementations.all()
-      |> Enum.concat(custom_implementations)
+    implementations = Implementations.all()
 
     implementations_by_name =
       Map.new(implementations, fn
@@ -176,7 +171,7 @@ defmodule Prehen.Agents.Registry do
       {:ok,
        %Implementation{
          implementation
-         | opts: Map.merge(implementation.opts || %{}, normalized_ref.opts || %{})
+         | opts: Map.merge(implementation.opts, normalized_ref.opts || %{})
        }}
     else
       {:error, :missing_name} ->

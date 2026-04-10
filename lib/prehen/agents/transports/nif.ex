@@ -918,9 +918,10 @@ defmodule Prehen.Agents.Transports.Nif do
 
   defp probe_native_availability(native) when is_atom(native) do
     with {:module, ^native} <- Code.ensure_loaded(native) do
-      case safe_native_open_probe(native) do
+      case safe_native_availability_probe(native) do
+        :ok -> :ok
         {:error, :transport_unavailable} -> {:error, :transport_unavailable}
-        _ -> :ok
+        _ -> {:error, :transport_unavailable}
       end
     else
       _ -> {:error, :transport_unavailable}
@@ -929,9 +930,9 @@ defmodule Prehen.Agents.Transports.Nif do
 
   defp probe_native_availability(_native), do: {:error, :transport_unavailable}
 
-  defp safe_native_open_probe(native) do
+  defp safe_native_availability_probe(native) do
     try do
-      native.open_session("")
+      native.availability()
     rescue
       _error -> {:error, :transport_unavailable}
     catch

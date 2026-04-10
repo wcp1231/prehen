@@ -1,3 +1,0 @@
-{"type":"session","version":3,"id":"pi_1","cwd":"/tmp"}
-{"type":"message_update","message":{"role":"assistant","content":[]},"assistantMessageEvent":{"type":"text_delta","delta":"hello"}}
-{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"hello"}]}]}

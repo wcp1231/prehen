@@ -1,9 +1,0 @@
-{"type":"session","version":3,"id":"pi_1","cwd":"/tmp"}
-{"type":"agent_start"}
-{"type":"turn_start"}
-{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}
-{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}
-{"type":"message_update","message":{"role":"assistant","content":[]},"assistantMessageEvent":{"type":"text_delta","delta":"hello"}}
-{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}}
-{"type":"turn_end","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]},"toolResults":[]}
-{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"hello"}]}]}

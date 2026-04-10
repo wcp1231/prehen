@@ -7,7 +7,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
   alias Prehen.Gateway.InboxProjection
   alias Prehen.Gateway.SessionWorker
   alias Prehen.MCP.SessionAuth
-  alias Prehen.TestSupport.PiAgentFixture
+  alias Prehen.TestSupport.BuiltinAgentFixture
 
   @endpoint PrehenWeb.Endpoint
 
@@ -15,8 +15,8 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     InboxProjection.reset()
 
     original =
-      PiAgentFixture.replace_registry!(
-        PiAgentFixture.registry_state([coder_profile()], [coder_implementation()])
+      BuiltinAgentFixture.replace_registry!(
+        BuiltinAgentFixture.registry_state([coder_profile()], [coder_implementation()])
       )
 
     prehen_home = tmp_prehen_home("platform_runtime")
@@ -26,7 +26,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     write_profile_home!(prehen_home, "coder")
 
     on_exit(fn ->
-      PiAgentFixture.restore_registry!(original)
+      BuiltinAgentFixture.restore_registry!(original)
       restore_prehen_home(previous_prehen_home)
       File.rm_rf(prehen_home)
     end)
@@ -100,7 +100,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
   end
 
   test "POST /api/sessions returns a classified error for a misconfigured implementation" do
-    set_registry([PiAgentFixture.profile("coder", implementation: "missing_impl")], [])
+    set_registry([BuiltinAgentFixture.profile("coder", implementation: "missing_impl")], [])
 
     conn = post(build_conn(), "/api/sessions", %{"agent" => "coder"})
 
@@ -118,7 +118,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     original =
       set_registry(
         [
-          PiAgentFixture.profile("coder", default_provider: nil, default_model: nil)
+          BuiltinAgentFixture.profile("coder", default_provider: nil, default_model: nil)
           |> Map.put(:default_llm, %{provider: "prehen", model: "coder_default"})
         ],
         [coder_implementation()]
@@ -140,7 +140,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
     mounts: {}
     """)
 
-    on_exit(fn -> PiAgentFixture.restore_registry!(original) end)
+    on_exit(fn -> BuiltinAgentFixture.restore_registry!(original) end)
 
     conn = get(build_conn(), "/api/agents")
 
@@ -278,7 +278,7 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
         [coder_implementation()]
       )
 
-    on_exit(fn -> PiAgentFixture.restore_registry!(original) end)
+    on_exit(fn -> BuiltinAgentFixture.restore_registry!(original) end)
 
     write_config!(prehen_home, """
     mounts:
@@ -330,11 +330,13 @@ defmodule Prehen.Integration.PlatformRuntimeTest do
 
   defp wait_until(_fun, 0), do: {:error, :timeout}
 
-  defp coder_profile, do: PiAgentFixture.profile("coder")
-  defp coder_implementation, do: PiAgentFixture.implementation("coder")
+  defp coder_profile, do: BuiltinAgentFixture.profile("coder")
+  defp coder_implementation, do: BuiltinAgentFixture.implementation("coder")
 
   defp set_registry(profiles, implementations) do
-    PiAgentFixture.replace_registry!(PiAgentFixture.registry_state(profiles, implementations))
+    BuiltinAgentFixture.replace_registry!(
+      BuiltinAgentFixture.registry_state(profiles, implementations)
+    )
   end
 
   defp write_profile_home!(prehen_home, profile_name) do

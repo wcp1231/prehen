@@ -392,7 +392,7 @@ defmodule Prehen.Client.Surface do
       {:ok,
        %Implementation{
          implementation
-         | opts: Map.merge(implementation.opts || %{}, override_opts || %{})
+         | opts: Map.merge(implementation.opts, override_opts || %{})
        }}
     end
   end
@@ -413,7 +413,7 @@ defmodule Prehen.Client.Surface do
     %{
       name: implementation.name,
       module: implementation.module,
-      opts: implementation.opts || %{}
+      opts: implementation.opts
     }
   end
 

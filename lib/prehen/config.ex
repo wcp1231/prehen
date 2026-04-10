@@ -483,7 +483,7 @@ defmodule Prehen.Config do
       {:ok,
        %Implementation{
          implementation
-         | opts: Map.merge(implementation.opts || %{}, implementation_ref.opts || %{})
+         | opts: Map.merge(implementation.opts, implementation_ref.opts)
        }}
     else
       {:error, :not_found} -> {:error, {:not_found, implementation_ref.name}}
@@ -504,7 +504,7 @@ defmodule Prehen.Config do
     %{
       name: implementation.name,
       module: implementation.module,
-      opts: implementation.opts || %{}
+      opts: implementation.opts
     }
   end
 

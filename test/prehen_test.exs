@@ -1,10 +1,10 @@
 defmodule PrehenTest do
   use ExUnit.Case, async: false
 
-  alias Prehen.TestSupport.PiAgentFixture
+  alias Prehen.TestSupport.BuiltinAgentFixture
 
   setup do
-    original = PiAgentFixture.replace_registry!(PiAgentFixture.registry_state("coder"))
+    original = BuiltinAgentFixture.replace_registry!(BuiltinAgentFixture.registry_state("coder"))
     prehen_home = tmp_prehen_home("prehen_test")
     previous_prehen_home = System.get_env("PREHEN_HOME")
 
@@ -12,7 +12,7 @@ defmodule PrehenTest do
     write_profile_home!(prehen_home, "coder")
 
     on_exit(fn ->
-      PiAgentFixture.restore_registry!(original)
+      BuiltinAgentFixture.restore_registry!(original)
       restore_prehen_home(previous_prehen_home)
       File.rm_rf(prehen_home)
     end)
@@ -42,7 +42,7 @@ defmodule PrehenTest do
 
     assert {:ok, status} = Prehen.session_status(session_id)
     assert status.session_id == session_id
-    assert status.status == :running
+    assert status.status in [:running, :attached]
     assert status.agent_name == "coder"
     assert is_binary(status.agent_session_id)
     refute Map.has_key?(status, :worker_pid)

@@ -6,84 +6,8 @@ defmodule Prehen.Agents.RegistryTest do
   alias Prehen.Agents.Registry
   alias Prehen.Agents.Implementations
 
-  defmodule CapturingWrapper do
-    use GenServer
-
-    alias Prehen.Agents.Wrapper
-
-    @behaviour Wrapper
-
-    @impl Wrapper
-    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
-
-    @impl Wrapper
-    def open_session(wrapper, attrs), do: GenServer.call(wrapper, {:open_session, attrs})
-
-    @impl Wrapper
-    def send_message(wrapper, attrs), do: GenServer.call(wrapper, {:send_message, attrs})
-
-    @impl Wrapper
-    def send_control(wrapper, attrs), do: GenServer.call(wrapper, {:send_control, attrs})
-
-    @impl Wrapper
-    def recv_event(wrapper, timeout), do: GenServer.call(wrapper, {:recv_event, timeout})
-
-    @impl Wrapper
-    def support_check(session_config) do
-      if pid = Process.get(:registry_test_pid) do
-        send(pid, {:registry_support_check_session_config, session_config})
-      end
-
-      :ok
-    end
-
-    @impl Wrapper
-    def stop(wrapper), do: GenServer.stop(wrapper)
-
-    @impl true
-    def init(opts), do: {:ok, Keyword.get(opts, :session_config)}
-
-    @impl true
-    def handle_call(_message, _from, state), do: {:reply, :ok, state}
-  end
-
-  defmodule TransportUnavailableWrapper do
-    use GenServer
-
-    alias Prehen.Agents.Wrapper
-
-    @behaviour Wrapper
-
-    @impl Wrapper
-    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
-
-    @impl Wrapper
-    def open_session(wrapper, attrs), do: GenServer.call(wrapper, {:open_session, attrs})
-
-    @impl Wrapper
-    def send_message(wrapper, attrs), do: GenServer.call(wrapper, {:send_message, attrs})
-
-    @impl Wrapper
-    def send_control(wrapper, attrs), do: GenServer.call(wrapper, {:send_control, attrs})
-
-    @impl Wrapper
-    def recv_event(wrapper, timeout), do: GenServer.call(wrapper, {:recv_event, timeout})
-
-    @impl Wrapper
-    def support_check(_session_config), do: {:error, :transport_unavailable}
-
-    @impl Wrapper
-    def stop(wrapper), do: GenServer.stop(wrapper)
-
-    @impl true
-    def init(opts), do: {:ok, Keyword.get(opts, :session_config)}
-
-    @impl true
-    def handle_call(_message, _from, state), do: {:reply, :ok, state}
-  end
-
   defmodule NativeAvailableProbe do
-    def open_session(_invalid_json), do: {:error, "invalid host session config: expected value"}
+    def availability, do: :ok
   end
 
   setup do
@@ -131,31 +55,12 @@ defmodule Prehen.Agents.RegistryTest do
     assert log =~ "invalid_profile"
   end
 
-  test "keeps supported custom implementation profiles when support_check runs" do
-    prehen_home =
-      Path.join(
-        System.tmp_dir!(),
-        "prehen_registry_support_#{System.unique_integer([:positive])}"
-      )
+  test "uses the internal builtin implementation catalog only" do
+    profile = profile("coder", "builtin_agent", implementation_opts: %{native_module: NativeAvailableProbe})
 
-    System.put_env("PREHEN_HOME", prehen_home)
-    on_exit(fn -> File.rm_rf(prehen_home) end)
+    assert {:ok, state} = Registry.init(profiles: [profile])
 
-    profile = profile("coder", "builtin_agent")
-
-    assert {:ok, state} =
-             Registry.init(
-               profiles: [profile],
-               implementations: [
-                 %Prehen.Agents.Implementation{
-                   name: "builtin_agent",
-                   module: CapturingWrapper,
-                   opts: %{}
-                 }
-               ]
-             )
-
-    assert state.ordered == [profile]
+    assert Map.keys(state.implementations_by_name) == ["builtin_agent"]
     assert state.supported_ordered == [profile]
     assert Map.has_key?(state.supported_by_name, "coder")
   end
@@ -183,78 +88,6 @@ defmodule Prehen.Agents.RegistryTest do
     assert log =~ "implementation_not_found"
     assert log =~ "missing_impl"
     refute log =~ "invalid_profile"
-  end
-
-  test "support check session config resolves route-backed defaults consistently" do
-    prehen_home =
-      Path.join(
-        System.tmp_dir!(),
-        "prehen_registry_route_#{System.unique_integer([:positive])}"
-      )
-
-    System.put_env("PREHEN_HOME", prehen_home)
-    Process.put(:registry_test_pid, self())
-
-    on_exit(fn ->
-      Process.delete(:registry_test_pid)
-      File.rm_rf(prehen_home)
-    end)
-
-    profile = %Prehen.Agents.Profile{
-      name: "coder",
-      label: "Coder",
-      implementation: %{name: "builtin_agent", opts: %{}},
-      default_llm: %{provider: "prehen", model: "coder_default"},
-      default_provider: "prehen",
-      default_model: "coder_default",
-      prompt_profile: "coder_default",
-      workspace_policy: %{mode: "scoped"}
-    }
-
-    llm_catalog = %Prehen.LLM.Catalog{
-      providers: %{
-        "github-copilot" => %Prehen.LLM.Provider{
-          name: "github-copilot",
-          adapter: :openai_compatible,
-          base_url: "https://api.openai.com/v1",
-          auth_ref: "github-copilot"
-        }
-      },
-      routes: %{
-        "coder_default" => %Prehen.LLM.Route{
-          name: "coder_default",
-          primary: %{provider: "github-copilot", model: "gpt-5.4-mini"},
-          fallbacks: []
-        }
-      }
-    }
-
-    assert {:ok, state} =
-             Registry.init(
-               profiles: [profile],
-               implementations: [
-                 %Prehen.Agents.Implementation{
-                   name: "builtin_agent",
-                   module: CapturingWrapper,
-                   opts: %{}
-                 }
-               ],
-               llm_catalog: llm_catalog
-             )
-
-    assert state.supported_ordered == [profile]
-
-    assert_receive {:registry_support_check_session_config,
-                    %Prehen.Agents.SessionConfig{
-                      provider: "prehen",
-                      model: "coder_default",
-                      llm_route: "coder_default",
-                      session_id: session_id,
-                      session_dir: session_dir
-                    }}
-
-    assert session_id =~ ~r/^sess_[0-9a-f]+$/
-    assert session_dir == Path.join([prehen_home, "agents", "coder", "sessions"])
   end
 
   test "support check carries runtime identity for built-in implementations when nif runtime is available" do
@@ -329,59 +162,6 @@ defmodule Prehen.Agents.RegistryTest do
 
     assert state.supported_ordered == [profile]
     assert Map.has_key?(state.supported_by_name, "coder")
-  end
-
-  test "support check session config uses the explicit registry prehen_home for session_dir" do
-    explicit_root =
-      Path.join(
-        System.tmp_dir!(),
-        "prehen_registry_explicit_root_#{System.unique_integer([:positive])}"
-      )
-
-    ambient_root =
-      Path.join(
-        System.tmp_dir!(),
-        "prehen_registry_ambient_root_#{System.unique_integer([:positive])}"
-      )
-
-    System.put_env("PREHEN_HOME", ambient_root)
-    Process.put(:registry_test_pid, self())
-
-    on_exit(fn ->
-      Process.delete(:registry_test_pid)
-      File.rm_rf(explicit_root)
-      File.rm_rf(ambient_root)
-    end)
-
-    profile =
-      profile("coder", "builtin_agent")
-
-    assert {:ok, state} =
-             Registry.init(
-               profiles: [profile],
-               implementations: [
-                 %Prehen.Agents.Implementation{
-                   name: "builtin_agent",
-                   module: CapturingWrapper,
-                   opts: %{}
-                 }
-               ],
-               prehen_home: explicit_root
-             )
-
-    assert state.supported_ordered == [profile]
-
-    assert_receive {:registry_support_check_session_config,
-                    %Prehen.Agents.SessionConfig{
-                      session_id: session_id,
-                      session_dir: session_dir,
-                      profile_name: "coder",
-                      profile_dir: profile_dir
-                    }}
-
-    assert session_id =~ ~r/^sess_[0-9a-f]+$/
-    assert profile_dir == Path.join([explicit_root, "profiles", "coder"])
-    assert session_dir == Path.join([explicit_root, "agents", "coder", "sessions"])
   end
 
   test "support check rejects a route-backed profile when the llm route is missing from the catalog" do

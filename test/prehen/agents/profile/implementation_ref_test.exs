@@ -31,7 +31,7 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
 
   test "implementation struct exposes only name/module/opts" do
     keys =
-      %Implementation{name: "builtin_agent"}
+      %Implementation{name: "builtin_agent", module: Prehen.Agents.Transports.Nif}
       |> Map.keys()
       |> Enum.reject(&(&1 == :__struct__))
       |> Enum.sort()
@@ -122,9 +122,9 @@ defmodule Prehen.Agents.Profile.ImplementationRefTest do
     assert profile == Profile.bind_implementation(profile, %{name: "builtin_agent", opts: :bad})
   end
 
-  test "bind_implementation/2 keeps profile unchanged for implementation structs with missing name" do
+  test "bind_implementation/2 keeps profile unchanged for implementation structs with blank name" do
     profile = %Profile{name: "coder", implementation: nil}
-    invalid_implementation = %Implementation{name: nil, module: Prehen.Agents.Transports.Nif}
+    invalid_implementation = %Implementation{name: " ", module: Prehen.Agents.Transports.Nif}
 
     assert profile == Profile.bind_implementation(profile, invalid_implementation)
   end

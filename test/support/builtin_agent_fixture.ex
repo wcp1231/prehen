@@ -1,4 +1,4 @@
-defmodule Prehen.TestSupport.PiAgentFixture do
+defmodule Prehen.TestSupport.BuiltinAgentFixture do
   use GenServer
 
   alias Prehen.Agents.Implementation
@@ -154,7 +154,9 @@ defmodule Prehen.TestSupport.PiAgentFixture do
 
   def handle_call({:open_session, _attrs}, _from, state) do
     agent_session_id = "agent_#{System.unique_integer([:positive])}"
-    {:reply, {:ok, %{agent_session_id: agent_session_id}}, %{state | open?: true, agent_session_id: agent_session_id}}
+
+    {:reply, {:ok, %{agent_session_id: agent_session_id}},
+     %{state | open?: true, agent_session_id: agent_session_id}}
   end
 
   def handle_call({:send_message, _attrs}, _from, %{open?: false} = state) do

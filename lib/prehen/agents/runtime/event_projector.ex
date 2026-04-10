@@ -118,8 +118,8 @@ defmodule Prehen.Agents.Runtime.EventProjector do
   @spec project_for_parser(map(), keyword()) :: {:ok, parser_projection()} | {:error, term()}
   def project_for_parser(raw, opts \\ [])
 
-  # PiJsonV1 is a raw protocol parser, not a runtime event consumer. Keep this strict so
-  # stdout streams cannot "smuggle" canonical session events.
+  # Raw protocol parsers are not runtime event consumers. Keep this strict so
+  # low-level streams cannot "smuggle" canonical session events.
   def project_for_parser(%{"type" => <<"session.", _::binary>>}, _opts),
     do: {:error, :contract_failed}
 
