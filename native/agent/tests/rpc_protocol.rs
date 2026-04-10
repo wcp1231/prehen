@@ -4,6 +4,7 @@
 mod common;
 
 use common::TestHarness;
+use common::{MockHttpResponse, MockHttpServer};
 use prehen_agent::embed::{PrehenAgentRuntime, PrehenAgentSessionConfig, PrehenAgentSessionHandle};
 use prehen_agent::resources::ResourceLoader;
 use prehen_agent::rpc::{RpcOptions, run};
@@ -14,7 +15,6 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
-use common::{MockHttpResponse, MockHttpServer};
 
 fn responses_sse_body(delta: &str) -> String {
     [
@@ -503,11 +503,18 @@ fn rpc_get_messages_returns_linear_messages_after_prompt() {
         let cx = asupersync::Cx::for_testing();
         recv_session_header(&out_rx, "session header").await;
         in_tx
-            .send(&cx, r#"{"id":"0","type":"prompt","message":"hi"}"#.to_string())
+            .send(
+                &cx,
+                r#"{"id":"0","type":"prompt","message":"hi"}"#.to_string(),
+            )
             .await
             .expect("send prompt");
-        let _ = recv_line(&out_rx, "prompt response").await.expect("prompt response");
-        let _ = recv_line(&out_rx, "message update").await.expect("message update");
+        let _ = recv_line(&out_rx, "prompt response")
+            .await
+            .expect("prompt response");
+        let _ = recv_line(&out_rx, "message update")
+            .await
+            .expect("message update");
         let _ = recv_line(&out_rx, "agent end").await.expect("agent end");
 
         in_tx

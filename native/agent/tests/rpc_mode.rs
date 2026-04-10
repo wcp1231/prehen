@@ -263,8 +263,7 @@ fn rpc_get_state_and_prompt() {
     runtime.block_on(async move {
         let temp = tempdir().expect("tempdir");
         let expected_workspace = temp.path().join("workspace").display().to_string();
-        let session =
-            build_session_handle(temp.path(), &format!("{}/v1", server.base_url())).await;
+        let session = build_session_handle(temp.path(), &format!("{}/v1", server.base_url())).await;
         let options = build_options(None);
 
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
@@ -380,7 +379,10 @@ fn rpc_get_state_and_prompt() {
         );
         logger.info_ctx("rpc", "Event timeline", |ctx| {
             ctx.push(("events".into(), event_timeline.join(", ")));
-            ctx.push(("message_update_count".into(), message_update_count.to_string()));
+            ctx.push((
+                "message_update_count".into(),
+                message_update_count.to_string(),
+            ));
         });
 
         drop(in_tx);

@@ -393,8 +393,7 @@ fn rpc_get_messages_with_user_messages() {
 
     runtime.block_on(async move {
         let temp = tempdir().expect("tempdir");
-        let session =
-            build_session_handle(temp.path(), &format!("{}/v1", server.base_url())).await;
+        let session = build_session_handle(temp.path(), &format!("{}/v1", server.base_url())).await;
         let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
@@ -410,7 +409,9 @@ fn rpc_get_messages_with_user_messages() {
         )
         .await;
         assert_ok(&prompt, "prompt");
-        let _ = recv_line(&out_rx, "message_update").await.expect("message update");
+        let _ = recv_line(&out_rx, "message_update")
+            .await
+            .expect("message update");
         let _ = recv_line(&out_rx, "agent_end").await.expect("agent_end");
 
         let resp = send_recv(
@@ -741,8 +742,7 @@ fn rpc_get_state_reflects_linear_session_summary() {
 
     runtime.block_on(async move {
         let temp = tempdir().expect("tempdir");
-        let session =
-            build_session_handle(temp.path(), &format!("{}/v1", server.base_url())).await;
+        let session = build_session_handle(temp.path(), &format!("{}/v1", server.base_url())).await;
         let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
@@ -758,7 +758,9 @@ fn rpc_get_state_reflects_linear_session_summary() {
         )
         .await;
         assert_ok(&prompt, "prompt");
-        let _ = recv_line(&out_rx, "message_update").await.expect("message update");
+        let _ = recv_line(&out_rx, "message_update")
+            .await
+            .expect("message update");
         let _ = recv_line(&out_rx, "agent_end").await.expect("agent_end");
 
         let resp = loop {

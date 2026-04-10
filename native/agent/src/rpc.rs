@@ -634,7 +634,10 @@ mod tests {
         };
 
         let runtime_clone = runtime.clone();
-        let handle = runtime_block_on(runtime, async move { runtime_clone.open_session(config).await });
+        let handle = runtime_block_on(
+            runtime,
+            async move { runtime_clone.open_session(config).await },
+        );
         (temp, handle)
     }
 
@@ -738,7 +741,8 @@ mod tests {
     }
 
     fn find_response<'a>(lines: &'a [String], command: &str) -> Value {
-        lines.iter()
+        lines
+            .iter()
             .map(|line| parse_response(line))
             .find(|value| {
                 value.get("type").and_then(Value::as_str) == Some("response")

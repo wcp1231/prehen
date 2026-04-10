@@ -10,7 +10,8 @@ use crate::model::{
     UserMessage,
 };
 use crate::session_index::{
-    SessionIndex, enqueue_session_index_snapshot_update, is_session_file_path, session_file_stats,
+    SessionIndex, delete_expired_session_path, enqueue_session_index_snapshot_update,
+    is_session_file_path, session_file_stats, session_last_modified_is_expired,
 };
 use asupersync::channel::oneshot;
 use fs4::fs_std::FileExt;
@@ -679,6 +680,16 @@ impl Session {
             ));
         }
 
+        if let Ok((last_modified_ms, _)) = session_file_stats(&path)
+            && session_last_modified_is_expired(last_modified_ms)
+        {
+            let _ = delete_expired_session_path(&path);
+            return Err(Error::session(format!(
+                "Session expired and was removed: {}",
+                path.display()
+            )));
+        }
+
         Self::open_jsonl_with_diagnostics(&path).await
     }
 
@@ -761,6 +772,21 @@ impl Session {
                 "Failed to prune unreadable session from index during recent-session refresh",
             );
             by_path.remove(path);
+        }
+        for path in &scanned.expired_paths {
+            prune_session_index_path(
+                &index,
+                path,
+                "Failed to prune expired session from index during recent-session refresh",
+            );
+            by_path.remove(path);
+            if let Err(err) = delete_expired_session_path(path) {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "Failed to delete expired session during recent-session refresh"
+                );
+            }
         }
         refresh_session_index_entries(
             &index,
@@ -1568,6 +1594,7 @@ struct ScanSessionsResult {
     entries: Vec<SessionPickEntry>,
     refreshed_entries: Vec<SessionPickEntry>,
     failed_paths: Vec<PathBuf>,
+    expired_paths: Vec<PathBuf>,
 }
 
 fn refresh_session_index_entries(
@@ -1601,6 +1628,7 @@ async fn scan_sessions_on_disk(
                 let mut entries = Vec::new();
                 let mut refreshed_entries = Vec::new();
                 let mut failed_paths = Vec::new();
+                let mut expired_paths = Vec::new();
                 let dir_entries = std::fs::read_dir(&path_buf)
                     .map_err(|e| Error::session(format!("Failed to read sessions: {e}")))?;
 
@@ -1615,6 +1643,10 @@ async fn scan_sessions_on_disk(
                         // Optimization: if we already have this file indexed and both mtime and
                         // size match, reuse indexed metadata to avoid a full parse.
                         if let Ok((disk_ms, disk_size)) = session_file_stats(&path) {
+                            if session_last_modified_is_expired(disk_ms) {
+                                expired_paths.push(path);
+                                continue;
+                            }
                             if let Some(known_entry) = known_map.get(&path) {
                                 if can_reuse_known_entry(known_entry, disk_ms, disk_size) {
                                     entries.push(known_entry.clone());
@@ -1624,6 +1656,9 @@ async fn scan_sessions_on_disk(
                         }
 
                         match load_session_meta(&path) {
+                            Ok(meta) if session_last_modified_is_expired(meta.last_modified_ms) => {
+                                expired_paths.push(path);
+                            }
                             Ok(meta) => {
                                 refreshed_entries.push(meta.clone());
                                 entries.push(meta);
@@ -1636,6 +1671,7 @@ async fn scan_sessions_on_disk(
                     entries,
                     refreshed_entries,
                     failed_paths,
+                    expired_paths,
                 })
             })();
             let cx = AgentCx::for_request();
@@ -2741,6 +2777,7 @@ mod tests {
     use super::*;
     use crate::model::{Cost, StopReason, Usage};
     use asupersync::runtime::RuntimeBuilder;
+    use filetime::{FileTime, set_file_mtime};
     use std::future::Future;
 
     fn make_test_message(text: &str) -> SessionMessage {
@@ -4595,6 +4632,29 @@ mod tests {
         assert_eq!(indexed[0].path, path.display().to_string());
         assert_eq!(indexed[0].message_count, 2);
         assert_eq!(indexed[0].name.as_deref(), Some("Refreshed"));
+    }
+
+    #[test]
+    fn test_continue_recent_in_dir_skips_expired_session_and_removes_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut session = Session::create_with_dir(Some(temp.path().to_path_buf()));
+        session.append_message(make_test_message("first"));
+
+        run_async(async { session.save().await }).expect("save session");
+        let path = session.path.clone().expect("session path");
+
+        let old_mtime =
+            FileTime::from_unix_time(chrono::Utc::now().timestamp() - (8 * 24 * 60 * 60), 0);
+        set_file_mtime(&path, old_mtime).expect("set old mtime");
+
+        let resumed = run_async(async {
+            Session::continue_recent_in_dir(Some(temp.path()), &Config::default()).await
+        })
+        .expect("continue recent");
+
+        assert!(resumed.path.is_none(), "expected a fresh unsaved session");
+        assert_eq!(resumed.session_dir, Some(temp.path().to_path_buf()));
+        assert!(!path.exists(), "expired session should be removed");
     }
 
     #[test]

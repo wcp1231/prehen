@@ -78,6 +78,7 @@ asupersync = { version = "=0.2.9", default-features = false, features = ["test-i
 jsonschema = { version = "0.42.0", default-features = false }
 proptest = "1.10.0"
 toml = "1.0.3"
+filetime = "0.2"
 
 # Gap H: jemalloc for 10-20% allocation-heavy path improvement.
 [target.'cfg(not(target_env = "msvc"))'.dependencies]

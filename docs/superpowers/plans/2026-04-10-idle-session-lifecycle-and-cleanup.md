@@ -289,6 +289,8 @@ git commit -m "feat: add runtime idle cleanup for builtin agent sessions"
 
 ### Task 2: Persisted Session Retention (Delivery Slice 2)
 
+Status: Completed on 2026-04-10
+
 **Files:**
 - Modify: `native/agent/src/session.rs`
 - Modify: `native/agent/src/session_index.rs`
@@ -296,7 +298,7 @@ git commit -m "feat: add runtime idle cleanup for builtin agent sessions"
 - Modify: Elixir session listing/projection modules only if expired persisted sessions need explicit user-facing classification
 - Test: `native/agent` session persistence/index tests
 
-- [ ] **Step 1: Write the design-pinning tests for persisted retention**
+- [x] **Step 1: Write the design-pinning tests for persisted retention**
 
 Add Rust tests proving:
 
@@ -304,15 +306,24 @@ Add Rust tests proving:
 - expired sessions are removed from both on-disk session storage and `session_index`
 - resume/open on an expired session fails with an explicit error rather than resurrecting deleted state
 
-- [ ] **Step 2: Implement persisted retention evaluation and cleanup**
+- [x] **Step 2: Implement persisted retention evaluation and cleanup**
 
 Implement retention logic in Rust session persistence/index layers with a default of 7 days and a clearly named configuration hook.
 
-- [ ] **Step 3: Re-run Rust persistence/index coverage**
+- [x] **Step 3: Re-run Rust persistence/index coverage**
 
 Run the focused Rust tests that cover session persistence and indexing.
 
 - [ ] **Step 4: Commit the persisted retention slice**
+
+Validation notes:
+
+- `cargo test expired`
+  - passed: `4 tests, 0 failures`
+- `cargo test continue_recent`
+  - passed: `7 tests, 0 failures`
+- `cargo test embedding_open_session`
+  - passed: `3 tests, 0 failures`
 
 ```bash
 git add native/agent/src/session.rs native/agent/src/session_index.rs native/agent/src/headless.rs

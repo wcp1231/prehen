@@ -2,6 +2,7 @@ mod common;
 
 use asupersync::runtime::RuntimeBuilder;
 use common::{MockHttpResponse, MockHttpServer, TestHarness};
+use filetime::{FileTime, set_file_mtime};
 use prehen_agent::embed::{
     PrehenAgentDeliveryMode, PrehenAgentEvent, PrehenAgentMessageRequest, PrehenAgentRuntime,
     PrehenAgentSessionConfig,
@@ -220,6 +221,43 @@ fn embedding_open_session_creates_or_resumes_linear_session() {
 }
 
 #[test]
+fn embedding_open_session_rejects_and_prunes_expired_existing_session() {
+    let temp = tempdir().expect("tempdir");
+    let runtime = runtime();
+
+    runtime.block_on(async move {
+        let api = PrehenAgentRuntime::new().expect("runtime");
+        let config = valid_config(temp.path());
+        std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
+        std::fs::create_dir_all(&config.workspace).expect("workspace dir");
+
+        let session_path = config.session_dir.join("session-abc.jsonl");
+        let _handle = api
+            .open_session(config.clone())
+            .await
+            .expect("create session");
+        assert!(session_path.exists(), "session file should be created");
+
+        let old_mtime =
+            FileTime::from_unix_time(chrono::Utc::now().timestamp() - (8 * 24 * 60 * 60), 0);
+        set_file_mtime(&session_path, old_mtime).expect("set old mtime");
+
+        let err = match api.open_session(config).await {
+            Ok(_) => panic!("expired session should not resume"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string().to_ascii_lowercase().contains("expired"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !session_path.exists(),
+            "expired session file should be removed"
+        );
+    });
+}
+
+#[test]
 fn embedding_delivery_modes_include_immediate_steer_and_follow_up() {
     let harness =
         TestHarness::new("embedding_delivery_modes_include_immediate_steer_and_follow_up");
@@ -414,7 +452,9 @@ fn embedding_send_message_does_not_persist_invalid_tool_call_placeholders() {
         std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
         std::fs::create_dir_all(&config.workspace).expect("workspace dir");
 
-        let session_path = config.session_dir.join(format!("{}.jsonl", config.session_id));
+        let session_path = config
+            .session_dir
+            .join(format!("{}.jsonl", config.session_id));
         let handle = api.open_session(config).await.expect("open session");
         handle
             .send_message(

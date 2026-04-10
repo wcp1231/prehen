@@ -30,7 +30,10 @@ fn stage_nif_artifact_link() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("failed to resolve repository root from native/agent manifest path")?;
     let profile = std::env::var("PROFILE")?;
     let target_filename = format!("libprehen_agent{}", source_library_suffix());
-    let source_path = manifest_dir.join("target").join(profile).join(target_filename);
+    let source_path = manifest_dir
+        .join("target")
+        .join(profile)
+        .join(target_filename);
     let native_dir = repo_root.join("priv/native");
     let staged_path = native_dir.join(staged_library_name());
 

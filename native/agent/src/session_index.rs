@@ -11,6 +11,8 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const DEFAULT_PERSISTED_SESSION_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionMeta {
     pub path: String,
@@ -125,7 +127,22 @@ impl SessionIndex {
     }
 
     pub fn list_sessions_for_workspace(&self, workspace: Option<&str>) -> Result<Vec<SessionMeta>> {
-        self.with_lock(|index| {
+        let (sessions, expired_paths) = self.with_lock_mut(|index| {
+            let previous_len = index.sessions.len();
+            let mut expired_paths = Vec::new();
+            index.sessions.retain(|meta| {
+                if session_last_modified_is_expired(meta.last_modified_ms) {
+                    expired_paths.push(PathBuf::from(&meta.path));
+                    false
+                } else {
+                    true
+                }
+            });
+
+            if index.sessions.len() != previous_len {
+                index.last_sync_epoch_ms = Some(current_epoch_ms_i64());
+            }
+
             let mut sessions = index
                 .sessions
                 .iter()
@@ -133,8 +150,15 @@ impl SessionIndex {
                 .cloned()
                 .collect::<Vec<_>>();
             sessions.sort_by_key(|entry| std::cmp::Reverse(entry.last_modified_ms));
-            Ok(sessions)
-        })
+            Ok((sessions, expired_paths))
+        })?;
+
+        prune_expired_session_paths(
+            &expired_paths,
+            "Failed to delete expired session file while pruning session index",
+        );
+
+        Ok(sessions)
     }
 
     pub fn list_sessions(&self, cwd: Option<&str>) -> Result<Vec<SessionMeta>> {
@@ -156,8 +180,16 @@ impl SessionIndex {
         }
 
         let mut metas = Vec::new();
+        let mut expired_paths = Vec::new();
         for entry in walk_sessions(sessions_root) {
             let Ok(path) = entry else { continue };
+            match session_file_stats(&path) {
+                Ok((last_modified_ms, _)) if session_last_modified_is_expired(last_modified_ms) => {
+                    expired_paths.push(path);
+                    continue;
+                }
+                Ok(_) | Err(_) => {}
+            }
             if let Ok(meta) = build_meta_from_file(&path) {
                 metas.push(meta);
             }
@@ -169,7 +201,14 @@ impl SessionIndex {
             index.last_sync_epoch_ms = Some(current_epoch_ms_i64());
             index.sessions = metas;
             Ok(())
-        })
+        })?;
+
+        prune_expired_session_paths(
+            &expired_paths,
+            "Failed to delete expired session file during reindex",
+        );
+
+        Ok(())
     }
 
     pub fn should_reindex(&self, max_age: Duration) -> bool {
@@ -442,6 +481,51 @@ fn current_epoch_ms_i64() -> i64 {
     i64::try_from(millis).unwrap_or(i64::MAX)
 }
 
+fn persisted_session_retention_ms() -> i64 {
+    std::env::var("PREHEN_AGENT_SESSION_RETENTION_MS")
+        .ok()
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_PERSISTED_SESSION_RETENTION_MS)
+}
+
+pub(crate) fn session_last_modified_is_expired(last_modified_ms: i64) -> bool {
+    current_epoch_ms_i64().saturating_sub(last_modified_ms) > persisted_session_retention_ms()
+}
+
+fn prune_expired_session_paths(paths: &[PathBuf], reason: &'static str) {
+    for path in paths {
+        if let Err(err) = delete_expired_session_path(path) {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                reason,
+                "Failed to delete expired session path"
+            );
+        }
+    }
+}
+
+pub(crate) fn delete_expired_session_path(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(Error::Io(Box::new(err))),
+    }
+
+    let mut lock_path = path.as_os_str().to_os_string();
+    lock_path.push(".lock");
+    let lock_path = PathBuf::from(lock_path);
+
+    match fs::remove_file(lock_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(Error::Io(Box::new(err))),
+    }
+
+    Ok(())
+}
+
 fn epoch_ms_is_stale(epoch_ms: i64, max_age: Duration) -> bool {
     let age_ms = current_epoch_ms_i64().saturating_sub(epoch_ms);
     u128::try_from(age_ms).unwrap_or(u128::MAX) > max_age.as_millis()
@@ -480,6 +564,7 @@ mod tests {
     use super::*;
     use crate::model::UserContent;
     use crate::session::{EntryBase, MessageEntry, SessionInfoEntry, SessionMessage};
+    use filetime::{FileTime, set_file_mtime};
     use pretty_assertions::assert_eq;
 
     fn write_session_jsonl(path: &Path, header: &SessionHeader, entries: &[SessionEntry]) {
@@ -606,6 +691,58 @@ mod tests {
         assert_eq!(sessions[0].id, "id-reindex");
         assert_eq!(sessions[0].message_count, 2);
         assert_eq!(sessions[0].name.as_deref(), Some("My Session"));
+    }
+
+    #[test]
+    fn list_sessions_prunes_expired_rows_and_deletes_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let index = SessionIndex::for_sessions_root(dir.path());
+        let path = dir.path().join("project/expired.jsonl");
+        fs::create_dir_all(path.parent().expect("parent")).expect("create dirs");
+        fs::write(&path, "expired").expect("write expired");
+
+        index
+            .upsert_session_meta(SessionMeta {
+                path: path.display().to_string(),
+                id: "expired-id".to_string(),
+                cwd: "cwd-expired".to_string(),
+                timestamp: "2026-01-01T00:00:00.000Z".to_string(),
+                message_count: 1,
+                last_modified_ms: current_epoch_ms_i64() - (8 * 24 * 60 * 60 * 1000),
+                size_bytes: 7,
+                name: Some("Expired".to_string()),
+            })
+            .expect("index expired meta");
+
+        let sessions = index
+            .list_sessions(Some("cwd-expired"))
+            .expect("list sessions");
+        assert!(sessions.is_empty(), "expired rows should not be listed");
+        assert!(!path.exists(), "expired session file should be removed");
+    }
+
+    #[test]
+    fn reindex_all_skips_and_deletes_expired_session_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let index = SessionIndex::for_sessions_root(dir.path());
+        let path = dir.path().join("project/expired-reindex.jsonl");
+        fs::create_dir_all(path.parent().expect("parent")).expect("create dirs");
+
+        let header = make_header("id-expired-reindex", "cwd-expired-reindex");
+        let entries = vec![make_user_entry(None, "m1", "hello")];
+        write_session_jsonl(&path, &header, &entries);
+
+        let old_mtime =
+            FileTime::from_unix_time((current_epoch_ms_i64() / 1000) - (8 * 24 * 60 * 60), 0);
+        set_file_mtime(&path, old_mtime).expect("set old mtime");
+
+        index.reindex_all().expect("reindex");
+
+        let sessions = index
+            .list_sessions(Some("cwd-expired-reindex"))
+            .expect("list sessions");
+        assert!(sessions.is_empty(), "expired files should not be reindexed");
+        assert!(!path.exists(), "expired session file should be removed");
     }
 
     #[test]

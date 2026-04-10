@@ -28,7 +28,9 @@ Implementation status on 2026-04-10:
 - runtime idle cleanup slice is implemented in Elixir `Prehen.Agents.Transports.Nif`
 - default built-in runtime idle timeout is `300_000ms`
 - timeout-driven runtime shutdown projects `closing -> stopped`
-- persisted session retention remains future work and is not implemented by this slice
+- persisted session retention is implemented in Rust storage/index layers with a default `7 day` lazy-expiry policy
+- expired persisted sessions are pruned from session index listings, `continue_recent` resume candidates, and explicit existing-session opens
+- gateway/API does not yet project an explicit `expired` session state; expired persisted sessions are currently removed at the storage boundary
 
 ## 2. Goals
 
