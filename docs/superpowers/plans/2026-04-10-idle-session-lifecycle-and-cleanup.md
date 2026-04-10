@@ -314,7 +314,7 @@ Implement retention logic in Rust session persistence/index layers with a defaul
 
 Run the focused Rust tests that cover session persistence and indexing.
 
-- [ ] **Step 4: Commit the persisted retention slice**
+- [x] **Step 4: Commit the persisted retention slice**
 
 Validation notes:
 
@@ -324,6 +324,7 @@ Validation notes:
   - passed: `7 tests, 0 failures`
 - `cargo test embedding_open_session`
   - passed: `3 tests, 0 failures`
+- commit: `68f3438 feat: add persisted session retention cleanup`
 
 ```bash
 git add native/agent/src/session.rs native/agent/src/session_index.rs native/agent/src/headless.rs
