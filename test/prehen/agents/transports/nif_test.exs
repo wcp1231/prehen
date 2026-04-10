@@ -208,6 +208,75 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert 42 == NativeStub.last_close_session(runtime)
   end
 
+  test "idle timeout closes an idle runtime session through native close_session" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: NativeStub,
+               idle_timeout_ms: 20
+             )
+
+    NativeStub.set_open_reply(runtime, {:ok, 91})
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+
+    assert {:ok, %{"type" => "session_closing"}} = Nif.recv_event(runtime, 200)
+    assert {:ok, %{"type" => "session_closed"}} = Nif.recv_event(runtime, 200)
+    assert {:error, :closed} = Nif.recv_event(runtime, 50)
+
+    assert 1 == NativeStub.close_session_calls(runtime)
+    assert 91 == NativeStub.last_close_session(runtime)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "idle timeout is cancelled when new work is accepted" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: NativeStub,
+               idle_timeout_ms: 40
+             )
+
+    NativeStub.set_open_reply(runtime, {:ok, 92})
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+
+    NativeStub.block_send(runtime, self())
+
+    submit_task = Task.async(fn -> Nif.submit_turn(runtime, turn_envelope("msg_idle_cancel")) end)
+    assert_receive {:native_stub_send_started, ^runtime}, 500
+
+    Process.sleep(70)
+    assert 0 == NativeStub.close_session_calls(runtime)
+
+    NativeStub.unblock_send(runtime)
+    assert :ok = Task.await(submit_task, 500)
+    assert :ok = Nif.stop(runtime)
+  end
+
+  test "stale idle timeout does not close a session after activity resumes" do
+    assert {:ok, runtime} =
+             Nif.start_link(
+               session_context: session_context(),
+               native_module: NativeStub,
+               idle_timeout_ms: 50
+             )
+
+    NativeStub.set_open_reply(runtime, {:ok, 93})
+    assert {:ok, _} = Nif.open_session(runtime, session_context())
+
+    NativeStub.set_drain_batches(runtime, [[agent_end_event()]])
+    Process.sleep(10)
+
+    assert :ok = Nif.submit_turn(runtime, turn_envelope("msg_idle_resume"))
+    assert {:ok, %{"type" => "run_started"}} = Nif.recv_event(runtime, 200)
+    assert {:ok, %{"type" => "session.output.completed"}} = Nif.recv_event(runtime, 200)
+
+    Process.sleep(35)
+    assert 0 == NativeStub.close_session_calls(runtime)
+
+    assert :ok = Nif.stop(runtime)
+  end
+
   test "open_session rejects when host_session already stored" do
     assert {:ok, runtime} =
              Nif.start_link(session_context: session_context(), native_module: NativeStub)
@@ -860,7 +929,21 @@ defmodule Prehen.Agents.Transports.NifTest do
 
     def close_session(host_session) do
       ensure_table()
-      :ets.insert(@table, {{self(), :last_close}, host_session})
+      runtime = runtime_for_send(host_session)
+      current_calls = close_session_calls(runtime)
+      :ets.insert(@table, {{runtime, :last_close}, host_session})
+      :ets.insert(@table, {{runtime, :close_calls}, current_calls + 1})
+
+      if current_calls == 0 do
+        close_events = [
+          %{"type" => "session_closing"},
+          %{"type" => "session_closed"}
+        ]
+
+        existing_batches = drain_batches(runtime)
+        :ets.insert(@table, {{runtime, :drain_batches}, [close_events | existing_batches]})
+      end
+
       :ok
     end
 
@@ -954,6 +1037,15 @@ defmodule Prehen.Agents.Transports.NifTest do
       case :ets.lookup(@table, {runtime, :last_close}) do
         [{{^runtime, :last_close}, session}] -> session
         _ -> nil
+      end
+    end
+
+    def close_session_calls(runtime) do
+      ensure_table()
+
+      case :ets.lookup(@table, {runtime, :close_calls}) do
+        [{{^runtime, :close_calls}, calls}] -> calls
+        _ -> 0
       end
     end
 

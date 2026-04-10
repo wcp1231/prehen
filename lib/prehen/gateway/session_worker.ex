@@ -35,6 +35,14 @@ defmodule Prehen.Gateway.SessionWorker do
       test_pid: Keyword.get(opts, :test_pid)
     ]
 
+    implementation_opts =
+      session_config
+      |> Map.get(:implementation, %{})
+      |> Map.get(:opts, %{})
+      |> Enum.to_list()
+
+    child_opts = Keyword.merge(child_opts, implementation_opts)
+
     case DynamicSupervisor.start_child(
            Prehen.Gateway.SessionWorkerSupervisor,
            {__MODULE__, child_opts}
@@ -369,6 +377,16 @@ defmodule Prehen.Gateway.SessionWorker do
       SessionRegistry.put(%{
         gateway_session_id: state.gateway_session_id,
         status: :idle
+      })
+
+    state
+  end
+
+  defp project_wrapper_frame(state, %{"type" => "session_closing"}) do
+    :ok =
+      SessionRegistry.put(%{
+        gateway_session_id: state.gateway_session_id,
+        status: :stopping
       })
 
     state

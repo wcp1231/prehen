@@ -8,7 +8,7 @@ defmodule Prehen.Agents.Implementations do
     "builtin_agent" => %Implementation{
       name: "builtin_agent",
       module: Nif,
-      opts: %{poll_interval_ms: 100}
+      opts: %{poll_interval_ms: 100, idle_timeout_ms: 300_000}
     }
   }
 

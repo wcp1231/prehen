@@ -73,13 +73,13 @@ defmodule Prehen.ConfigTest do
              profile_name: "coder",
              provider: "openai",
              model: "gpt-5",
-             runtime_id: "builtin_agent",
-             session_id: session_id,
-             implementation: %{
-               name: "builtin_agent",
-               module: Prehen.Agents.Transports.Nif,
-               opts: %{poll_interval_ms: 250}
-             }
+           runtime_id: "builtin_agent",
+           session_id: session_id,
+           implementation: %{
+             name: "builtin_agent",
+              module: Prehen.Agents.Transports.Nif,
+             opts: %{poll_interval_ms: 250, idle_timeout_ms: 300_000}
+           }
            } = Config.resolve_session_config!(config, agent: "coder")
 
     assert session_id =~ ~r/^sess_[0-9a-f]+$/

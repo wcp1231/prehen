@@ -105,7 +105,9 @@ defmodule Prehen.Agents.Transports.Nif do
        last_activity_at: now_ms(),
        idle_since: now_ms(),
        idle_timer_ref: nil,
-       idle_timeout_ms: Keyword.get(opts, :idle_timeout_ms, 0)
+       idle_timer_generation: 0,
+       idle_deadline_ms: nil,
+       idle_timeout_ms: Keyword.get(opts, :idle_timeout_ms, 300_000)
      }}
   end
 
@@ -149,21 +151,23 @@ defmodule Prehen.Agents.Transports.Nif do
         :ok ->
           agent_session_id = synthetic_agent_session_id()
 
+          open_state = %{
+            state
+            | host_session: host_session,
+              gateway_session_id: session_context.session_id,
+              agent_session_id: agent_session_id,
+              session_token: session_token,
+              status: :idle,
+              current_run: nil,
+              pending_events: :queue.new(),
+              pending_run_contexts: :queue.new(),
+              outbound_queue: :queue.new(),
+              inflight_send_ref: nil,
+              inflight_send_entry: nil
+          }
+
           {:reply, {:ok, %{agent_session_id: agent_session_id, status: :connected}},
-           %{
-             state
-             | host_session: host_session,
-               gateway_session_id: session_context.session_id,
-               agent_session_id: agent_session_id,
-               session_token: session_token,
-               status: :idle,
-               current_run: nil,
-               pending_events: :queue.new(),
-               pending_run_contexts: :queue.new(),
-               outbound_queue: :queue.new(),
-               inflight_send_ref: nil,
-               inflight_send_entry: nil
-           }}
+           mark_idle(open_state)}
 
         {:error, reason} ->
           maybe_close_host_session(state.native, {:ok, host_session})
@@ -402,9 +406,38 @@ defmodule Prehen.Agents.Transports.Nif do
     {:noreply, state |> clear_poll_timer() |> drain_events() |> ensure_poll_timer()}
   end
 
-  def handle_info(:idle_timeout, state) do
-    {:noreply, %{state | idle_timer_ref: nil}}
+  def handle_info({:idle_timeout, generation}, %{idle_timer_generation: generation} = state) do
+    state = %{state | idle_timer_ref: nil, idle_deadline_ms: nil}
+
+    cond do
+      state.status != :idle ->
+        {:noreply, state}
+
+      not is_nil(state.inflight_send_ref) or not :queue.is_empty(state.outbound_queue) ->
+        {:noreply, state}
+
+      is_nil(state.host_session) ->
+        {:noreply, state}
+
+      true ->
+        case state.native.close_session(state.host_session) do
+          :ok ->
+            {:noreply,
+             state
+             |> Map.put(:status, :closing)
+             |> clear_poll_timer()
+             |> ensure_poll_timer()}
+
+          {:error, reason} ->
+            {:stop, {:wrapper_error, normalize_runtime_error(reason)}, state}
+
+          other ->
+            {:stop, {:wrapper_error, normalize_runtime_error(other)}, state}
+        end
+    end
   end
+
+  def handle_info({:idle_timeout, _generation}, state), do: {:noreply, state}
 
   def handle_info(
         {:recv_timeout, request_ref},
@@ -453,7 +486,9 @@ defmodule Prehen.Agents.Transports.Nif do
         send(owner, {:native_send_result, send_task_ref, result})
       end)
 
-    %{state | inflight_send_ref: send_task_ref}
+    state
+    |> mark_active()
+    |> Map.put(:inflight_send_ref, send_task_ref)
   end
 
   defp ensure_poll_timer(%{poll_timer_ref: ref} = state) when is_reference(ref), do: state
@@ -774,6 +809,7 @@ defmodule Prehen.Agents.Transports.Nif do
     state
     |> clear_idle_timer()
     |> refresh_activity()
+    |> Map.put(:idle_since, nil)
   end
 
   defp mark_running(state) do
@@ -800,8 +836,18 @@ defmodule Prehen.Agents.Transports.Nif do
   defp maybe_schedule_idle_timer(%{idle_timer_ref: ref} = state) when is_reference(ref), do: state
 
   defp maybe_schedule_idle_timer(state) do
-    if state.status == :idle and is_nil(state.inflight_send_ref) and :queue.is_empty(state.outbound_queue) do
-      %{state | idle_timer_ref: Process.send_after(self(), :idle_timeout, state.idle_timeout_ms)}
+    if state.status == :idle and is_integer(state.host_session) and is_nil(state.inflight_send_ref) and
+         :queue.is_empty(state.outbound_queue) do
+      generation = state.idle_timer_generation + 1
+      deadline_ms = now_ms() + state.idle_timeout_ms
+      timer_ref = Process.send_after(self(), {:idle_timeout, generation}, state.idle_timeout_ms)
+
+      %{
+        state
+        | idle_timer_ref: timer_ref,
+          idle_timer_generation: generation,
+          idle_deadline_ms: deadline_ms
+      }
     else
       state
     end
@@ -809,7 +855,7 @@ defmodule Prehen.Agents.Transports.Nif do
 
   defp clear_idle_timer(%{idle_timer_ref: ref} = state) when is_reference(ref) do
     Process.cancel_timer(ref)
-    %{state | idle_timer_ref: nil}
+    %{state | idle_timer_ref: nil, idle_deadline_ms: nil, idle_timer_generation: state.idle_timer_generation + 1}
   end
 
   defp clear_idle_timer(state), do: state

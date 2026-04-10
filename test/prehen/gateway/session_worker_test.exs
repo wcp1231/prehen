@@ -236,6 +236,89 @@ defmodule Prehen.Gateway.SessionWorkerTest do
     end
   end
 
+  defmodule SessionClosingWrapper do
+    use GenServer
+
+    @behaviour Wrapper
+    @close_after_ms 75
+
+    @impl Wrapper
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl Wrapper
+    def open_session(wrapper, attrs), do: GenServer.call(wrapper, {:open_session, attrs})
+
+    @impl Wrapper
+    def send_message(wrapper, attrs), do: GenServer.call(wrapper, {:send_message, attrs})
+
+    @impl Wrapper
+    def send_control(_wrapper, _attrs), do: :ok
+
+    @impl Wrapper
+    def recv_event(wrapper, timeout), do: GenServer.call(wrapper, {:recv_event, timeout}, timeout + 50)
+
+    @impl Wrapper
+    def support_check(_session_config), do: :ok
+
+    @impl Wrapper
+    def stop(wrapper), do: GenServer.stop(wrapper)
+
+    @impl true
+    def init(_opts) do
+      {:ok, %{events: :queue.new(), close_deadline_ms: nil, session_closed_enqueued?: false}}
+    end
+
+    @impl true
+    def handle_call({:open_session, _attrs}, _from, state) do
+      {:reply, {:ok, %{agent_session_id: "session_closing_wrapper"}}, state}
+    end
+
+    def handle_call({:send_message, _attrs}, _from, state) do
+      events = :queue.in(%{"type" => "session_closing"}, state.events)
+      {:reply, :ok, %{state | events: events, close_deadline_ms: now_ms() + @close_after_ms}}
+    end
+
+    def handle_call({:recv_event, timeout}, _from, state) do
+      state = maybe_enqueue_session_closed(state)
+
+      case :queue.out(state.events) do
+        {{:value, event}, rest} ->
+          {:reply, {:ok, event}, %{state | events: rest}}
+
+        {:empty, _queue} ->
+          Process.sleep(min(timeout, 20))
+
+          if close_due?(state) do
+            {:reply, {:error, :closed}, state}
+          else
+            {:reply, {:error, :timeout}, state}
+          end
+      end
+    end
+
+    defp close_due?(%{close_deadline_ms: deadline_ms}) when is_integer(deadline_ms) do
+      now_ms() >= deadline_ms
+    end
+
+    defp close_due?(_state), do: false
+
+    defp maybe_enqueue_session_closed(%{session_closed_enqueued?: true} = state), do: state
+
+    defp maybe_enqueue_session_closed(%{close_deadline_ms: deadline_ms} = state)
+         when is_integer(deadline_ms) do
+      if now_ms() >= deadline_ms do
+        events = :queue.in(%{"type" => "session_closed"}, state.events)
+        %{state | events: events, session_closed_enqueued?: true}
+      else
+        state
+      end
+    end
+
+    defp maybe_enqueue_session_closed(state), do: state
+
+    defp now_ms, do: System.monotonic_time(:millisecond)
+  end
+
   setup do
     previous_trap_exit = Process.flag(:trap_exit, true)
     InboxProjection.reset()
@@ -618,6 +701,48 @@ defmodule Prehen.Gateway.SessionWorkerTest do
     assert {:ok, %{status: :stopped, worker_pid: nil}} =
              wait_until(fn ->
                case SessionRegistry.fetch("gw_closed") do
+                 {:ok, %{status: :stopped, worker_pid: nil} = row} -> {:ok, row}
+                 _ -> :retry
+              end
+            end)
+  end
+
+  test "session_closing transitions the registry to stopping before final stop", %{
+    workspace: workspace
+  } do
+    assert {:ok, %{worker_pid: pid, gateway_session_id: "gw_closing"}} =
+             SessionWorker.start_session(
+               session_config(
+                 workspace,
+                 implementation:
+                   implementation(name: "session_closing", module: SessionClosingWrapper)
+               ),
+               gateway_session_id: "gw_closing",
+               test_pid: self()
+             )
+
+    monitor_ref = Process.monitor(pid)
+
+    assert :ok =
+             SessionWorker.submit_message(pid, %{
+               role: "user",
+               message_id: "msg_closing",
+               parts: [%{type: "text", text: "bye"}]
+             })
+
+    assert {:ok, %{status: :stopping}} =
+             wait_until(fn ->
+               case SessionRegistry.fetch("gw_closing") do
+                 {:ok, %{status: :stopping} = row} -> {:ok, row}
+                 _ -> :retry
+               end
+             end)
+
+    assert_receive {:DOWN, ^monitor_ref, :process, ^pid, :normal}, 1_000
+
+    assert {:ok, %{status: :stopped, worker_pid: nil}} =
+             wait_until(fn ->
+               case SessionRegistry.fetch("gw_closing") do
                  {:ok, %{status: :stopped, worker_pid: nil} = row} -> {:ok, row}
                  _ -> :retry
                end
