@@ -8,4 +8,7 @@ config :prehen, PrehenWeb.Endpoint,
   secret_key_base:
     "dev-only-secret-key-base-that-is-at-least-64-bytes-long-for-phoenix-endpoint-hmac"
 
+config :prehen, :boot_config,
+  agent_profiles: []
+
 config :logger, level: :info

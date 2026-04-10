@@ -543,7 +543,7 @@ mod tests {
         let workspace = tempfile::tempdir().expect("tempdir");
 
         let config = json!({
-            "model": "test-model",
+            "model": "openai/test-model",
             "session_dir": session_dir.path(),
             "session_id": "sess_close_aborts",
             "workspace": workspace.path(),

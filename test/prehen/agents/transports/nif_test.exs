@@ -46,11 +46,11 @@ defmodule Prehen.Agents.Transports.NifTest do
     assert 1 == NativeStub.availability_calls()
   end
 
-  test "support_check returns transport_unavailable when native availability probe fails" do
+  test "support_check returns implementation_unavailable when native availability probe fails" do
     session_config =
       put_in(session_config().implementation[:opts], %{native_module: NativeUnavailableStub})
 
-    assert {:error, :transport_unavailable} = Nif.support_check(session_config)
+    assert {:error, :implementation_unavailable} = Nif.support_check(session_config)
   end
 
   test "unloaded runtime abort_turn maps to transport_unavailable" do
@@ -405,6 +405,8 @@ defmodule Prehen.Agents.Transports.NifTest do
         {:ok, control} = ControlMessage.new(%{kind: :follow_up, text: "continue"})
         Nif.send_control(runtime, control)
       end)
+
+    Process.sleep(25)
 
     second_control_task =
       Task.async(fn ->
@@ -1000,7 +1002,7 @@ defmodule Prehen.Agents.Transports.NifTest do
   end
 
   defmodule NativeUnavailableStub do
-    def availability, do: {:error, :transport_unavailable}
+    def availability, do: {:error, :implementation_unavailable}
   end
 
   defp wait_until(fun, attempts \\ 20)

@@ -325,10 +325,8 @@ pub async fn run_from_cli(
     run_stdio(
         embed_session,
         RpcOptions {
-            config,
             resources,
             runtime_model: Some(startup.model_entry),
-            runtime_handle: embed_runtime.handle(),
         },
     )
     .await?;

@@ -28,6 +28,24 @@ defmodule Prehen.BootWiringTest do
            ] = Prehen.Application.gateway_opts(config)
   end
 
+  test "application boot config prefers configured startup overrides" do
+    original_boot_config = Application.get_env(:prehen, :boot_config)
+
+    Application.put_env(:prehen, :boot_config, agent_profiles: [])
+
+    on_exit(fn ->
+      if is_nil(original_boot_config) do
+        Application.delete_env(:prehen, :boot_config)
+      else
+        Application.put_env(:prehen, :boot_config, original_boot_config)
+      end
+    end)
+
+    config = Prehen.Application.load_boot_config()
+
+    assert config.agent_profiles == []
+  end
+
   test "gateway supervisor forwards profiles into registry startup" do
     profile = %Profile{
       name: "coder",

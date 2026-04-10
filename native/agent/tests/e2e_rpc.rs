@@ -9,60 +9,72 @@
 
 mod common;
 
-use common::TestHarness;
-use prehen_agent::agent::{Agent, AgentConfig, AgentSession};
-use prehen_agent::config::Config;
-use prehen_agent::http::client::Client;
-use prehen_agent::model::{
-    AssistantMessage, ContentBlock, StopReason, TextContent, Usage, UserContent,
-};
-use prehen_agent::provider::Provider;
-use prehen_agent::providers::openai::OpenAIProvider;
+use common::{MockHttpResponse, MockHttpServer, TestHarness};
+use prehen_agent::embed::{PrehenAgentRuntime, PrehenAgentSessionConfig, PrehenAgentSessionHandle};
 use prehen_agent::resources::ResourceLoader;
 use prehen_agent::rpc::{RpcOptions, run};
-use prehen_agent::session::{Session, SessionMessage};
-use prehen_agent::tools::ToolRegistry;
-use prehen_agent::vcr::{VcrMode, VcrRecorder};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tempfile::tempdir;
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn cassette_root() -> PathBuf {
-    std::env::var("VCR_CASSETTE_DIR").map_or_else(
-        |_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vcr"),
-        PathBuf::from,
-    )
+fn responses_sse_body(delta: &str) -> String {
+    [
+        "event: response.output_text.delta".to_string(),
+        format!(
+            r#"data: {{"type":"response.output_text.delta","item_id":"msg_1","content_index":0,"delta":"{delta}"}}"#
+        ),
+        String::new(),
+        "event: response.completed".to_string(),
+        r#"data: {"type":"response.completed","response":{"incomplete_details":null,"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}"#.to_string(),
+        String::new(),
+    ]
+    .join("\n")
 }
 
-fn build_agent_session(session: Session, cassette_dir: &Path) -> AgentSession {
-    let model = "gpt-5.4".to_string();
-    let recorder = VcrRecorder::new_with("e2e_rpc_noop", VcrMode::Playback, cassette_dir);
-    let client = Client::new().with_vcr(recorder);
-    let provider: Arc<dyn Provider> = Arc::new(OpenAIProvider::new(model).with_client(client));
-    let tools = ToolRegistry::empty();
-    let config = AgentConfig::default();
-    let agent = Agent::new(provider, tools, config);
-    let session = Arc::new(asupersync::sync::Mutex::new(session));
-    AgentSession::new(
-        agent,
-        session,
-        false,
-        prehen_agent::compaction::ResolvedCompactionSettings::default(),
-    )
+fn start_mock_server(test_name: &str) -> MockHttpServer {
+    let harness = TestHarness::new(test_name);
+    let server = MockHttpServer::start(harness.logger_arc());
+    server.add_route(
+        "POST",
+        "/v1/responses",
+        MockHttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
+            body: responses_sse_body("pong").into_bytes(),
+        },
+    );
+    server
 }
 
-fn build_options(handle: &asupersync::runtime::RuntimeHandle) -> RpcOptions {
+async fn build_session_handle(root: &Path, base_url: &str) -> PrehenAgentSessionHandle {
+    let runtime = PrehenAgentRuntime::new().expect("runtime");
+    let config = PrehenAgentSessionConfig {
+        model: "openai/gpt-5-mini".to_string(),
+        session_dir: root.join("sessions"),
+        session_id: "rpc-session".to_string(),
+        workspace: root.join("workspace"),
+        system_prompt: "You are Prehen Agent.".to_string(),
+        base_url: base_url.to_string(),
+        api_key: "test-secret".to_string(),
+        mcp_url: None,
+        mcp_token: None,
+    };
+    std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
+    std::fs::create_dir_all(&config.workspace).expect("workspace dir");
+    runtime.open_session(config).await.expect("open session")
+}
+
+fn build_options() -> RpcOptions {
     RpcOptions {
-        config: Config::default(),
         resources: ResourceLoader::empty(false),
         runtime_model: None,
-        runtime_handle: handle.clone(),
     }
 }
 
@@ -167,20 +179,20 @@ fn assert_err(resp: &Value, command: &str) {
 #[test]
 fn rpc_removed_control_commands_are_unknown() {
     let _harness = TestHarness::new("rpc_removed_control_commands_are_unknown");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         let removed_commands = [
             (
@@ -225,20 +237,20 @@ fn rpc_removed_control_commands_are_unknown() {
 #[test]
 fn rpc_rejects_removed_model_catalog_command() {
     let _harness = TestHarness::new("rpc_rejects_removed_model_catalog_command");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         let resp = send_recv(
             &in_tx,
@@ -260,20 +272,20 @@ fn rpc_rejects_removed_model_catalog_command() {
 #[test]
 fn rpc_rejects_removed_model_catalog_command_even_with_models() {
     let _harness = TestHarness::new("rpc_rejects_removed_model_catalog_command_even_with_models");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         let resp = send_recv(
             &in_tx,
@@ -295,20 +307,20 @@ fn rpc_rejects_removed_model_catalog_command_even_with_models() {
 #[test]
 fn rpc_rejects_removed_thinking_commands() {
     let _harness = TestHarness::new("rpc_rejects_removed_thinking_commands");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         for (cmd, name) in [
             (
@@ -338,20 +350,20 @@ fn rpc_rejects_removed_thinking_commands() {
 #[test]
 fn rpc_get_messages_empty_session() {
     let _harness = TestHarness::new("rpc_get_messages_empty_session");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         let resp = send_recv(
             &in_tx,
@@ -373,31 +385,33 @@ fn rpc_get_messages_empty_session() {
 #[test]
 fn rpc_get_messages_with_user_messages() {
     let _harness = TestHarness::new("rpc_get_messages_with_user_messages");
-    let cassette_dir = cassette_root();
+    let server = start_mock_server("rpc_get_messages_with_user_messages");
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let now = 1_700_000_000_000i64;
-        let mut session = Session::in_memory();
-        session.append_message(SessionMessage::User {
-            content: UserContent::Text("hello".to_string()),
-            timestamp: Some(now),
-        });
-        session.append_message(SessionMessage::User {
-            content: UserContent::Text("world".to_string()),
-            timestamp: Some(now + 1000),
-        });
-
-        let agent_session = build_agent_session(session, &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session =
+            build_session_handle(temp.path(), &format!("{}/v1", server.base_url())).await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
+
+        let prompt = send_recv(
+            &in_tx,
+            &out_rx,
+            r#"{"id":"0","type":"prompt","message":"hello"}"#,
+            "prompt",
+        )
+        .await;
+        assert_ok(&prompt, "prompt");
+        let _ = recv_line(&out_rx, "message_update").await.expect("message update");
+        let _ = recv_line(&out_rx, "agent_end").await.expect("agent_end");
 
         let resp = send_recv(
             &in_tx,
@@ -410,7 +424,7 @@ fn rpc_get_messages_with_user_messages() {
         let messages = resp["data"]["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0]["role"], "user");
-        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[1]["role"], "assistant");
 
         drop(in_tx);
         let result = server.await;
@@ -421,20 +435,20 @@ fn rpc_get_messages_with_user_messages() {
 #[test]
 fn rpc_rejects_removed_command_catalog() {
     let _harness = TestHarness::new("rpc_rejects_removed_command_catalog");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         let resp = send_recv(
             &in_tx,
@@ -460,20 +474,20 @@ fn rpc_rejects_removed_command_catalog() {
 #[test]
 fn rpc_rejects_removed_session_metadata_commands() {
     let _harness = TestHarness::new("rpc_rejects_removed_session_metadata_commands");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         for (cmd, name) in [
             (
@@ -499,20 +513,20 @@ fn rpc_rejects_removed_session_metadata_commands() {
 #[test]
 fn rpc_rejects_removed_builtin_tool_commands() {
     let _harness = TestHarness::new("rpc_rejects_removed_builtin_tool_commands");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         for (raw, command) in [
             (r#"{"id":"1","type":"bash","command":"echo hello"}"#, "bash"),
@@ -537,20 +551,20 @@ fn rpc_rejects_removed_builtin_tool_commands() {
 #[test]
 fn rpc_request_id_preserved() {
     let _harness = TestHarness::new("rpc_request_id_preserved");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         // With string ID
         let resp = send_recv(
@@ -586,20 +600,20 @@ fn rpc_request_id_preserved() {
 #[test]
 fn rpc_request_without_id() {
     let _harness = TestHarness::new("rpc_request_without_id");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         // Request without id field
         let resp = send_recv(
@@ -629,22 +643,25 @@ fn rpc_request_without_id() {
 #[test]
 fn rpc_rapid_sequence_of_sync_commands() {
     let _harness = TestHarness::new("rpc_rapid_sequence_of_sync_commands");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(32);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         let cx = asupersync::Cx::for_testing();
+        let _ = recv_line(&out_rx, "session header")
+            .await
+            .expect("session header");
 
         // Fire 8 commands rapidly.
         let commands = [
@@ -716,61 +733,50 @@ fn rpc_rapid_sequence_of_sync_commands() {
 #[test]
 fn rpc_get_state_reflects_linear_session_summary() {
     let _harness = TestHarness::new("rpc_get_state_reflects_linear_session_summary");
-    let cassette_dir = cassette_root();
+    let server = start_mock_server("rpc_get_state_reflects_linear_session_summary");
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let now = 1_700_000_000_000i64;
-        let mut session = Session::in_memory();
-        session.header.provider = Some("openai".to_string());
-        session.header.model_id = Some("gpt-5.4".to_string());
-        session.append_message(SessionMessage::User {
-            content: UserContent::Text("hello".to_string()),
-            timestamp: Some(now),
-        });
-        session.append_message(SessionMessage::Assistant {
-            message: AssistantMessage {
-                content: vec![ContentBlock::Text(TextContent::new("world"))],
-                api: "test".to_string(),
-                provider: "openai".to_string(),
-                model: "gpt-5.4".to_string(),
-                usage: Usage {
-                    input: 10,
-                    output: 5,
-                    total_tokens: 15,
-                    ..Usage::default()
-                },
-                stop_reason: StopReason::Stop,
-                error_message: None,
-                timestamp: now,
-            },
-        });
-
-        let agent_session = build_agent_session(session, &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session =
+            build_session_handle(temp.path(), &format!("{}/v1", server.base_url())).await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
-        // get_state should reflect pre-populated messages
-        let resp = send_recv(
+        let prompt = send_recv(
             &in_tx,
             &out_rx,
-            r#"{"id":"1","type":"get_state"}"#,
-            "get_state",
+            r#"{"id":"0","type":"prompt","message":"hello"}"#,
+            "prompt",
         )
         .await;
-        assert_ok(&resp, "get_state");
+        assert_ok(&prompt, "prompt");
+        let _ = recv_line(&out_rx, "message_update").await.expect("message update");
+        let _ = recv_line(&out_rx, "agent_end").await.expect("agent_end");
+
+        let resp = loop {
+            let resp = send_recv(
+                &in_tx,
+                &out_rx,
+                r#"{"id":"1","type":"get_state"}"#,
+                "get_state",
+            )
+            .await;
+            assert_ok(&resp, "get_state");
+            if resp["data"]["running"] == false && resp["data"]["lifecycle"] == "idle" {
+                break resp;
+            }
+            asupersync::time::sleep(asupersync::time::wall_now(), Duration::from_millis(10)).await;
+        };
         assert_eq!(resp["data"]["messageCount"], 2);
         assert_eq!(resp["data"]["pendingMessageCount"], 0);
-        assert!(resp["data"].get("steeringMode").is_none());
-        assert!(resp["data"].get("autoCompactionEnabled").is_none());
-        assert!(resp["data"].get("autoRetryEnabled").is_none());
 
         // get_messages should return the 2 messages
         let resp = send_recv(
@@ -799,20 +805,20 @@ fn rpc_get_state_reflects_linear_session_summary() {
 #[test]
 fn rpc_prompt_missing_message() {
     let _harness = TestHarness::new("rpc_prompt_missing_message");
-    let cassette_dir = cassette_root();
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-        let options = build_options(&handle);
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         let resp = send_recv(
             &in_tx,

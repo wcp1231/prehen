@@ -13,6 +13,12 @@ Concretely, the current stdio runtime is built over `prehen_agent::embed`:
 - stdin commands delegate to `PrehenAgentSessionHandle::{send_message, abort, state, messages}`
 - stdout events are projections of `PrehenAgentEvent`
 
+Delivery and lifecycle semantics are owned by the embedded session driver, not by the stdio adapter:
+
+- `prompt`, `steer`, and `follow_up` all delegate to `PrehenAgentSessionHandle::send_message`
+- `abort` delegates to `PrehenAgentSessionHandle::abort`
+- `close` semantics remain owned by `prehen_agent::embed`; stdio does not maintain a second queue or lifecycle model
+
 ## Usage
 
 Start Prehen Agent in stdio JSON mode:
@@ -123,8 +129,8 @@ Prehen Agent writes runtime events directly to stdout. The published `prehen-age
 
 ### Chat
 - **prompt**: Send a user message.
-  - Params: `message` (string), `images` (optional array), `streamingBehavior` (`"steer"` or `"followUp"`, optional).
-  - Delivery mapping: no `streamingBehavior` -> `Immediate`, `"steer"` -> `Steer`, `"followUp"` -> `FollowUp`.
+  - Params: `message` (string), `images` (optional array), `streamingBehavior` (`"steer"`, `"followUp"`, or `"follow_up"`, optional).
+  - Delivery mapping: no `streamingBehavior` -> `Immediate`, `"steer"` -> `Steer`, `"followUp"` / `"follow_up"` -> `FollowUp`.
 - **steer**: Send a steer message.
   - Params: `message`.
 - **follow_up**: Send a follow-up message.
@@ -132,7 +138,7 @@ Prehen Agent writes runtime events directly to stdout. The published `prehen-age
 - **abort**: Stop generation.
 
 ### State
-- **get_state**: Get current workspace, session binding, runtime model, streaming status, and lightweight session summary.
+- **get_state**: Get the embedded session state projection, including lifecycle, queue counts, activity timestamps, and runtime model metadata.
 - **get_messages**: Get conversation history.
 
 ### Removed From The MVP Surface
@@ -153,7 +159,7 @@ Prehen Agent writes runtime events directly to stdout. The published `prehen-age
 - `get_commands`
 - legacy local-tool RPC commands
 
-`get_state` currently returns a compact snapshot including fields such as `model`, `thinkingLevel`, `isStreaming`, `isCompacting`, `sessionFile`, `sessionId`, `workspace`, `sessionName`, `messageCount`, `pendingMessageCount`, and `durabilityMode`.
+`get_state` is backed by `PrehenAgentSessionHandle::state()`. Compatibility fields such as `isStreaming`, `isCompacting`, and `pendingMessageCount` are derived from the embedded state rather than maintained as RPC-local truth.
 
 ### Tool Execution
 Prehen Agent does not expose local built-in tools over RPC.
@@ -319,7 +325,18 @@ While a generation is in progress, the caller may enqueue a steering prompt:
 }
 ```
 
-Currently `streamingBehavior` only supports `"steer"`.
+While a generation is in progress, the caller may also enqueue post-run work:
+
+```json
+{
+  "id": "req-4",
+  "type": "prompt",
+  "message": "after this finishes, summarize the root cause",
+  "streamingBehavior": "followUp"
+}
+```
+
+`streamingBehavior` currently supports `"steer"`, `"followUp"`, and `"follow_up"`.
 
 ### `get_state`
 
@@ -366,7 +383,7 @@ This returns normalized linear session history in `data.messages`.
 }
 ```
 
-This requests cancellation of an in-flight generation.
+This requests cancellation of the current embedded run only. It does not introduce a separate RPC-side abort lifecycle.
 
 ## Minimal End-to-End Example
 

@@ -8,12 +8,12 @@ defmodule Prehen.Agents.Runtime do
   alias Prehen.Agents.SessionConfig
 
   @callback start_link(keyword()) :: GenServer.on_start()
+  @callback support_check(SessionConfig.t()) :: :ok | {:error, term()}
   @callback open_session(pid(), SessionContext.t()) :: {:ok, map()} | {:error, term()}
   @callback submit_turn(pid(), TurnEnvelope.t()) :: :ok | {:error, term()}
   @callback send_control(pid(), ControlMessage.t()) :: :ok | {:error, term()}
   @callback recv_event(pid(), timeout()) :: {:ok, term()} | {:error, term()}
   @callback abort_turn(pid()) :: :ok | {:error, term()}
-  @callback support_check(SessionContext.t()) :: :ok | {:error, term()}
   @callback stop(pid()) :: :ok
 
   def runtime_model(%SessionConfig{} = session_config),

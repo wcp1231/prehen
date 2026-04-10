@@ -1,0 +1,8 @@
+{"type":"session","version":3,"id":"queue","cwd":"/tmp"}
+{"type":"queue_update","steering":[],"followUp":[]}
+{"type":"compaction_start","reason":"threshold"}
+{"type":"compaction_end","reason":"threshold","result":null,"aborted":false,"willRetry":false}
+{"type":"auto_retry_start","attempt":1,"maxAttempts":2,"delayMs":250,"errorMessage":"provider_unavailable"}
+{"type":"auto_retry_end","success":true,"attempt":1}
+{"type":"message_update","message":{"role":"assistant","content":[]},"assistantMessageEvent":{"type":"text_delta","delta":"echo:retry"}}
+{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"echo:retry"}]}]}

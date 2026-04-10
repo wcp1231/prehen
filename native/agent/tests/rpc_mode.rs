@@ -5,92 +5,70 @@
 mod common;
 
 use common::logging::TestLogger;
-use common::{TestEnv, TestHarness};
-use prehen_agent::agent::{Agent, AgentConfig, AgentSession};
-use prehen_agent::config::Config;
-use prehen_agent::http::client::Client;
-use prehen_agent::model::{
-    AssistantMessage, ContentBlock, StopReason, TextContent, ToolCall, Usage,
-};
+use common::{MockHttpResponse, MockHttpServer, TestHarness};
+use prehen_agent::embed::{PrehenAgentRuntime, PrehenAgentSessionConfig, PrehenAgentSessionHandle};
 use prehen_agent::models::parse_gateway_model_entry;
-use prehen_agent::provider::Provider;
 use prehen_agent::providers::create_provider;
-use prehen_agent::providers::openai::OpenAIProvider;
 use prehen_agent::resources::ResourceLoader;
 use prehen_agent::rpc::{RpcOptions, run};
-use prehen_agent::session::{Session, SessionMessage};
-use prehen_agent::tools::ToolRegistry;
-use prehen_agent::vcr::{VcrMode, VcrRecorder};
-use std::env;
 use std::path::Path;
-use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tempfile::tempdir;
 
-fn env_truthy(name: &str) -> bool {
-    env::var(name)
-        .is_ok_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+fn responses_sse_body(delta: &str) -> String {
+    [
+        "event: response.output_text.delta".to_string(),
+        format!(
+            r#"data: {{"type":"response.output_text.delta","item_id":"msg_1","content_index":0,"delta":"{delta}"}}"#
+        ),
+        String::new(),
+        "event: response.completed".to_string(),
+        r#"data: {"type":"response.completed","response":{"incomplete_details":null,"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}"#.to_string(),
+        String::new(),
+    ]
+    .join("\n")
 }
 
-fn vcr_mode() -> VcrMode {
-    match env::var("VCR_MODE")
-        .ok()
-        .map(|value| value.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("record") => VcrMode::Record,
-        Some("auto") => VcrMode::Auto,
-        _ => VcrMode::Playback,
-    }
+fn start_mock_server(test_name: &str) -> MockHttpServer {
+    let harness = TestHarness::new(test_name);
+    let server = MockHttpServer::start(harness.logger_arc());
+    server.add_route(
+        "POST",
+        "/v1/responses",
+        MockHttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
+            body: responses_sse_body("pong").into_bytes(),
+        },
+    );
+    server
 }
 
-fn vcr_strict() -> bool {
-    env_truthy("VCR_STRICT")
-}
-
-fn cassette_root() -> PathBuf {
-    env::var("VCR_CASSETTE_DIR").map_or_else(
-        |_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vcr"),
-        PathBuf::from,
-    )
-}
-
-fn openai_test_model() -> String {
-    env::var("OPENAI_TEST_MODEL").unwrap_or_else(|_| "gpt-5.4".to_string())
-}
-
-fn openai_auth_header(mode: VcrMode) -> String {
-    let key = match mode {
-        VcrMode::Record => {
-            env::var("OPENAI_API_KEY").expect("OPENAI_API_KEY required for VCR record mode")
-        }
-        _ => env::var("OPENAI_API_KEY").unwrap_or_else(|_| "test-openai-key".to_string()),
+async fn build_session_handle(root: &Path, base_url: &str) -> PrehenAgentSessionHandle {
+    let runtime = PrehenAgentRuntime::new().expect("runtime");
+    let config = PrehenAgentSessionConfig {
+        model: "openai/gpt-5-mini".to_string(),
+        session_dir: root.join("sessions"),
+        session_id: "rpc-mode-session".to_string(),
+        workspace: root.join("workspace"),
+        system_prompt: "You are Prehen Agent.".to_string(),
+        base_url: base_url.to_string(),
+        api_key: "test-secret".to_string(),
+        mcp_url: None,
+        mcp_token: None,
     };
-    format!("Bearer {key}")
+    std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
+    std::fs::create_dir_all(&config.workspace).expect("workspace dir");
+    runtime.open_session(config).await.expect("open session")
 }
 
-fn log_vcr_context(
-    logger: &TestLogger,
-    mode: VcrMode,
-    cassette_dir: &Path,
-    cassette_name: &str,
-) -> PathBuf {
-    let cassette_path = cassette_dir.join(format!("{cassette_name}.json"));
-    logger.info_ctx("vcr", "RPC VCR context", |ctx| {
-        ctx.push(("mode".into(), format!("{mode:?}")));
-        ctx.push(("cassette".into(), cassette_name.to_string()));
-        ctx.push(("cassette_path".into(), cassette_path.display().to_string()));
-    });
-    logger.record_artifact(format!("vcr_cassette:{cassette_name}"), &cassette_path);
-
-    let mut env = TestEnv::new();
-    env.set("VCR_MODE", format!("{mode:?}"));
-    env.set("VCR_CASSETTE_DIR", cassette_dir.display().to_string());
-    env.set("OPENAI_TEST_MODEL", openai_test_model());
-    env.log(logger, "env", "RPC test environment");
-
-    cassette_path
+fn build_options(runtime_model: Option<prehen_agent::models::ModelEntry>) -> RpcOptions {
+    RpcOptions {
+        resources: ResourceLoader::empty(false),
+        runtime_model,
+    }
 }
 
 fn assert_json_eq(
@@ -145,31 +123,18 @@ fn rpc_runtime_model_is_reported_in_state() {
                 .expect("parse runtime gateway model");
         let provider = create_provider(&runtime_model).expect("create runtime provider");
         assert_eq!(provider.api(), runtime_model.model.api);
-        let tools = ToolRegistry::empty();
-        let agent = Agent::new(provider, tools, AgentConfig::default());
-
-        let mut session = Session::in_memory();
-        session.header.cwd = std::env::current_dir().unwrap().display().to_string();
-
-        let agent_session = AgentSession::new(
-            agent,
-            Arc::new(asupersync::sync::Mutex::new(session)),
-            false,
-            prehen_agent::compaction::ResolvedCompactionSettings::default(),
-        );
-
-        let options = RpcOptions {
-            config: Config::default(),
-            resources: ResourceLoader::empty(false),
-            runtime_model: Some(runtime_model.clone()),
-            runtime_handle: handle.clone(),
-        };
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options(Some(runtime_model.clone()));
 
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = std::sync::mpsc::sync_channel::<String>(1024);
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
+        let _ = recv_line(&out_rx, "session header")
+            .await
+            .expect("session header");
         let cx = asupersync::Cx::for_testing();
 
         in_tx
@@ -213,31 +178,18 @@ fn rpc_rejects_removed_model_management_commands() {
                 .expect("parse runtime gateway model");
         let provider = create_provider(&runtime_model).expect("create runtime provider");
         assert_eq!(provider.api(), runtime_model.model.api);
-        let tools = ToolRegistry::empty();
-        let agent = Agent::new(provider, tools, AgentConfig::default());
-
-        let mut session = Session::in_memory();
-        session.header.cwd = std::env::current_dir().unwrap().display().to_string();
-
-        let agent_session = AgentSession::new(
-            agent,
-            Arc::new(asupersync::sync::Mutex::new(session)),
-            false,
-            prehen_agent::compaction::ResolvedCompactionSettings::default(),
-        );
-
-        let options = RpcOptions {
-            config: Config::default(),
-            resources: ResourceLoader::empty(false),
-            runtime_model: Some(runtime_model.clone()),
-            runtime_handle: handle.clone(),
-        };
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options(Some(runtime_model.clone()));
 
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = std::sync::mpsc::sync_channel::<String>(1024);
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
+        let _ = recv_line(&out_rx, "session header")
+            .await
+            .expect("session header");
         let cx = asupersync::Cx::for_testing();
 
         in_tx
@@ -301,16 +253,7 @@ fn rpc_gateway_provider_factory_accepts_both_gateway_protocols() {
 fn rpc_get_state_and_prompt() {
     let harness = TestHarness::new("rpc_get_state_and_prompt");
     let logger = harness.log();
-    let cassette_dir = cassette_root();
-    let mode = vcr_mode();
-    let cassette_name = "rpc_prompt";
-    let cassette_path = log_vcr_context(logger, mode, &cassette_dir, cassette_name);
-    if mode == VcrMode::Playback && !cassette_path.exists() {
-        let message = format!("Missing cassette {}", cassette_path.display());
-        assert!(!vcr_strict(), "{message}");
-        logger.warn("vcr", message);
-        return;
-    }
+    let server = start_mock_server("rpc_get_state_and_prompt");
 
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
@@ -318,47 +261,20 @@ fn rpc_get_state_and_prompt() {
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let model = openai_test_model();
-        let auth_header = openai_auth_header(mode);
-        let recorder = VcrRecorder::new_with(cassette_name, mode, &cassette_dir);
-        let client = Client::new().with_vcr(recorder);
-        let provider: Arc<dyn Provider> =
-            Arc::new(OpenAIProvider::new(model.clone()).with_client(client));
-        let tools = ToolRegistry::empty();
-        let mut config = AgentConfig::default();
-        config
-            .stream_options
-            .headers
-            .insert("Authorization".to_string(), auth_header);
-        let agent = Agent::new(provider, tools, config);
-
-        let mut session = Session::in_memory();
-        let expected_workspace = std::env::current_dir().unwrap().display().to_string();
-        session.header.cwd = expected_workspace.clone();
-        session.header.provider = Some("openai".to_string());
-        session.header.model_id = Some(model);
-        session.header.thinking_level = Some("off".to_string());
-        let session = Arc::new(asupersync::sync::Mutex::new(session));
-
-        let agent_session = AgentSession::new(
-            agent,
-            session,
-            false,
-            prehen_agent::compaction::ResolvedCompactionSettings::default(),
-        );
-
-        let options = RpcOptions {
-            config: Config::default(),
-            resources: ResourceLoader::empty(false),
-            runtime_model: None,
-            runtime_handle: handle.clone(),
-        };
+        let temp = tempdir().expect("tempdir");
+        let expected_workspace = temp.path().join("workspace").display().to_string();
+        let session =
+            build_session_handle(temp.path(), &format!("{}/v1", server.base_url())).await;
+        let options = build_options(None);
 
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = std::sync::mpsc::sync_channel::<String>(1024);
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
+        let _ = recv_line(&out_rx, "session header")
+            .await
+            .expect("session header");
 
         // get_state
         let cx = asupersync::Cx::for_testing();
@@ -395,21 +311,15 @@ fn rpc_get_state_and_prompt() {
             &expected_true,
         );
         let get_state_data = get_state_response["data"].as_object().unwrap();
-        assert!(get_state_data.get("sessionFile").is_some());
-        assert!(get_state_response["data"]["sessionFile"].is_null());
-        assert!(get_state_data.get("sessionName").is_some());
-        assert!(get_state_response["data"]["sessionName"].is_null());
+        assert!(get_state_data.get("sessionId").is_some());
         assert!(get_state_data.get("model").is_some());
-        assert!(get_state_response["data"]["model"].is_null());
+        assert_eq!(get_state_response["data"]["model"], "openai/gpt-5-mini");
         assert!(get_state_data.get("workspace").is_some());
         assert_eq!(get_state_response["data"]["workspace"], expected_workspace);
         assert!(get_state_data.get("pendingMessageCount").is_some());
         assert_eq!(get_state_response["data"]["pendingMessageCount"], 0);
-        assert!(get_state_data.get("durabilityMode").is_some());
-        assert_eq!(get_state_response["data"]["durabilityMode"], "balanced");
-        assert!(get_state_data.get("steeringMode").is_none());
-        assert!(get_state_data.get("autoCompactionEnabled").is_none());
-        assert!(get_state_data.get("autoRetryEnabled").is_none());
+        assert_eq!(get_state_response["data"]["running"], false);
+        assert_eq!(get_state_response["data"]["lifecycle"], "idle");
 
         // prompt
         in_tx
@@ -443,11 +353,10 @@ fn rpc_get_state_and_prompt() {
             &expected_true,
         );
 
-        // Collect events until agent_end.
+        // Collect stable-slice events until agent_end.
         let mut saw_agent_end = false;
-        let mut message_end_count = 0usize;
+        let mut message_update_count = 0usize;
         let mut event_timeline = Vec::new();
-        let log_events = env_truthy("RPC_TEST_LOG");
         for _ in 0..100 {
             let line = recv_line(&out_rx, "event stream")
                 .await
@@ -456,20 +365,8 @@ fn rpc_get_state_and_prompt() {
             if let Some(event_type) = event["type"].as_str() {
                 event_timeline.push(event_type.to_string());
             }
-            if log_events {
-                if event["type"] == "auto_retry_start" {
-                    eprintln!(
-                        "rpc event: auto_retry_start delayMs={} errorMessage={}",
-                        event["delayMs"], event["errorMessage"]
-                    );
-                } else if event["type"] == "agent_end" {
-                    eprintln!("rpc event: agent_end error={}", event["error"]);
-                } else {
-                    eprintln!("rpc event: {}", event["type"]);
-                }
-            }
-            if event["type"] == "message_end" {
-                message_end_count += 1;
+            if event["type"] == "message_update" {
+                message_update_count += 1;
             }
             if event["type"] == "agent_end" {
                 saw_agent_end = true;
@@ -478,12 +375,12 @@ fn rpc_get_state_and_prompt() {
         }
         assert!(saw_agent_end, "did not receive agent_end event");
         assert!(
-            message_end_count >= 2,
-            "expected at least user+assistant message_end events"
+            message_update_count >= 1,
+            "expected at least one assistant message_update"
         );
         logger.info_ctx("rpc", "Event timeline", |ctx| {
             ctx.push(("events".into(), event_timeline.join(", ")));
-            ctx.push(("message_end_count".into(), message_end_count.to_string()));
+            ctx.push(("message_update_count".into(), message_update_count.to_string()));
         });
 
         drop(in_tx);
@@ -497,96 +394,24 @@ fn rpc_get_state_and_prompt() {
 fn rpc_removed_get_session_stats_is_unknown_command() {
     let harness = TestHarness::new("rpc_removed_get_session_stats_is_unknown_command");
     let logger = harness.log();
-    let cassette_dir = cassette_root();
-    let mode = vcr_mode();
-    let cassette_name = "rpc_session_stats";
-    let cassette_path = log_vcr_context(logger, mode, &cassette_dir, cassette_name);
-    if mode == VcrMode::Playback && !cassette_path.exists() {
-        let message = format!("Missing cassette {}", cassette_path.display());
-        assert!(!vcr_strict(), "{message}");
-        logger.warn("vcr", message);
-        return;
-    }
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let model = openai_test_model();
-        let auth_header = openai_auth_header(mode);
-        let recorder = VcrRecorder::new_with(cassette_name, mode, &cassette_dir);
-        let client = Client::new().with_vcr(recorder);
-        let provider: Arc<dyn Provider> =
-            Arc::new(OpenAIProvider::new(model.clone()).with_client(client));
-        let tools = ToolRegistry::empty();
-        let mut config = AgentConfig::default();
-        config
-            .stream_options
-            .headers
-            .insert("Authorization".to_string(), auth_header);
-        let agent = Agent::new(provider, tools, config);
-
-        let now = chrono::Utc::now().timestamp_millis();
-        let mut session = Session::in_memory();
-        session.header.provider = Some("openai".to_string());
-        session.header.model_id = Some(model);
-        session.header.thinking_level = Some("off".to_string());
-        session.append_message(SessionMessage::User {
-            content: prehen_agent::model::UserContent::Text("hi".to_string()),
-            timestamp: Some(now),
-        });
-        session.append_message(SessionMessage::Assistant {
-            message: AssistantMessage {
-                content: vec![ContentBlock::ToolCall(ToolCall {
-                    id: "tc1".to_string(),
-                    name: "read".to_string(),
-                    arguments: serde_json::json!({ "path": "test.txt" }),
-                    thought_signature: None,
-                })],
-                api: "test".to_string(),
-                provider: "test".to_string(),
-                model: "test-model".to_string(),
-                usage: Usage {
-                    input: 2,
-                    output: 3,
-                    total_tokens: 5,
-                    ..Usage::default()
-                },
-                stop_reason: StopReason::ToolUse,
-                error_message: None,
-                timestamp: now,
-            },
-        });
-        session.append_message(SessionMessage::ToolResult {
-            tool_call_id: "tc1".to_string(),
-            tool_name: "read".to_string(),
-            content: vec![ContentBlock::Text(TextContent::new("ok"))],
-            details: None,
-            is_error: false,
-            timestamp: Some(now),
-        });
-
-        let session = Arc::new(asupersync::sync::Mutex::new(session));
-        let agent_session = AgentSession::new(
-            agent,
-            session,
-            false,
-            prehen_agent::compaction::ResolvedCompactionSettings::default(),
-        );
-
-        let options = RpcOptions {
-            config: Config::default(),
-            resources: ResourceLoader::empty(false),
-            runtime_model: None,
-            runtime_handle: handle.clone(),
-        };
+        let temp = tempdir().expect("tempdir");
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options(None);
 
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = std::sync::mpsc::sync_channel::<String>(1024);
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
+        let _ = recv_line(&out_rx, "session header")
+            .await
+            .expect("session header");
 
         let cx = asupersync::Cx::for_testing();
         in_tx

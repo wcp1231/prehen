@@ -20,7 +20,7 @@ defmodule Prehen.Application do
   def start(_type, _args) do
     with :ok <- Prehen.Home.ensure_layout(),
          :ok <- Prehen.Providers.CredentialStore.ensure_root(Prehen.Home.root()) do
-      config = Prehen.Config.load()
+      config = load_boot_config()
 
       children = [
         {Phoenix.PubSub, name: Prehen.PubSub},
@@ -36,6 +36,15 @@ defmodule Prehen.Application do
     else
       {:error, reason} ->
         {:error, {:prehen_home_init_failed, reason}}
+    end
+  end
+
+  @doc false
+  def load_boot_config do
+    case Application.get_env(:prehen, :boot_config, []) do
+      overrides when is_list(overrides) -> Prehen.Config.load(overrides)
+      overrides when is_map(overrides) -> Prehen.Config.load(Map.to_list(overrides))
+      _ -> Prehen.Config.load()
     end
   end
 

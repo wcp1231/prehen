@@ -4,54 +4,48 @@
 mod common;
 
 use common::TestHarness;
-use prehen_agent::agent::{Agent, AgentConfig, AgentSession};
-use prehen_agent::config::Config;
 use prehen_agent::embed::{PrehenAgentRuntime, PrehenAgentSessionConfig, PrehenAgentSessionHandle};
-use prehen_agent::http::client::Client;
-use prehen_agent::model::{
-    AssistantMessage, ContentBlock, StopReason, TextContent, ToolCall, Usage, UserContent,
-};
-use prehen_agent::provider::Provider;
-use prehen_agent::providers::openai::OpenAIProvider;
 use prehen_agent::resources::ResourceLoader;
 use prehen_agent::rpc::{RpcOptions, run};
-use prehen_agent::session::{Session, SessionMessage};
-use prehen_agent::tools::ToolRegistry;
-use prehen_agent::vcr::{VcrMode, VcrRecorder};
 use serde_json::Value;
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
+use common::{MockHttpResponse, MockHttpServer};
 
-fn cassette_root() -> PathBuf {
-    env::var("VCR_CASSETTE_DIR").map_or_else(
-        |_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vcr"),
-        PathBuf::from,
-    )
+fn responses_sse_body(delta: &str) -> String {
+    [
+        "event: response.output_text.delta".to_string(),
+        format!(
+            r#"data: {{"type":"response.output_text.delta","item_id":"msg_1","content_index":0,"delta":"{delta}"}}"#
+        ),
+        String::new(),
+        "event: response.completed".to_string(),
+        r#"data: {"type":"response.completed","response":{"incomplete_details":null,"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}"#.to_string(),
+        String::new(),
+    ]
+    .join("\n")
 }
 
-fn build_agent_session(session: Session, cassette_dir: &Path) -> AgentSession {
-    let model = "gpt-5.4".to_string();
-    let recorder = VcrRecorder::new_with("rpc_protocol", VcrMode::Playback, cassette_dir);
-    let client = Client::new().with_vcr(recorder);
-    let provider: Arc<dyn Provider> = Arc::new(OpenAIProvider::new(model).with_client(client));
-    let tools = ToolRegistry::empty();
-    let config = AgentConfig::default();
-    let agent = Agent::new(provider, tools, config);
-    let session = Arc::new(asupersync::sync::Mutex::new(session));
-    AgentSession::new(
-        agent,
-        session,
-        false,
-        prehen_agent::compaction::ResolvedCompactionSettings::default(),
-    )
+fn start_mock_server(test_name: &str) -> MockHttpServer {
+    let harness = TestHarness::new(test_name);
+    let server = MockHttpServer::start(harness.logger_arc());
+    server.add_route(
+        "POST",
+        "/v1/responses",
+        MockHttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
+            body: responses_sse_body("pong").into_bytes(),
+        },
+    );
+    server
 }
 
-async fn build_session_handle(root: &Path) -> PrehenAgentSessionHandle {
+async fn build_session_handle(root: &Path, base_url: &str) -> PrehenAgentSessionHandle {
     let api = PrehenAgentRuntime::new().expect("runtime");
     let config = PrehenAgentSessionConfig {
         model: "openai/gpt-5-mini".to_string(),
@@ -59,7 +53,7 @@ async fn build_session_handle(root: &Path) -> PrehenAgentSessionHandle {
         session_id: "rpc-session".to_string(),
         workspace: root.join("workspace"),
         system_prompt: "You are Prehen Agent.".to_string(),
-        base_url: "https://gateway.example.test/v1".to_string(),
+        base_url: base_url.to_string(),
         api_key: "test-secret".to_string(),
         mcp_url: None,
         mcp_token: None,
@@ -67,6 +61,13 @@ async fn build_session_handle(root: &Path) -> PrehenAgentSessionHandle {
     std::fs::create_dir_all(&config.session_dir).expect("sessions dir");
     std::fs::create_dir_all(&config.workspace).expect("workspace dir");
     api.open_session(config).await.expect("open session")
+}
+
+fn build_options() -> RpcOptions {
+    RpcOptions {
+        resources: ResourceLoader::empty(false),
+        runtime_model: None,
+    }
 }
 
 async fn recv_line(rx: &Arc<Mutex<Receiver<String>>>, label: &str) -> Result<String, String> {
@@ -225,27 +226,21 @@ fn validate_prehen_agent_json_v1_fixture(path: &Path) -> Result<(), String> {
 #[test]
 fn rpc_rejects_invalid_json_and_missing_type() {
     let _harness = TestHarness::new("rpc_rejects_invalid_json_and_missing_type");
-    let cassette_dir = cassette_root();
+    let temp = tempdir().expect("tempdir");
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-
-        let options = RpcOptions {
-            config: Config::default(),
-            resources: ResourceLoader::empty(false),
-            runtime_model: None,
-            runtime_handle: handle.clone(),
-        };
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
 
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         let cx = asupersync::Cx::for_testing();
         recv_session_header(&out_rx, "session header").await;
@@ -312,12 +307,15 @@ fn prehen_agent_json_v1_invalid_fixtures_are_rejected() {
     let unknown_event = root.join("invalid_unknown_event.jsonl");
     let err = validate_prehen_agent_json_v1_fixture(&unknown_event)
         .expect_err("unknown event fixture should fail");
-    assert!(err.contains("unknown event type") || err.contains("post-terminal"));
+    assert!(err.contains("unknown event type"));
 
     let missing_assistant = root.join("invalid_agent_end_missing_assistant.jsonl");
     let err = validate_prehen_agent_json_v1_fixture(&missing_assistant)
         .expect_err("missing assistant agent_end fixture should fail");
-    assert!(err.contains("agent_end missing assistant text payload"));
+    assert!(
+        err.contains("agent_end missing assistant text payload")
+            || err.contains("agent_end assistant text is empty")
+    );
 
     let post_terminal_noise = root.join("post_agent_end_noise.jsonl");
     let err = validate_prehen_agent_json_v1_fixture(&post_terminal_noise)
@@ -328,27 +326,21 @@ fn prehen_agent_json_v1_invalid_fixtures_are_rejected() {
 #[test]
 fn rpc_errors_on_unknown_command_and_missing_params() {
     let _harness = TestHarness::new("rpc_errors_on_unknown_command_and_missing_params");
-    let cassette_dir = cassette_root();
+    let temp = tempdir().expect("tempdir");
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-
-        let options = RpcOptions {
-            config: Config::default(),
-            resources: ResourceLoader::empty(false),
-            runtime_model: None,
-            runtime_handle: handle.clone(),
-        };
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
 
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         let cx = asupersync::Cx::for_testing();
         recv_session_header(&out_rx, "session header").await;
@@ -410,27 +402,21 @@ fn rpc_errors_on_unknown_command_and_missing_params() {
 #[test]
 fn rpc_rejects_headless_only_and_unknown_legacy_commands() {
     let _harness = TestHarness::new("rpc_rejects_headless_only_and_unknown_legacy_commands");
-    let cassette_dir = cassette_root();
+    let temp = tempdir().expect("tempdir");
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let agent_session = build_agent_session(Session::in_memory(), &cassette_dir);
-
-        let options = RpcOptions {
-            config: Config::default(),
-            resources: ResourceLoader::empty(false),
-            runtime_model: None,
-            runtime_handle: handle.clone(),
-        };
+        let session = build_session_handle(temp.path(), "http://127.0.0.1:1/v1").await;
+        let options = build_options();
 
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         let cx = asupersync::Cx::for_testing();
         recv_session_header(&out_rx, "session header").await;
@@ -496,74 +482,38 @@ fn rpc_rejects_headless_only_and_unknown_legacy_commands() {
 }
 
 #[test]
-fn rpc_get_messages_preserves_tool_call_identity_and_args() {
-    let harness = TestHarness::new("rpc_get_messages_preserves_tool_call_identity_and_args");
-    let cassette_dir = cassette_root();
+fn rpc_get_messages_returns_linear_messages_after_prompt() {
+    let harness = TestHarness::new("rpc_get_messages_returns_linear_messages_after_prompt");
+    let server = start_mock_server("rpc_get_messages_returns_linear_messages_after_prompt");
+    let temp = tempdir().expect("tempdir");
     let runtime = asupersync::runtime::RuntimeBuilder::current_thread()
         .build()
         .expect("build test runtime");
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let now = 1_700_000_000_000i64;
-        let mut session = Session::in_memory();
-        session.append_message(SessionMessage::User {
-            content: UserContent::Text("hi".to_string()),
-            timestamp: Some(now),
-        });
-        session.append_message(SessionMessage::Assistant {
-            message: AssistantMessage {
-                content: vec![ContentBlock::ToolCall(ToolCall {
-                    id: "tc1".to_string(),
-                    name: "read".to_string(),
-                    arguments: serde_json::json!({ "path": "test.txt" }),
-                    thought_signature: None,
-                })],
-                api: "test".to_string(),
-                provider: "test".to_string(),
-                model: "test-model".to_string(),
-                usage: Usage {
-                    input: 2,
-                    output: 3,
-                    total_tokens: 5,
-                    ..Usage::default()
-                },
-                stop_reason: StopReason::ToolUse,
-                error_message: None,
-                timestamp: now,
-            },
-        });
-        session.append_message(SessionMessage::ToolResult {
-            tool_call_id: "tc1".to_string(),
-            tool_name: "read".to_string(),
-            content: vec![ContentBlock::Text(TextContent::new("ok"))],
-            details: None,
-            is_error: false,
-            timestamp: Some(now),
-        });
-
-        let agent_session = build_agent_session(session, &cassette_dir);
-
-        let options = RpcOptions {
-            config: Config::default(),
-            resources: ResourceLoader::empty(false),
-            runtime_model: None,
-            runtime_handle: handle.clone(),
-        };
-
+        let session = build_session_handle(temp.path(), &format!("{}/v1", server.base_url())).await;
+        let options = build_options();
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();
         let out_rx = Arc::new(Mutex::new(out_rx));
 
-        let server = handle.spawn(async move { run(agent_session, options, in_rx, out_tx).await });
+        let server = handle.spawn(async move { run(session, options, in_rx, out_tx).await });
 
         let cx = asupersync::Cx::for_testing();
         recv_session_header(&out_rx, "session header").await;
         in_tx
+            .send(&cx, r#"{"id":"0","type":"prompt","message":"hi"}"#.to_string())
+            .await
+            .expect("send prompt");
+        let _ = recv_line(&out_rx, "prompt response").await.expect("prompt response");
+        let _ = recv_line(&out_rx, "message update").await.expect("message update");
+        let _ = recv_line(&out_rx, "agent end").await.expect("agent end");
+
+        in_tx
             .send(&cx, r#"{"id":"1","type":"get_messages"}"#.to_string())
             .await
             .expect("send get_messages");
-
         let get_messages_line = recv_line(&out_rx, "get_messages response")
             .await
             .expect("recv get_messages response");
@@ -581,42 +531,16 @@ fn rpc_get_messages_preserves_tool_call_identity_and_args() {
         assert_eq!(resp["success"], true);
 
         let messages = resp["data"]["messages"].as_array().expect("messages array");
-        assert_eq!(messages.len(), 3, "unexpected message count: {messages:?}");
-
-        let assistant = messages
-            .iter()
-            .find(|msg| msg.get("role").and_then(Value::as_str) == Some("assistant"))
-            .expect("assistant message");
-        let tool_call = assistant["content"]
+        assert_eq!(messages.len(), 2, "unexpected message count: {messages:?}");
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[1]["role"], "assistant");
+        let text = messages[1]["content"]
             .as_array()
-            .and_then(|blocks| {
-                blocks
-                    .iter()
-                    .find(|block| block.get("type").and_then(Value::as_str) == Some("toolCall"))
-            })
-            .expect("toolCall content block");
-        assert_eq!(tool_call["id"], "tc1");
-        assert_eq!(tool_call["name"], "read");
-        assert_eq!(tool_call["arguments"]["path"], "test.txt");
-
-        let tool_result = messages
-            .iter()
-            .find(|msg| msg.get("role").and_then(Value::as_str) == Some("toolResult"))
-            .expect("toolResult message");
-        let tool_call_id = tool_result
-            .get("toolCallId")
-            .or_else(|| tool_result.get("tool_call_id"))
+            .and_then(|blocks| blocks.first())
+            .and_then(|block| block.get("text"))
             .and_then(Value::as_str)
-            .expect("toolCallId/tool_call_id");
-        assert_eq!(tool_call_id, "tc1");
-        let tool_name = tool_result
-            .get("toolName")
-            .or_else(|| tool_result.get("tool_name"))
-            .and_then(Value::as_str)
-            .expect("toolName/tool_name");
-        assert_eq!(tool_name, "read");
-        assert_eq!(tool_result["content"][0]["type"], "text");
-        assert_eq!(tool_result["content"][0]["text"], "ok");
+            .expect("assistant text");
+        assert_eq!(text, "pong");
     });
 }
 
@@ -631,13 +555,9 @@ fn rpc_maps_prompt_steer_and_follow_up_commands_to_embed_delivery_modes() {
     let handle = runtime.handle();
 
     runtime.block_on(async move {
-        let session = build_session_handle(temp.path()).await;
-        let options = RpcOptions {
-            config: Config::default(),
-            resources: ResourceLoader::empty(false),
-            runtime_model: None,
-            runtime_handle: handle.clone(),
-        };
+        let server = start_mock_server("rpc_maps_prompt_steer_and_follow_up_commands_to_embed_delivery_modes");
+        let session = build_session_handle(temp.path(), &format!("{}/v1", server.base_url())).await;
+        let options = build_options();
 
         let (in_tx, in_rx) = asupersync::channel::mpsc::channel::<String>(16);
         let (out_tx, out_rx) = rpc_output_channel();

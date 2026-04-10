@@ -13,7 +13,7 @@ defmodule Prehen.Agents.Transports.Nif do
 
   @behaviour Prehen.Agents.Runtime
 
-  @transport_unavailable {:error, :transport_unavailable}
+  @implementation_unavailable {:error, :implementation_unavailable}
   @local_gateway_api_key "prehen-local-gateway"
   @recv_call_slack_ms 300
   @send_call_timeout_ms 30_000
@@ -65,8 +65,7 @@ defmodule Prehen.Agents.Transports.Nif do
     end
   end
 
-  def support_check(%SessionContext{}), do: @transport_unavailable
-  def support_check(_session_context), do: @transport_unavailable
+  def support_check(_session_config), do: {:error, :invalid_session_config}
 
   @impl Prehen.Agents.Runtime
   def stop(runtime) when is_pid(runtime) do
@@ -920,24 +919,24 @@ defmodule Prehen.Agents.Transports.Nif do
     with {:module, ^native} <- Code.ensure_loaded(native) do
       case safe_native_availability_probe(native) do
         :ok -> :ok
-        {:error, :transport_unavailable} -> {:error, :transport_unavailable}
-        _ -> {:error, :transport_unavailable}
+        {:error, :implementation_unavailable} -> @implementation_unavailable
+        _ -> @implementation_unavailable
       end
     else
-      _ -> {:error, :transport_unavailable}
+      _ -> @implementation_unavailable
     end
   end
 
-  defp probe_native_availability(_native), do: {:error, :transport_unavailable}
+  defp probe_native_availability(_native), do: {:error, :implementation_unavailable}
 
   defp safe_native_availability_probe(native) do
     try do
       native.availability()
     rescue
-      _error -> {:error, :transport_unavailable}
+      _error -> {:error, :implementation_unavailable}
     catch
-      :exit, _reason -> {:error, :transport_unavailable}
-      _kind, _reason -> {:error, :transport_unavailable}
+      :exit, _reason -> {:error, :implementation_unavailable}
+      _kind, _reason -> {:error, :implementation_unavailable}
     end
   end
 

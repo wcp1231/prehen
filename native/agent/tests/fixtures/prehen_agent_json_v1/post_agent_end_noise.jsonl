@@ -1,0 +1,4 @@
+{"type":"session","version":3,"id":"post","cwd":"/tmp"}
+{"type":"message_update","message":{"role":"assistant","content":[]},"assistantMessageEvent":{"type":"text_delta","delta":"done"}}
+{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"done"}]}]}
+{"type":"queue_update","steering":[],"followUp":[]}

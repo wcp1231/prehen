@@ -90,6 +90,27 @@ async fn wait_for_assistant_message(
     }
 }
 
+async fn wait_for_message_count(
+    handle: &prehen_agent::embed::PrehenAgentSessionHandle,
+    expected_count: usize,
+) -> Vec<Message> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let messages = handle.messages().await.expect("messages");
+        if messages.len() >= expected_count {
+            return messages;
+        }
+
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for messages; expected_at_least={expected_count} actual={} messages={messages:?}",
+            messages.len()
+        );
+
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn embedding_session_config_requires_model_session_workspace_and_prompt() {
     let temp = tempdir().expect("tempdir");
@@ -260,7 +281,7 @@ fn embedding_delivery_modes_include_immediate_steer_and_follow_up() {
             0
         );
 
-        let messages = handle.messages().await.expect("messages");
+        let messages = wait_for_message_count(&handle, 6).await;
         let user_messages = messages
             .iter()
             .filter_map(|message| match message {
@@ -484,6 +505,7 @@ fn embedding_local_gateway_requests_preserve_provider_qualified_model_ref() {
             .await
             .expect("send message");
 
+        let _messages = wait_for_assistant_message(&handle, &server).await;
         let requests = server.requests();
         let request = requests.last().expect("request");
         let payload: serde_json::Value =
